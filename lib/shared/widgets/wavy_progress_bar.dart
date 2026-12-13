@@ -15,11 +15,13 @@ class WavyProgressBar extends StatefulWidget {
     required this.duration,
     required this.isPlaying,
     required this.onChanged,
+    this.onChangeEnd,
   });
   final double value;
   final Duration duration;
   final bool isPlaying;
   final ValueChanged<double> onChanged;
+  final ValueChanged<double>? onChangeEnd;
 
   @override
   State<WavyProgressBar> createState() => _WavyProgressBarState();
@@ -84,43 +86,66 @@ class _WavyProgressBarState extends State<WavyProgressBar>
         widget.duration * (value - 0.05).clamp(0, 1),
       ),
       slider: true,
-      onIncrease: () => widget.onChanged((value + 0.05).clamp(0, 1)),
-      onDecrease: () => widget.onChanged((value - 0.05).clamp(0, 1)),
+      onIncrease: () {
+        final double next = (value + 0.05).clamp(0, 1);
+        widget.onChanged(next);
+        widget.onChangeEnd?.call(next);
+      },
+      onDecrease: () {
+        final double next = (value - 0.05).clamp(0, 1);
+        widget.onChanged(next);
+        widget.onChangeEnd?.call(next);
+      },
       child: LayoutBuilder(
         builder: (context, box) {
-          void seek(Offset position) {
+          double lastRatio = value;
+          double seek(Offset position) {
             bubble.value = 1;
-            widget.onChanged((position.dx / box.maxWidth).clamp(0, 1));
+            lastRatio = (position.dx / box.maxWidth).clamp(0, 1);
+            widget.onChanged(lastRatio);
+            return lastRatio;
           }
 
           return GestureDetector(
             behavior: HitTestBehavior.opaque,
             onTapUp: (details) {
-              seek(details.localPosition);
+              final double ratio = seek(details.localPosition);
+              widget.onChangeEnd?.call(ratio);
               bubble.reverse();
             },
             onHorizontalDragStart: (details) => seek(details.localPosition),
             onHorizontalDragUpdate: (details) => seek(details.localPosition),
-            onHorizontalDragEnd: (_) => bubble.reverse(),
-            onHorizontalDragCancel: bubble.reverse,
+            onHorizontalDragEnd: (_) {
+              widget.onChangeEnd?.call(lastRatio);
+              bubble.reverse();
+            },
+            onHorizontalDragCancel: () {
+              widget.onChangeEnd?.call(lastRatio);
+              bubble.reverse();
+            },
             child: SizedBox(
-              height: 48,
+              height: 58,
               child: Stack(
-                clipBehavior: Clip.none,
                 fit: StackFit.expand,
                 children: [
-                  RepaintBoundary(
-                    child: CustomPaint(
-                      painter: _WavePainter(
-                        phase,
-                        amplitude,
-                        value,
-                        context.gemiColors.accent,
+                  Positioned(
+                    left: 0,
+                    right: 0,
+                    bottom: 0,
+                    height: 30,
+                    child: RepaintBoundary(
+                      child: CustomPaint(
+                        painter: _WavePainter(
+                          phase,
+                          amplitude,
+                          value,
+                          context.gemiColors.accent,
+                        ),
                       ),
                     ),
                   ),
                   Positioned(
-                    top: -18,
+                    top: 2,
                     left: ((box.maxWidth - 68) * value),
                     width: 68,
                     child: FadeTransition(
@@ -131,11 +156,16 @@ class _WavyProgressBarState extends State<WavyProgressBar>
                           borderRadius: BorderRadius.circular(12),
                         ),
                         child: Padding(
-                          padding: const EdgeInsets.all(5),
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 6,
+                            vertical: 3,
+                          ),
                           child: Text(
                             time,
                             textAlign: TextAlign.center,
                             style: TextStyle(
+                              fontSize: 12,
+                              fontWeight: FontWeight.w600,
                               color: context.gemiColors.accentForeground,
                             ),
                           ),

@@ -1,8 +1,19 @@
+import 'dart:async';
+import 'dart:convert';
+
+import 'package:dio/dio.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
+import '../core/network/dio_factory.dart';
+import '../data/backup/local_backup.dart';
+import '../data/db/app_database.dart';
+import '../protocols/maccms/cinema_aggregator.dart';
+import '../protocols/maccms/maccms_client.dart';
 import '../protocols/maccms/subscription_parser.dart';
 import 'theme.dart';
+
+export '../data/backup/local_backup.dart' show PlayerAndNetworkPrefs;
 
 /// 主题色切换时的圆形波纹扩散事件。
 class ThemeWaveEvent {
@@ -23,93 +34,118 @@ class ManagedSource {
     required this.site,
     this.enabled = true,
     this.lastLatencyMs,
+    this.lastStatus = '',
+    this.lastError = '',
   });
 
   final ParsedSourceSite site;
   final bool enabled;
   final int? lastLatencyMs;
+  final String lastStatus, lastError;
+  factory ManagedSource.fromRow(Source row) => ManagedSource(
+    site: ParsedSourceSite(
+      sourceKey: row.sourceKey,
+      name: row.name,
+      apiUrl: row.apiUrl,
+      detailUrl: row.detailUrl,
+      isAdult: row.isAdult,
+    ),
+    enabled: row.enabled,
+    lastStatus: row.lastStatus,
+    lastError: row.lastError,
+    lastLatencyMs: row.lastLatencyMs,
+  );
+  Source toRow(int priority) => Source(
+    sourceKey: site.sourceKey,
+    name: site.name,
+    apiUrl: site.apiUrl,
+    detailUrl: site.detailUrl,
+    isAdult: site.isAdult,
+    protocol: 'maccms',
+    rulesJson: '',
+    priority: priority,
+    enabled: enabled,
+    lastStatus: lastStatus,
+    lastError: lastError,
+    lastLatencyMs: lastLatencyMs,
+    updatedAt: DateTime.now().millisecondsSinceEpoch,
+  );
 
   ManagedSource copyWith({
     ParsedSourceSite? site,
     bool? enabled,
     int? lastLatencyMs,
+    String? lastError,
+    String? lastStatus,
   }) {
     return ManagedSource(
       site: site ?? this.site,
       enabled: enabled ?? this.enabled,
       lastLatencyMs: lastLatencyMs ?? this.lastLatencyMs,
-    );
-  }
-}
-
-/// 播放与网络分流偏好设置（纯本地状态，M1 落库 Drift）。
-class PlayerAndNetworkPrefs {
-  const PlayerAndNetworkPrefs({
-    this.hlsAdCleanEnabled = true,
-    this.proxySplitEnabled = true,
-    this.skipIntroSeconds = 90,
-  });
-
-  final bool hlsAdCleanEnabled;
-  final bool proxySplitEnabled;
-  final int skipIntroSeconds;
-
-  PlayerAndNetworkPrefs copyWith({
-    bool? hlsAdCleanEnabled,
-    bool? proxySplitEnabled,
-    int? skipIntroSeconds,
-  }) {
-    return PlayerAndNetworkPrefs(
-      hlsAdCleanEnabled: hlsAdCleanEnabled ?? this.hlsAdCleanEnabled,
-      proxySplitEnabled: proxySplitEnabled ?? this.proxySplitEnabled,
-      skipIntroSeconds: skipIntroSeconds ?? this.skipIntroSeconds,
+      lastError: lastError ?? this.lastError,
+      lastStatus: lastStatus ?? this.lastStatus,
     );
   }
 }
 
 class ThemeConfigController extends Notifier<GemiNekoThemeConfig> {
   @override
-  GemiNekoThemeConfig build() => const GemiNekoThemeConfig();
+  GemiNekoThemeConfig build() =>
+      ref.watch(localDataProvider).value?.theme ?? const GemiNekoThemeConfig();
+  void _save(GemiNekoThemeConfig value) {
+    state = value;
+    _write(
+      ref,
+      (db) =>
+          db.putSetting('theme', jsonEncode(LocalBackupCodec.themeJson(value))),
+    );
+  }
 
+  void toggleReducedTransparency(bool value) =>
+      _save(state.copyWith(reducedTransparency: value));
+  void setGlassIntensity(double value) =>
+      _save(state.copyWith(glassIntensity: value.clamp(0.0, 1.0).toDouble()));
   void selectPreset(String presetId, {Offset? waveOrigin}) {
     final GemiNekoMoodPreset preset = GemiNekoTheme.presetById(presetId);
-    state = state.copyWith(
-      presetId: preset.id,
-      clearCustomColor: true,
-      followChannelAccent: false,
+    _save(
+      state.copyWith(
+        presetId: preset.id,
+        clearCustomColor: true,
+        followChannelAccent: false,
+      ),
     );
     if (waveOrigin != null) {
-      ref.read(themeWaveProvider.notifier).trigger(
-            color: preset.seedColor,
-            origin: waveOrigin,
-          );
+      ref
+          .read(themeWaveProvider.notifier)
+          .trigger(color: preset.seedColor, origin: waveOrigin);
     }
   }
 
   void selectCustomColor(Color color, {Offset? waveOrigin}) {
-    state = state.copyWith(
-      presetId: 'custom',
-      customColorValue: color.toARGB32(),
-      followChannelAccent: false,
+    _save(
+      state.copyWith(
+        presetId: 'custom',
+        customColorValue: color.toARGB32(),
+        followChannelAccent: false,
+      ),
     );
     if (waveOrigin != null) {
-      ref.read(themeWaveProvider.notifier).trigger(
-            color: color,
-            origin: waveOrigin,
-          );
+      ref
+          .read(themeWaveProvider.notifier)
+          .trigger(color: color, origin: waveOrigin);
     }
   }
 
   void setSurfaceMode(GemiNekoSurfaceMode mode) {
-    state = state.copyWith(surfaceMode: mode);
+    _save(state.copyWith(surfaceMode: mode));
   }
 
   void toggleFollowChannelAccent(bool value) {
-    state = state.copyWith(followChannelAccent: value);
+    _save(state.copyWith(followChannelAccent: value));
   }
 
   void toggleCoverAmbient(bool value) {
-    state = state.copyWith(coverAmbientEnabled: value);
+    _save(state.copyWith(coverAmbientEnabled: value));
   }
 }
 
@@ -136,7 +172,68 @@ class ActiveChannelController extends Notifier<GemiNekoChannel> {
 
 class ImportedSourcesController extends Notifier<List<ManagedSource>> {
   @override
-  List<ManagedSource> build() => const <ManagedSource>[];
+  List<ManagedSource> build() {
+    ref.onDispose(cancelChecks);
+    return List.unmodifiable(
+      (ref.watch(localDataProvider).value?.sources ?? const <Source>[]).map(
+        ManagedSource.fromRow,
+      ),
+    );
+  }
+
+  CancelToken? _checks;
+  void cancelChecks() {
+    _checks?.cancel();
+    _checks = null;
+  }
+
+  void _save(List<ManagedSource> value) {
+    state = value;
+    final rows = [
+      for (final (i, s) in value.indexed) s.toRow(i).toCompanion(false),
+    ];
+    _write(ref, (db) => db.replaceAllSources(rows));
+  }
+
+  Future<void> checkAllSources() async {
+    final progress = ref.read(sourceCheckProgressProvider.notifier);
+    final current = ref.read(sourceCheckProgressProvider);
+    if (current.done < current.total || state.isEmpty) return;
+    final sites = state.map((s) => s.site).toList();
+    final client = ref.read(macCmsClientProvider);
+    final token = _checks = CancelToken();
+    int done = 0;
+    progress.update(0, sites.length);
+    try {
+      await for (final (site, result) in concurrentSources(
+        sites,
+        (site, t) async =>
+            (site, await client.checkSource(site, cancelToken: t)),
+        cancelToken: token,
+      )) {
+        if (!ref.mounted || token.isCancelled) return;
+        final i = state.indexWhere((s) => s.site == site);
+        if (i >= 0) {
+          final updated = state[i].copyWith(
+            lastStatus: result.ok ? 'OK' : 'FAILED',
+            lastError: result.error,
+            lastLatencyMs: result.latencyMs,
+          );
+          state = List.unmodifiable([...state]..[i] = updated);
+          final row = updated.toRow(i);
+          _write(ref, (db) async {
+            await db.update(db.sources).replace(row);
+          });
+        }
+        progress.update(++done, sites.length);
+      }
+    } finally {
+      if (ref.mounted && !token.isCancelled) {
+        _checks = null;
+        progress.update(sites.length, sites.length);
+      }
+    }
+  }
 
   /// 合并导入解析出的外部片源：
   /// 1. 同一规范化 apiUrl 视为同一站点，更新元数据并保留用户原有的启停与测活状态；
@@ -145,7 +242,12 @@ class ImportedSourcesController extends Notifier<List<ManagedSource>> {
   void importSites(List<ParsedSourceSite> sites) {
     final List<ManagedSource> merged = List<ManagedSource>.of(state);
     final Map<String, int> indexByUrl = <String, int>{};
-    final Set<String> usedKeys = <String>{};
+    // 保护当前片源以及仍被收藏和观看历史引用的 sourceKey，防止删源后新站点复用旧标识造成串源。
+    final Set<String> usedKeys = <String>{
+      for (final Favorite fav in ref.read(favoritesProvider)) fav.sourceKey,
+      for (final WatchProgressData row in ref.read(watchHistoryProvider))
+        row.sourceKey,
+    };
 
     for (int i = 0; i < merged.length; i++) {
       indexByUrl[_normalizeApiUrl(merged[i].site.apiUrl)] = i;
@@ -189,7 +291,7 @@ class ImportedSourcesController extends Notifier<List<ManagedSource>> {
       merged.add(ManagedSource(site: storedSite));
     }
 
-    state = List<ManagedSource>.unmodifiable(merged);
+    _save(List<ManagedSource>.unmodifiable(merged));
   }
 
   static String _normalizeApiUrl(String apiUrl) {
@@ -198,64 +300,256 @@ class ImportedSourcesController extends Notifier<List<ManagedSource>> {
   }
 
   void toggleEnabled(String sourceKey) {
-    state = List<ManagedSource>.unmodifiable(
-      state.map(
-        (ManagedSource item) => item.site.sourceKey == sourceKey
-            ? item.copyWith(enabled: !item.enabled)
-            : item,
+    _save(
+      List<ManagedSource>.unmodifiable(
+        state.map(
+          (ManagedSource item) => item.site.sourceKey == sourceKey
+              ? item.copyWith(enabled: !item.enabled)
+              : item,
+        ),
       ),
     );
   }
 
   void removeSource(String sourceKey) {
-    state = List<ManagedSource>.unmodifiable(
-      state.where((ManagedSource item) => item.site.sourceKey != sourceKey),
+    _save(
+      List<ManagedSource>.unmodifiable(
+        state.where((ManagedSource item) => item.site.sourceKey != sourceKey),
+      ),
     );
   }
 
   void clearAll() {
-    state = const <ManagedSource>[];
+    _save(const []);
   }
 }
 
 class PlayerPrefsController extends Notifier<PlayerAndNetworkPrefs> {
   @override
-  PlayerAndNetworkPrefs build() => const PlayerAndNetworkPrefs();
+  PlayerAndNetworkPrefs build() =>
+      ref.watch(localDataProvider).value?.prefs ??
+      const PlayerAndNetworkPrefs();
+  void _save(PlayerAndNetworkPrefs value) {
+    state = value;
+    _write(
+      ref,
+      (db) => db.putSetting(
+        'player',
+        jsonEncode(LocalBackupCodec.playerJson(value)),
+      ),
+    );
+  }
 
   void toggleHlsAdClean(bool enabled) {
-    state = state.copyWith(hlsAdCleanEnabled: enabled);
+    _save(state.copyWith(hlsAdCleanEnabled: enabled));
+  }
+
+  void setMetadataProxyUrl(String value) {
+    DioFactory.proxyDirective(value);
+    _save(state.copyWith(metadataProxyUrl: value.trim()));
   }
 
   void toggleProxySplit(bool enabled) {
-    state = state.copyWith(proxySplitEnabled: enabled);
+    _save(state.copyWith(proxySplitEnabled: enabled));
   }
 }
 
 final NotifierProvider<ThemeConfigController, GemiNekoThemeConfig>
-    themeConfigProvider =
+themeConfigProvider =
     NotifierProvider<ThemeConfigController, GemiNekoThemeConfig>(
-  ThemeConfigController.new,
-);
+      ThemeConfigController.new,
+    );
 
 final NotifierProvider<ThemeWaveController, ThemeWaveEvent?> themeWaveProvider =
     NotifierProvider<ThemeWaveController, ThemeWaveEvent?>(
-  ThemeWaveController.new,
-);
+      ThemeWaveController.new,
+    );
 
 final NotifierProvider<ActiveChannelController, GemiNekoChannel>
-    activeChannelProvider =
+activeChannelProvider =
     NotifierProvider<ActiveChannelController, GemiNekoChannel>(
-  ActiveChannelController.new,
-);
+      ActiveChannelController.new,
+    );
 
 final NotifierProvider<ImportedSourcesController, List<ManagedSource>>
-    importedSourcesProvider =
+importedSourcesProvider =
     NotifierProvider<ImportedSourcesController, List<ManagedSource>>(
-  ImportedSourcesController.new,
-);
+      ImportedSourcesController.new,
+    );
 
 final NotifierProvider<PlayerPrefsController, PlayerAndNetworkPrefs>
-    playerPrefsProvider =
+playerPrefsProvider =
     NotifierProvider<PlayerPrefsController, PlayerAndNetworkPrefs>(
-  PlayerPrefsController.new,
+      PlayerPrefsController.new,
+    );
+final appDatabaseProvider = Provider<AppDatabase>((ref) {
+  final db = AppDatabase.openLocal();
+  ref.onDispose(() {
+    unawaited(() async {
+      try {
+        await db.flush();
+      } catch (_) {
+        // 忽略初始化失败或已关闭队列的收尾异常。
+      }
+      try {
+        await db.close();
+      } catch (_) {
+        // 忽略关闭异常，避免未捕获异步错误。
+      }
+    }());
+  });
+  return db;
+});
+final localDataProvider = FutureProvider<LocalBackup>((ref) async {
+  final db = ref.watch(appDatabaseProvider);
+  return db.enqueue(() => LocalBackup.read(db));
+}, retry: (_, _) => null);
+
+final macCmsClientProvider = Provider<MacCmsClient>((ref) {
+  final client = MacCmsClient();
+  ref.onDispose(client.close);
+  return client;
+});
+final cinemaAggregatorProvider = Provider(
+  (ref) => CinemaAggregator(ref.watch(macCmsClientProvider)),
 );
+final metadataDioProvider = Provider<Dio>((ref) {
+  final prefs = ref.watch(playerPrefsProvider);
+  final dio = DioFactory.create(
+    proxyUrl: prefs.proxySplitEnabled ? prefs.metadataProxyUrl : null,
+  );
+  ref.onDispose(() => dio.close(force: true));
+  return dio;
+});
+
+class StorageErrorController extends Notifier<int> {
+  @override
+  int build() => 0;
+  void report() => state++;
+}
+
+final storageErrorProvider = NotifierProvider<StorageErrorController, int>(
+  StorageErrorController.new,
+);
+
+void _write(Ref ref, Future<void> Function(AppDatabase) operation) {
+  if (ref.read(localDataProvider).isLoading) return;
+  final db = ref.read(appDatabaseProvider);
+  unawaited(
+    db.enqueue(() => operation(db)).catchError((Object error) {
+      if (ref.mounted) {
+        ref.read(importedSourcesProvider.notifier).cancelChecks();
+        ref.read(storageErrorProvider.notifier).report();
+        ref.invalidate(localDataProvider);
+      }
+    }),
+  );
+}
+
+class SourceCheckProgress extends Notifier<({int done, int total})> {
+  @override
+  ({int done, int total}) build() {
+    ref.watch(localDataProvider);
+    return (done: 0, total: 0);
+  }
+
+  void update(int done, int total) => state = (done: done, total: total);
+}
+
+final sourceCheckProgressProvider =
+    NotifierProvider<SourceCheckProgress, ({int done, int total})>(
+      SourceCheckProgress.new,
+    );
+
+class FavoritesController extends Notifier<List<Favorite>> {
+  @override
+  List<Favorite> build() => List.unmodifiable(
+    ref.watch(localDataProvider).value?.favorites ?? const <Favorite>[],
+  );
+  void toggle(VodDetail detail) {
+    if (state.any((f) => f.itemKey == detail.itemKey)) {
+      remove(detail.itemKey);
+      return;
+    }
+    _save(
+      Favorite(
+        itemKey: detail.itemKey,
+        channel: ref.read(activeChannelProvider).name,
+        sourceKey: detail.sourceKey,
+        vodId: detail.vodId,
+        title: detail.title,
+        coverUrl: detail.cover,
+        status: 'WATCHING',
+        metaJson: '{}',
+        updatedAt: DateTime.now().millisecondsSinceEpoch,
+      ),
+    );
+  }
+
+  void _save(Favorite row) {
+    state = List.unmodifiable([
+      row,
+      ...state.where((f) => f.itemKey != row.itemKey),
+    ]);
+    _write(ref, (db) => db.upsertFavorite(row.toCompanion(false)));
+  }
+
+  void setStatus(String key, String status) {
+    if (!['WATCHING', 'COMPLETED'].contains(status)) {
+      throw ArgumentError.value(status);
+    }
+    _save(
+      state
+          .firstWhere((f) => f.itemKey == key)
+          .copyWith(
+            status: status,
+            updatedAt: DateTime.now().millisecondsSinceEpoch,
+          ),
+    );
+  }
+
+  void remove(String key) {
+    state = List.unmodifiable(state.where((f) => f.itemKey != key));
+    _write(ref, (db) => db.deleteFavorite(key));
+  }
+}
+
+final favoritesProvider = NotifierProvider<FavoritesController, List<Favorite>>(
+  FavoritesController.new,
+);
+
+class WatchHistoryController extends Notifier<List<WatchProgressData>> {
+  @override
+  List<WatchProgressData> build() => List.unmodifiable(
+    ref.watch(localDataProvider).value?.history ?? const <WatchProgressData>[],
+  );
+  void save(WatchProgressData row) {
+    if (ref.read(localDataProvider).isLoading) return;
+    final WatchProgressData? prev = state
+        .where((h) => h.itemKey == row.itemKey)
+        .firstOrNull;
+    if (prev != null &&
+        prev.lineIndex == row.lineIndex &&
+        prev.episodeOrdinal == row.episodeOrdinal &&
+        prev.episodeLabel == row.episodeLabel &&
+        prev.positionMs == row.positionMs &&
+        prev.durationMs == row.durationMs) {
+      return;
+    }
+    state = List.unmodifiable([
+      row,
+      ...state.where((h) => h.itemKey != row.itemKey),
+    ]);
+    _write(ref, (db) => db.upsertWatchProgress(row.toCompanion(false)));
+  }
+
+  void remove(String key) {
+    state = List.unmodifiable(state.where((h) => h.itemKey != key));
+    _write(ref, (db) => db.deleteWatchProgress(key));
+  }
+}
+
+final watchHistoryProvider =
+    NotifierProvider<WatchHistoryController, List<WatchProgressData>>(
+      WatchHistoryController.new,
+    );

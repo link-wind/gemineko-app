@@ -1,9 +1,13 @@
+import 'dart:async';
+
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../app/app_state.dart';
 import '../../app/motion.dart';
+import '../../protocols/maccms/cinema_aggregator.dart';
+import 'catalog.dart';
 import 'floating_glass_dock.dart';
 import 'source_import_sheet.dart';
 
@@ -24,6 +28,59 @@ class MorphingTopSearchOverlay extends ConsumerStatefulWidget {
 class _MorphingTopSearchOverlayState
     extends ConsumerState<MorphingTopSearchOverlay> {
   String query = '';
+  final hits = <SearchHit>[];
+  final errors = <SourceSearchStatus>[];
+  int done = 0, total = 0;
+  StreamSubscription<SourceSearchEvent>? subscription;
+  @override
+  void initState() {
+    super.initState();
+    widget.controller.addListener(_visibility);
+  }
+
+  void _visibility() {
+    if (!widget.controller.value) clear();
+  }
+
+  @override
+  void dispose() {
+    widget.controller.removeListener(_visibility);
+    clear();
+    super.dispose();
+  }
+
+  void clear() {
+    subscription?.cancel();
+    subscription = null;
+    done = total = 0;
+    hits.clear();
+    errors.clear();
+  }
+
+  void search() {
+    final sources = ref
+        .read(importedSourcesProvider)
+        .where((s) => s.enabled)
+        .map((s) => s.site)
+        .toList();
+    if (query.isEmpty || sources.isEmpty) return;
+    FocusScope.of(context).unfocus();
+    setState(() {
+      clear();
+      total = sources.length;
+    });
+    subscription = ref
+        .read(cinemaAggregatorProvider)
+        .searchStream(sources, query)
+        .listen((event) {
+          if (!mounted) return;
+          setState(() {
+            done++;
+            hits.addAll(event.hits);
+            if (event.status.status != 'OK') errors.add(event.status);
+          });
+        });
+  }
 
   @override
   Widget build(BuildContext context) => ValueListenableBuilder<bool>(
@@ -70,6 +127,9 @@ class _MorphingTopSearchOverlayState
                       duration: GemiNekoMotion.medium,
                       curve: GemiNekoMotion.smoothOut,
                       child: GlassPanel(
+                        radius: 24,
+                        blurSigma: 14,
+                        elevated: true,
                         child: open
                             ? OverflowBox(
                                 alignment: Alignment.centerRight,
@@ -77,11 +137,14 @@ class _MorphingTopSearchOverlayState
                                 maxWidth: width,
                                 child: TextField(
                                   autofocus: true,
-                                  onChanged: (String text) => setState(
-                                    () => query = text.trim().toLowerCase(),
-                                  ),
+                                  textInputAction: TextInputAction.search,
+                                  onSubmitted: (_) => search(),
+                                  onChanged: (String text) => setState(() {
+                                    clear();
+                                    query = text.trim();
+                                  }),
                                   decoration: InputDecoration(
-                                    hintText: '搜索片源名称或标识',
+                                    hintText: '搜片或匹配片源标识',
                                     border: InputBorder.none,
                                     focusedBorder: InputBorder.none,
                                     prefixIcon: const Icon(
@@ -128,6 +191,9 @@ class _MorphingTopSearchOverlayState
                             maxHeight: box.maxHeight - 84,
                           ),
                           child: GlassPanel(
+                            radius: 24,
+                            blurSigma: 16,
+                            elevated: true,
                             child: Consumer(
                               builder: (context, ref, _) => matches(ref),
                             ),
@@ -149,10 +215,11 @@ class _MorphingTopSearchOverlayState
     final List<ManagedSource> filtered = sites
         .where(
           (s) =>
-              s.site.name.toLowerCase().contains(query) ||
-              s.site.sourceKey.toLowerCase().contains(query),
+              s.site.name.toLowerCase().contains(query.toLowerCase()) ||
+              s.site.sourceKey.toLowerCase().contains(query.toLowerCase()),
         )
         .toList();
+    final clusters = ref.watch(cinemaAggregatorProvider).clusterHits(hits);
     return ListView(
       shrinkWrap: true,
       padding: const EdgeInsets.all(18),
@@ -169,7 +236,60 @@ class _MorphingTopSearchOverlayState
             label: const Text('导入外部片源'),
           ),
         ] else ...[
-          const Text('当前仅匹配本地片源，M1 将接入并发流式检索。'),
+          if (sites.any((s) => s.enabled))
+            FilledButton.icon(
+              onPressed: query.isEmpty ? null : search,
+              icon: const Icon(Icons.search),
+              label: const Text('全源并发搜片'),
+            ),
+          if (total > 0) ...[
+            const SizedBox(height: 12),
+            Text('$done / $total 源'),
+            LinearProgressIndicator(value: done / total),
+            if (errors.isNotEmpty)
+              ExpansionTile(
+                tilePadding: EdgeInsets.zero,
+                title: Text('${errors.length} 个片源超时或失败'),
+                children: [
+                  for (final error in errors)
+                    ListTile(
+                      title: Text(error.sourceName),
+                      subtitle: Text(error.error),
+                    ),
+                  TextButton(onPressed: search, child: const Text('重试')),
+                ],
+              ),
+            if (done == total && hits.isEmpty) const Text('没有找到匹配作品'),
+            for (final cluster in clusters)
+              Card(
+                child: ListTile(
+                  title: Text(
+                    cluster.primary.title,
+                    maxLines: 2,
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                  subtitle: Text(
+                    [
+                      cluster.primary.year,
+                      cluster.primary.typeName,
+                      cluster.primary.remarks,
+                    ].where((s) => s.isNotEmpty).join(' · '),
+                  ),
+                  trailing: Chip(label: Text('${cluster.hits.length} 源')),
+                  onTap: () {
+                    widget.controller.close();
+                    openDetail(
+                      context,
+                      cluster.primary.sourceKey,
+                      cluster.primary.vodId,
+                      alternatives: cluster.hits,
+                    );
+                  },
+                ),
+              ),
+          ],
+          const SizedBox(height: 12),
+          const Text('本地片源'),
           if (filtered.isEmpty) const ListTile(title: Text('未找到匹配片源')),
           for (final ManagedSource source in filtered)
             ListTile(

@@ -2,6 +2,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:gemineko_app/app/app_state.dart';
 import 'package:gemineko_app/app/theme.dart';
+import 'package:gemineko_app/data/db/app_database.dart';
 import 'package:gemineko_app/protocols/maccms/subscription_parser.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -97,7 +98,51 @@ void main() {
       );
     }
 
-    // 杂志浅色模式下护盾成功色对浅色画布同样满足 4.5:1
+    // 临界中灰 #767676 叠加液态玻璃选中胶囊顶端高光后，最差对比度仍需 ≥ 4.5:1
+    for (final Color pillAccent in <Color>[
+      const Color(0xFF767676),
+      for (final GemiNekoMoodPreset p in GemiNekoTheme.moodPresets) p.seedColor,
+    ]) {
+      final Color fg = GemiNekoTheme.contrastForeground(pillAccent);
+      final Color top = GemiNekoTheme.liquidPillTopColor(pillAccent, fg);
+      expect(
+        GemiNekoTheme.contrastRatio(top, fg),
+        greaterThanOrEqualTo(4.5),
+        reason: '液态胶囊顶端高光色对比度不足: ${pillAccent.toARGB32().toRadixString(16)}',
+      );
+    }
+
+    // 液态玻璃水晶选区透镜上的高亮主题前景色在明暗两态均满足 WCAG ≥ 4.5:1
+    const Color darkLensWorst = Color(0xFF383842);
+    const Color lightLensWorst = Color(0xFFE0E3EB);
+    for (final Color accent in <Color>[
+      const Color(0xFF000000),
+      const Color(0xFFFFFFFF),
+      const Color(0xFF767676),
+      const Color(0xFF120333),
+      for (final GemiNekoMoodPreset p in GemiNekoTheme.moodPresets) p.seedColor,
+    ]) {
+      final Color onDarkGlass = GemiNekoTheme.glassActiveAccent(
+        accent,
+        isDark: true,
+      );
+      final Color onLightGlass = GemiNekoTheme.glassActiveAccent(
+        accent,
+        isDark: false,
+      );
+      expect(
+        GemiNekoTheme.contrastRatio(onDarkGlass, darkLensWorst),
+        greaterThanOrEqualTo(4.5),
+        reason: '暗色玻璃透镜高亮色对比度不足: ${accent.toARGB32().toRadixString(16)}',
+      );
+      expect(
+        GemiNekoTheme.contrastRatio(onLightGlass, lightLensWorst),
+        greaterThanOrEqualTo(4.5),
+        reason: '浅色玻璃透镜高亮色对比度不足: ${accent.toARGB32().toRadixString(16)}',
+      );
+    }
+
+    // 杂志浅色模式下护盾成功色与 readableAccent 对浅色画布同样满足 4.5:1
     for (final GemiNekoMoodPreset preset in GemiNekoTheme.moodPresets) {
       final ThemeData lightTheme = GemiNekoTheme.build(
         GemiNekoThemeConfig(
@@ -105,18 +150,31 @@ void main() {
           surfaceMode: GemiNekoSurfaceMode.magazineLight,
         ),
       );
-      final GemiNekoSemanticColors semantic =
-          lightTheme.extension<GemiNekoSemanticColors>()!;
+      final GemiNekoSemanticColors semantic = lightTheme
+          .extension<GemiNekoSemanticColors>()!;
       expect(
         GemiNekoTheme.contrastRatio(semantic.adShieldSuccess, semantic.canvas),
         greaterThanOrEqualTo(4.5),
         reason: '浅色画布 ${preset.id} 下护盾绿对比度不足',
       );
+      expect(
+        GemiNekoTheme.contrastRatio(semantic.readableAccent, semantic.canvas),
+        greaterThanOrEqualTo(4.5),
+        reason: '浅色画布 ${preset.id} 下 readableAccent 对比度不足',
+      );
     }
   });
 
-  test('分批导入无显式标识订阅不互相覆盖，且同地址重导保留停用状态', () {
-    final ProviderContainer container = ProviderContainer();
+  test('分批导入无显式标识订阅不互相覆盖，且同地址重导保留停用状态', () async {
+    final db = AppDatabase.memory();
+    addTearDown(() async {
+      await db.flush();
+      await db.close();
+    });
+    final ProviderContainer container = ProviderContainer(
+      overrides: [appDatabaseProvider.overrideWithValue(db)],
+    );
+    await container.read(localDataProvider.future);
     addTearDown(container.dispose);
 
     final SubscriptionParseResult first = SubscriptionParser.parseRaw(
@@ -126,14 +184,16 @@ void main() {
       '{"apis":[{"name":"乙站","api":"https://second.example.test/api.php/provide/vod"}]}',
     );
 
-    final ImportedSourcesController ctrl =
-        container.read(importedSourcesProvider.notifier);
+    final ImportedSourcesController ctrl = container.read(
+      importedSourcesProvider.notifier,
+    );
     ctrl.importSites(first.sites);
     ctrl.toggleEnabled(first.sites.first.sourceKey);
     ctrl.importSites(second.sites);
 
-    final List<ManagedSource> afterBoth =
-        container.read(importedSourcesProvider);
+    final List<ManagedSource> afterBoth = container.read(
+      importedSourcesProvider,
+    );
     expect(afterBoth, hasLength(2));
     expect(afterBoth[0].site.name, '甲站');
     expect(afterBoth[0].enabled, isFalse);
@@ -145,8 +205,9 @@ void main() {
       '{"apis":[{"name":"甲站新名","api":"https://first.example.test/api.php/provide/vod"}]}',
     );
     ctrl.importSites(renameFirst.sites);
-    final List<ManagedSource> afterRename =
-        container.read(importedSourcesProvider);
+    final List<ManagedSource> afterRename = container.read(
+      importedSourcesProvider,
+    );
     expect(afterRename, hasLength(2));
     expect(afterRename[0].site.name, '甲站新名');
     expect(afterRename[0].enabled, isFalse);

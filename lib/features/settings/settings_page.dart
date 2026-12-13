@@ -2,10 +2,12 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 import 'package:material_ui/material_ui.dart';
 
+import '../../app/app_shell.dart';
 import '../../app/app_state.dart';
 import '../../app/motion.dart';
 import '../../app/theme.dart';
 import '../../shared/widgets/ad_shield_switch.dart';
+import '../../shared/widgets/backup_actions.dart';
 import '../../shared/widgets/expressive_buttons.dart';
 import '../../shared/widgets/source_import_sheet.dart';
 
@@ -23,18 +25,36 @@ class SettingsPage extends ConsumerWidget {
     final ImportedSourcesController sources = ref.read(
       importedSourcesProvider.notifier,
     );
+    final progress = ref.watch(sourceCheckProgressProvider);
+    final checking = progress.done < progress.total;
     final PlayerAndNetworkPrefs prefs = ref.watch(playerPrefsProvider);
     return Align(
       alignment: Alignment.topCenter,
       child: ConstrainedBox(
         constraints: const BoxConstraints(maxWidth: 740),
         child: ListView(
-          padding: const EdgeInsets.fromLTRB(18, 12, 18, 124),
+          padding: const EdgeInsets.fromLTRB(
+            18,
+            kGemiNekoHeaderHeight + 8,
+            18,
+            124,
+          ),
           children: [
             const _Heading('外观与多主题色'),
             const _Appearance(),
             _Heading('片源管理（${sites.length}）'),
-            const Text('零内置源 · 本次导入仅在当前会话有效'),
+            const Text('零内置源 · 片源与测活结果保存在本机'),
+            if (sites.isNotEmpty) ...[
+              OutlinedButton.icon(
+                onPressed: checking ? null : sources.checkAllSources,
+                icon: const Icon(Icons.speed),
+                label: const Text('一键全量测活'),
+              ),
+              if (checking) ...[
+                LinearProgressIndicator(value: progress.done / progress.total),
+                Text('${progress.done} / ${progress.total} 源'),
+              ],
+            ],
             for (final ManagedSource source in sites)
               ListTile(
                 contentPadding: EdgeInsets.zero,
@@ -43,10 +63,26 @@ class SettingsPage extends ConsumerWidget {
                   maxLines: 2,
                   overflow: TextOverflow.ellipsis,
                 ),
-                subtitle: Text(
-                  source.site.sourceKey,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
+                subtitle: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      source.site.sourceKey,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                    if (source.lastStatus.isNotEmpty)
+                      Text(
+                        source.lastStatus == 'OK'
+                            ? '${source.lastLatencyMs}ms'
+                            : source.lastError,
+                        style: TextStyle(
+                          color: source.lastStatus == 'OK'
+                              ? context.gemiColors.adShieldSuccess
+                              : Theme.of(context).colorScheme.error,
+                        ),
+                      ),
+                  ],
                 ),
                 trailing: Row(
                   mainAxisSize: MainAxisSize.min,
@@ -64,8 +100,8 @@ class SettingsPage extends ConsumerWidget {
                           builder: (context) => AlertDialog(
                             title: const Text('删除片源？'),
                             content: Text(
-                              source.site.name,
-                              maxLines: 3,
+                              '${source.site.name}\n\n关联收藏与历史记录仍保留原片源标识，不会误串到后续新导入片源。',
+                              maxLines: 5,
                               overflow: TextOverflow.ellipsis,
                             ),
                             actions: [
@@ -111,11 +147,25 @@ class SettingsPage extends ConsumerWidget {
             SwitchListTile(
               contentPadding: EdgeInsets.zero,
               title: const Text('元数据 / 视频流代理分流'),
-              subtitle: const Text('预览偏好 · M1 联网后将仅对元数据走代理，视频流直连。'),
+              subtitle: const Text('仅元数据使用下方代理，片源和视频流直连。'),
               value: prefs.proxySplitEnabled,
               onChanged: ref
                   .read(playerPrefsProvider.notifier)
                   .toggleProxySplit,
+            ),
+            ListTile(
+              contentPadding: EdgeInsets.zero,
+              title: const Text('元数据代理地址'),
+              subtitle: Text(
+                prefs.metadataProxyUrl.isEmpty
+                    ? '留空直连'
+                    : prefs.metadataProxyUrl,
+              ),
+              trailing: const Icon(Icons.edit_outlined),
+              onTap: () => showDialog<void>(
+                context: context,
+                builder: (_) => _ProxyDialog(prefs.metadataProxyUrl),
+              ),
             ),
             ListTile(
               contentPadding: EdgeInsets.zero,
@@ -128,9 +178,10 @@ class SettingsPage extends ConsumerWidget {
             const ListTile(
               contentPadding: EdgeInsets.zero,
               title: Text('本地 JSON 备份与跨端同步'),
-              subtitle: Text('M1 接入本地 SQLite 与 JSON 导入/导出，M2 扩展 WebDAV。'),
+              subtitle: Text('通过剪贴板转移偏好、片源、收藏和历史。'),
               trailing: Icon(Icons.sync_outlined),
             ),
+            const BackupActions(),
           ],
         ),
       ),
@@ -271,6 +322,28 @@ class _Appearance extends ConsumerWidget {
         ),
         SwitchListTile(
           contentPadding: EdgeInsets.zero,
+          title: const Text('降低液态玻璃透明效果'),
+          value: config.reducedTransparency,
+          onChanged: controller.toggleReducedTransparency,
+        ),
+        ListTile(
+          contentPadding: EdgeInsets.zero,
+          title: const Text('液态玻璃通透度'),
+          trailing: Text(
+            config.reducedTransparency
+                ? '已停用'
+                : '${(config.glassIntensity * 100).round()}%',
+            style: Theme.of(context).textTheme.labelLarge,
+          ),
+          subtitle: Slider(
+            value: config.glassIntensity.clamp(0.0, 1.0),
+            onChanged: config.reducedTransparency
+                ? null
+                : controller.setGlassIntensity,
+          ),
+        ),
+        SwitchListTile(
+          contentPadding: EdgeInsets.zero,
           title: const Text('按频道自动切换强调色'),
           value: config.followChannelAccent,
           onChanged: controller.toggleFollowChannelAccent,
@@ -317,4 +390,48 @@ class _HexDialogState extends State<_HexDialog> {
       ],
     );
   }
+}
+
+class _ProxyDialog extends ConsumerStatefulWidget {
+  const _ProxyDialog(this.initial);
+  final String initial;
+  @override
+  ConsumerState<_ProxyDialog> createState() => _ProxyDialogState();
+}
+
+class _ProxyDialogState extends ConsumerState<_ProxyDialog> {
+  late String value = widget.initial;
+  String? error;
+  @override
+  Widget build(BuildContext context) => AlertDialog(
+    scrollable: true,
+    title: const Text('元数据代理地址'),
+    content: TextFormField(
+      initialValue: value,
+      onChanged: (v) => value = v,
+      decoration: InputDecoration(
+        hintText: 'http://127.0.0.1:7890',
+        helperText: '留空直连',
+        errorText: error,
+        errorMaxLines: 3,
+      ),
+    ),
+    actions: [
+      TextButton(
+        onPressed: () => Navigator.pop(context),
+        child: const Text('取消'),
+      ),
+      FilledButton(
+        onPressed: () {
+          try {
+            ref.read(playerPrefsProvider.notifier).setMetadataProxyUrl(value);
+            Navigator.pop(context);
+          } on FormatException catch (e) {
+            setState(() => error = e.message);
+          }
+        },
+        child: const Text('保存'),
+      ),
+    ],
+  );
 }

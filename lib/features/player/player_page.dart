@@ -10,19 +10,45 @@ import '../../app/motion.dart';
 import '../../app/theme.dart';
 import '../../shared/widgets/ad_shield_switch.dart';
 import '../../shared/widgets/expressive_buttons.dart';
+import '../../shared/widgets/floating_glass_dock.dart';
 import '../../shared/widgets/moon_scene.dart';
 import '../../shared/widgets/source_import_sheet.dart';
 import '../../shared/widgets/wavy_progress_bar.dart';
+import 'player_launch_args.dart';
+
+export 'player_launch_args.dart';
 
 class PlayerPage extends ConsumerStatefulWidget {
-  const PlayerPage({super.key});
+  const PlayerPage({super.key, this.args});
+  final PlayerLaunchArgs? args;
   @override
   ConsumerState<PlayerPage> createState() => _PlayerPageState();
 }
 
 class _PlayerPageState extends ConsumerState<PlayerPage>
     with WidgetsBindingObserver {
-  static const Duration duration = Duration(minutes: 24);
+  Duration get duration => widget.args?.duration ?? const Duration(minutes: 24);
+  void save() {
+    final args = widget.args;
+    if (args != null) {
+      ref
+          .read(watchHistoryProvider.notifier)
+          .save(args.progress(line - 1, episode, position));
+    }
+  }
+
+  void changeLine(int number) {
+    final args = widget.args!;
+    setState(() {
+      line = number;
+      if (episode > args.lines[line - 1].episodes.length) {
+        episode = 1;
+        positionNotifier.value = Duration.zero;
+      }
+    });
+    save();
+  }
+
   final ValueNotifier<Duration> positionNotifier = ValueNotifier<Duration>(
     const Duration(minutes: 7, seconds: 12),
   );
@@ -40,8 +66,17 @@ class _PlayerPageState extends ConsumerState<PlayerPage>
   @override
   void initState() {
     super.initState();
+    final args = widget.args;
+    if (args != null) {
+      episode = args.episodeOrdinal;
+      line = args.lineIndex + 1;
+      positionNotifier.value = args.initialPosition;
+      selected = args.detail.sourceKey;
+    }
     WidgetsBinding.instance.addObserver(this);
   }
+
+  int _ticksSinceSave = 0;
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
@@ -62,22 +97,36 @@ class _PlayerPageState extends ConsumerState<PlayerPage>
     timer?.cancel();
     if (value && position >= duration) {
       positionNotifier.value = Duration.zero;
+      save();
     }
-    if (playing != value) {
+    final bool changed = playing != value;
+    if (changed) {
       setState(() => playing = value);
     }
-    if (value) {
-      timer = Timer.periodic(
-        const Duration(milliseconds: 500),
-        (_) => seek(position + Duration(milliseconds: fast ? 1000 : 500)),
-      );
+    if (!value) {
+      if (changed) save();
+      return;
     }
+    _ticksSinceSave = 0;
+    timer = Timer.periodic(const Duration(milliseconds: 500), (_) {
+      _ticksSinceSave++;
+      final bool shouldPersist = _ticksSinceSave >= 10;
+      if (shouldPersist) _ticksSinceSave = 0;
+      seek(
+        position + Duration(milliseconds: fast ? 1000 : 500),
+        persist: shouldPersist,
+      );
+    });
   }
 
-  void seek(Duration value) {
+  void seek(Duration value, {bool persist = true}) {
     positionNotifier.value = Duration(
       milliseconds: value.inMilliseconds.clamp(0, duration.inMilliseconds),
     );
+    if (persist) {
+      _ticksSinceSave = 0;
+      save();
+    }
     if (position >= duration && playing) {
       play(false);
     }
@@ -94,6 +143,8 @@ class _PlayerPageState extends ConsumerState<PlayerPage>
   }
 
   void exit() {
+    if (playing) play(false);
+    save();
     if (context.canPop()) {
       context.pop();
     } else {
@@ -169,6 +220,7 @@ class _PlayerPageState extends ConsumerState<PlayerPage>
   }
 
   Widget stage(List<ManagedSource> enabled, String? source) {
+    final ink = Theme.of(context).colorScheme.onSurface;
     return Stack(
       fit: StackFit.expand,
       children: [
@@ -204,31 +256,36 @@ class _PlayerPageState extends ConsumerState<PlayerPage>
           left: 6,
           right: 12,
           top: 6,
-          child: Row(
-            children: [
-              IconButton(
-                tooltip: '返回',
-                onPressed: exit,
-                icon: const Icon(Icons.arrow_back_rounded, color: Colors.white),
-              ),
-              Expanded(
-                child: Text(
-                  '交互预览 · 第 $episode 集',
-                  style: const TextStyle(
-                    color: Colors.white,
-                    fontWeight: FontWeight.w600,
+          child: GlassPanel(
+            blurSigma: 12,
+            forceDark: true,
+            child: Row(
+              children: [
+                IconButton(
+                  tooltip: '返回',
+                  onPressed: exit,
+                  icon: Icon(Icons.arrow_back_rounded, color: ink),
+                ),
+                Expanded(
+                  child: Text(
+                    widget.args == null
+                        ? '交互预览 · 第 $episode 集'
+                        : '${widget.args!.detail.title} · ${widget.args!.lines[line - 1].episodes[episode - 1].title}',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(color: ink, fontWeight: FontWeight.w600),
                   ),
                 ),
-              ),
-              if (!failed)
-                MorphIconButton(
-                  active: turbo,
-                  tooltip: '切换涡轮倍速',
-                  foregroundColor: Colors.white,
-                  icon: Icons.fast_forward_rounded,
-                  onPressed: () => setState(() => turbo = !turbo),
-                ),
-            ],
+                if (!failed)
+                  MorphIconButton(
+                    active: turbo,
+                    tooltip: '切换涡轮倍速',
+                    foregroundColor: ink,
+                    icon: Icons.fast_forward_rounded,
+                    onPressed: () => setState(() => turbo = !turbo),
+                  ),
+              ],
+            ),
           ),
         ),
         if (!failed) ...[
@@ -263,45 +320,52 @@ class _PlayerPageState extends ConsumerState<PlayerPage>
             left: 18,
             right: 18,
             bottom: 6,
-            child: ValueListenableBuilder<Duration>(
-              valueListenable: positionNotifier,
-              builder: (BuildContext context, Duration pos, Widget? _) {
-                return Column(
-                  children: [
-                    WavyProgressBar(
-                      value: pos.inMilliseconds / duration.inMilliseconds,
-                      duration: duration,
-                      isPlaying: playing,
-                      onChanged: (value) => seek(duration * value),
-                    ),
-                    Row(
-                      children: [
-                        IconButton(
-                          tooltip: playing ? '暂停' : '播放',
-                          icon: Icon(
-                            playing
-                                ? Icons.pause_rounded
-                                : Icons.play_arrow_rounded,
-                            color: Colors.white,
-                            size: 30,
+            child: GlassPanel(
+              blurSigma: 12,
+              forceDark: true,
+              child: ValueListenableBuilder<Duration>(
+                valueListenable: positionNotifier,
+                builder: (BuildContext context, Duration pos, Widget? _) {
+                  return Column(
+                    children: [
+                      WavyProgressBar(
+                        value: pos.inMilliseconds / duration.inMilliseconds,
+                        duration: duration,
+                        isPlaying: playing,
+                        onChanged: (value) =>
+                            seek(duration * value, persist: false),
+                        onChangeEnd: (value) =>
+                            seek(duration * value, persist: true),
+                      ),
+                      Row(
+                        children: [
+                          IconButton(
+                            tooltip: playing ? '暂停' : '播放',
+                            icon: Icon(
+                              playing
+                                  ? Icons.pause_rounded
+                                  : Icons.play_arrow_rounded,
+                              color: ink,
+                              size: 30,
+                            ),
+                            onPressed: () => play(!playing),
                           ),
-                          onPressed: () => play(!playing),
-                        ),
-                        Expanded(
-                          child: Text(
-                            '${playbackTime(pos)} / ${playbackTime(duration)}',
-                            style: const TextStyle(color: Colors.white),
+                          Expanded(
+                            child: Text(
+                              '${playbackTime(pos)} / ${playbackTime(duration)}',
+                              style: TextStyle(color: ink),
+                            ),
                           ),
-                        ),
-                        const Text(
-                          '长按加速',
-                          style: TextStyle(color: Colors.white70, fontSize: 12),
-                        ),
-                      ],
-                    ),
-                  ],
-                );
-              },
+                          Text(
+                            '长按加速',
+                            style: TextStyle(color: ink, fontSize: 12),
+                          ),
+                        ],
+                      ),
+                    ],
+                  );
+                },
+              ),
             ),
           ),
         ] else
@@ -373,6 +437,9 @@ class _PlayerPageState extends ConsumerState<PlayerPage>
   }
 
   Widget panel(List<ManagedSource> enabled, String? source) {
+    final args = widget.args;
+    final episodes = args?.lines[line - 1].episodes;
+    final kind = episodes?[episode - 1].kind;
     final TextStyle? heading = Theme.of(context).textTheme.titleMedium
         ?.copyWith(fontWeight: FontWeight.bold);
     return ListView(
@@ -383,16 +450,33 @@ class _PlayerPageState extends ConsumerState<PlayerPage>
           crossAxisAlignment: WrapCrossAlignment.center,
           spacing: 10,
           children: [
-            Text('线路 $line', style: heading),
+            Text(args?.lines[line - 1].name ?? '线路 $line', style: heading),
             const AdShieldSwitch(),
           ],
         ),
-        SwitchListTile(
-          contentPadding: EdgeInsets.zero,
-          title: const Text('模拟流异常'),
-          value: failed,
-          onChanged: simulate,
-        ),
+        if (args != null) ...[
+          Text(
+            '${kind == "embed" ? "Embed" : kind!.toUpperCase()} · 已解析地址，当前仅预览交互与进度',
+          ),
+          const Text('时长为模拟值，清洗开关仅保存偏好，尚未接入实播。'),
+          Wrap(
+            spacing: 8,
+            children: [
+              for (final (i, l) in args.lines.indexed)
+                ChoiceChip(
+                  label: Text(l.name),
+                  selected: line == i + 1,
+                  onSelected: (_) => changeLine(i + 1),
+                ),
+            ],
+          ),
+        ] else
+          SwitchListTile(
+            contentPadding: EdgeInsets.zero,
+            title: const Text('模拟流异常'),
+            value: failed,
+            onChanged: simulate,
+          ),
         const Divider(),
         Text('选集', style: heading),
         const SizedBox(height: 10),
@@ -400,7 +484,7 @@ class _PlayerPageState extends ConsumerState<PlayerPage>
           spacing: 8,
           runSpacing: 8,
           children: [
-            for (int i = 1; i <= 12; i++)
+            for (int i = 1; i <= (episodes?.length ?? 12); i++)
               Semantics(
                 selected: episode == i,
                 button: true,
@@ -412,12 +496,13 @@ class _PlayerPageState extends ConsumerState<PlayerPage>
                       episode = i;
                       failed = false;
                     });
+                    save();
                     play(true);
                   },
                   child: AnimatedContainer(
                     duration: GemiNekoMotion.fast,
                     curve: GemiNekoMotion.springOvershoot,
-                    width: 49,
+                    width: args == null ? 49 : 86,
                     height: 46,
                     alignment: Alignment.center,
                     decoration: BoxDecoration(
@@ -429,7 +514,9 @@ class _PlayerPageState extends ConsumerState<PlayerPage>
                       ),
                     ),
                     child: Text(
-                      i.toString().padLeft(2, '0'),
+                      episodes?[i - 1].title ?? i.toString().padLeft(2, '0'),
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
                       style: TextStyle(
                         color: episode == i
                             ? context.gemiColors.accentForeground
@@ -442,31 +529,33 @@ class _PlayerPageState extends ConsumerState<PlayerPage>
           ],
         ),
         const SizedBox(height: 18),
-        Text('切换片源', style: heading),
-        if (enabled.isEmpty) const Text('暂无已启用的外部片源。'),
-        Wrap(
-          spacing: 8,
-          children: [
-            for (final ManagedSource s in enabled)
-              ChoiceChip(
-                label: Text(s.site.name, overflow: TextOverflow.ellipsis),
-                selected: source == s.site.sourceKey,
-                onSelected: (_) {
-                  setState(() => selected = s.site.sourceKey);
-                  if (failed) recover();
+        if (args == null) ...[
+          Text('切换片源', style: heading),
+          if (enabled.isEmpty) const Text('暂无已启用的外部片源。'),
+          Wrap(
+            spacing: 8,
+            children: [
+              for (final ManagedSource s in enabled)
+                ChoiceChip(
+                  label: Text(s.site.name, overflow: TextOverflow.ellipsis),
+                  selected: source == s.site.sourceKey,
+                  onSelected: (_) {
+                    setState(() => selected = s.site.sourceKey);
+                    if (failed) recover();
+                  },
+                ),
+              TextButton.icon(
+                onPressed: () async {
+                  if (playing) play(false);
+                  await showSourceImportSheet(context);
                 },
+                icon: const Icon(Icons.add),
+                label: const Text('导入订阅'),
               ),
-            TextButton.icon(
-              onPressed: () async {
-                if (playing) play(false);
-                await showSourceImportSheet(context);
-              },
-              icon: const Icon(Icons.add),
-              label: const Text('导入订阅'),
-            ),
-          ],
-        ),
-        const Text('仅模拟播放和清单清洗状态，不访问外部网络。'),
+            ],
+          ),
+          const Text('仅模拟播放和清单清洗状态，不访问外部网络。'),
+        ],
       ],
     );
   }

@@ -53,6 +53,8 @@ class GemiNekoThemeConfig {
     this.surfaceMode = GemiNekoSurfaceMode.tintedDark,
     this.followChannelAccent = false,
     this.coverAmbientEnabled = true,
+    this.reducedTransparency = false,
+    this.glassIntensity = 0.85,
   });
 
   final String presetId;
@@ -60,6 +62,8 @@ class GemiNekoThemeConfig {
   final GemiNekoSurfaceMode surfaceMode;
   final bool followChannelAccent;
   final bool coverAmbientEnabled;
+  final bool reducedTransparency;
+  final double glassIntensity;
 
   bool get isCustomColor => presetId == 'custom' && customColorValue != null;
 
@@ -120,6 +124,8 @@ class GemiNekoThemeConfig {
     GemiNekoSurfaceMode? surfaceMode,
     bool? followChannelAccent,
     bool? coverAmbientEnabled,
+    bool? reducedTransparency,
+    double? glassIntensity,
   }) {
     return GemiNekoThemeConfig(
       presetId: presetId ?? this.presetId,
@@ -128,6 +134,9 @@ class GemiNekoThemeConfig {
       surfaceMode: surfaceMode ?? this.surfaceMode,
       followChannelAccent: followChannelAccent ?? this.followChannelAccent,
       coverAmbientEnabled: coverAmbientEnabled ?? this.coverAmbientEnabled,
+      reducedTransparency: reducedTransparency ?? this.reducedTransparency,
+      glassIntensity:
+          (glassIntensity ?? this.glassIntensity).clamp(0.0, 1.0).toDouble(),
     );
   }
 
@@ -143,7 +152,9 @@ class GemiNekoThemeConfig {
         other.customColorValue == customColorValue &&
         other.surfaceMode == surfaceMode &&
         other.followChannelAccent == followChannelAccent &&
-        other.coverAmbientEnabled == coverAmbientEnabled;
+        other.coverAmbientEnabled == coverAmbientEnabled &&
+        other.reducedTransparency == reducedTransparency &&
+        other.glassIntensity == glassIntensity;
   }
 
   @override
@@ -153,6 +164,8 @@ class GemiNekoThemeConfig {
         surfaceMode,
         followChannelAccent,
         coverAmbientEnabled,
+        reducedTransparency,
+        glassIntensity,
       );
 }
 
@@ -164,8 +177,12 @@ class GemiNekoSemanticColors extends ThemeExtension<GemiNekoSemanticColors> {
     required this.elevatedSurface,
     required this.glassSurface,
     required this.glassBorder,
+    required this.glassHighlight,
+    required this.reducedTransparency,
+    required this.glassIntensity,
     required this.ambientGlow,
     required this.accent,
+    required this.readableAccent,
     required this.accentForeground,
     required this.accentSoft,
     required this.adShieldSuccess,
@@ -177,8 +194,12 @@ class GemiNekoSemanticColors extends ThemeExtension<GemiNekoSemanticColors> {
   final Color elevatedSurface;
   final Color glassSurface;
   final Color glassBorder;
+  final Color glassHighlight;
+  final bool reducedTransparency;
+  final double glassIntensity;
   final Color ambientGlow;
   final Color accent;
+  final Color readableAccent;
   final Color accentForeground;
   final Color accentSoft;
   final Color adShieldSuccess;
@@ -191,8 +212,12 @@ class GemiNekoSemanticColors extends ThemeExtension<GemiNekoSemanticColors> {
     Color? elevatedSurface,
     Color? glassSurface,
     Color? glassBorder,
+    Color? glassHighlight,
+    bool? reducedTransparency,
+    double? glassIntensity,
     Color? ambientGlow,
     Color? accent,
+    Color? readableAccent,
     Color? accentForeground,
     Color? accentSoft,
     Color? adShieldSuccess,
@@ -204,8 +229,12 @@ class GemiNekoSemanticColors extends ThemeExtension<GemiNekoSemanticColors> {
       elevatedSurface: elevatedSurface ?? this.elevatedSurface,
       glassSurface: glassSurface ?? this.glassSurface,
       glassBorder: glassBorder ?? this.glassBorder,
+      glassHighlight: glassHighlight ?? this.glassHighlight,
+      reducedTransparency: reducedTransparency ?? this.reducedTransparency,
+      glassIntensity: glassIntensity ?? this.glassIntensity,
       ambientGlow: ambientGlow ?? this.ambientGlow,
       accent: accent ?? this.accent,
+      readableAccent: readableAccent ?? this.readableAccent,
       accentForeground: accentForeground ?? this.accentForeground,
       accentSoft: accentSoft ?? this.accentSoft,
       adShieldSuccess: adShieldSuccess ?? this.adShieldSuccess,
@@ -228,8 +257,16 @@ class GemiNekoSemanticColors extends ThemeExtension<GemiNekoSemanticColors> {
       glassSurface:
           Color.lerp(glassSurface, other.glassSurface, t) ?? glassSurface,
       glassBorder: Color.lerp(glassBorder, other.glassBorder, t) ?? glassBorder,
+      glassHighlight:
+          Color.lerp(glassHighlight, other.glassHighlight, t) ?? glassHighlight,
+      reducedTransparency:
+          t < 0.5 ? reducedTransparency : other.reducedTransparency,
+      glassIntensity:
+          glassIntensity + (other.glassIntensity - glassIntensity) * t,
       ambientGlow: Color.lerp(ambientGlow, other.ambientGlow, t) ?? ambientGlow,
       accent: Color.lerp(accent, other.accent, t) ?? accent,
+      readableAccent:
+          Color.lerp(readableAccent, other.readableAccent, t) ?? readableAccent,
       accentForeground:
           Color.lerp(accentForeground, other.accentForeground, t) ??
               accentForeground,
@@ -352,6 +389,42 @@ class GemiNekoTheme {
     return blackContrast >= whiteContrast ? pureBlack : white;
   }
 
+  /// 计算液态玻璃内透明选区透镜上的高亮主题前景色（图标与文字）：
+  /// 保持用户所选情绪色相，同时在暗色黑曜石玻璃透镜（最坏背景 `#383842`）与
+  /// 浅色水晶玻璃透镜（最坏背景 `#E0E3EB`）上均保证 WCAG ≥ 4.5:1 可读性。
+  static Color glassActiveAccent(Color accent, {required bool isDark}) {
+    final Color worstLensBg =
+        isDark ? const Color(0xFF383842) : const Color(0xFFE0E3EB);
+    if (contrastRatio(accent, worstLensBg) >= 4.5) {
+      return accent;
+    }
+    final Color target = isDark ? Colors.white : const Color(0xFF0A0F18);
+    double lo = 0.0;
+    double hi = 1.0;
+    for (int i = 0; i < 12; i++) {
+      final double mid = (lo + hi) * 0.5;
+      final Color candidate = Color.lerp(accent, target, mid) ?? target;
+      if (contrastRatio(candidate, worstLensBg) >= 4.5) {
+        hi = mid;
+      } else {
+        lo = mid;
+      }
+    }
+    return Color.lerp(accent, target, hi) ?? target;
+  }
+
+  /// 计算液态玻璃选中胶囊顶端高光色：在保持前景色 ≥ 4.5:1 对比度前提下注入光泽，
+  /// 若提亮会破坏对比度（如临界中灰 `#767676` 配白字）则自动收敛至纯色保证可读性。
+  static Color liquidPillTopColor(Color accent, Color foreground) {
+    for (final double blend in const <double>[0.14, 0.08, 0.04]) {
+      final Color candidate = Color.lerp(accent, Colors.white, blend) ?? accent;
+      if (contrastRatio(candidate, foreground) >= 4.5) {
+        return candidate;
+      }
+    }
+    return accent;
+  }
+
   /// 兼容旧调用的快捷方法。
   static ThemeData light({Color seed = animeCyan}) {
     return build(
@@ -408,16 +481,22 @@ class GemiNekoTheme {
             ? const Color(0xFFFFFFFF).withValues(alpha: 0.068)
             : const Color(0xFF121620).withValues(alpha: 0.055);
 
-    final Color glassSurface = isOled
-        ? const Color(0xFF0A0C10).withValues(alpha: 0.82)
-        : isDark
-            ? Color.lerp(canvas, const Color(0xFF1A2233), 0.55)!
-                .withValues(alpha: 0.72)
-            : const Color(0xFFFFFFFF).withValues(alpha: 0.78);
+    final Color glassSurface = config.reducedTransparency
+        ? elevatedSurface
+        : isOled
+            ? const Color(0xFF10131C).withValues(alpha: 0.72)
+            : isDark
+                ? Color.lerp(canvas, const Color(0xFF1E293B), 0.58)!
+                    .withValues(alpha: 0.56)
+                : const Color(0xFFFFFFFF).withValues(alpha: 0.68);
 
     final Color glassBorder = isDark
-        ? const Color(0xFFFFFFFF).withValues(alpha: 0.14)
-        : const Color(0xFF0F172A).withValues(alpha: 0.09);
+        ? const Color(0xFFFFFFFF).withValues(alpha: 0.22)
+        : const Color(0xFF0F172A).withValues(alpha: 0.11);
+
+    final Color glassHighlight = isDark
+        ? const Color(0xFFFFFFFF).withValues(alpha: 0.34)
+        : const Color(0xFFFFFFFF).withValues(alpha: 0.92);
 
     final Color readableAccent = contrastRatio(seed, canvas) >= 4.5
         ? seed
@@ -438,8 +517,12 @@ class GemiNekoTheme {
       elevatedSurface: elevatedSurface,
       glassSurface: glassSurface,
       glassBorder: glassBorder,
+      glassHighlight: glassHighlight,
+      reducedTransparency: config.reducedTransparency,
+      glassIntensity: config.glassIntensity.clamp(0.0, 1.0).toDouble(),
       ambientGlow: config.effectiveAmbientColor(activeChannel: activeChannel),
       accent: seed,
+      readableAccent: readableAccent,
       accentForeground: accentFg,
       accentSoft: seed.withValues(alpha: isDark ? 0.20 : 0.15),
       adShieldSuccess:

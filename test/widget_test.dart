@@ -1,16 +1,43 @@
+import 'package:dio/dio.dart' show RequestOptions, ResponseBody;
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:gemineko_app/app/app_state.dart';
 import 'package:gemineko_app/app/theme.dart';
+import 'package:gemineko_app/data/backup/local_backup.dart';
+import 'package:gemineko_app/data/db/app_database.dart';
 import 'package:gemineko_app/main.dart';
+import 'package:gemineko_app/protocols/maccms/maccms_client.dart';
+import 'package:gemineko_app/protocols/maccms/subscription_parser.dart';
 import 'package:gemineko_app/shared/widgets/ad_shield_switch.dart';
 import 'package:gemineko_app/shared/widgets/floating_glass_dock.dart';
 import 'package:gemineko_app/shared/widgets/wavy_progress_bar.dart';
 import 'package:material_ui/material_ui.dart';
 
+import 'mock_adapter.dart';
+
 const String subscription =
     '{"api_site":{"demo":{"name":"测试站","api":"https://demo.example.test/api.php/provide/vod"},"empty":{}}}';
+
+Widget offlineApp([Respond? respond]) {
+  final db = AppDatabase.memory();
+  final client = MacCmsClient(
+    dio: mockDio(
+      respond ?? (_) => jsonBody({'code': 1, 'list': [], 'class': []}),
+    ),
+  );
+  addTearDown(() async {
+    client.close();
+    await db.close();
+  });
+  return ProviderScope(
+    overrides: [
+      appDatabaseProvider.overrideWithValue(db),
+      macCmsClientProvider.overrideWithValue(client),
+    ],
+    child: const GemiNekoApp(),
+  );
+}
 
 Future<void> launch(
   WidgetTester tester, [
@@ -19,7 +46,7 @@ Future<void> launch(
   tester.view.physicalSize = size;
   tester.view.devicePixelRatio = 1;
   addTearDown(tester.view.reset);
-  await tester.pumpWidget(const ProviderScope(child: GemiNekoApp()));
+  await tester.pumpWidget(offlineApp());
   await tester.pumpAndSettle();
 }
 
@@ -42,7 +69,285 @@ Future<void> importSource(WidgetTester tester) async {
   expect(find.text('测试站'), findsOneWidget);
 }
 
+ResponseBody catalogResponse(RequestOptions request) {
+  final b = request.uri.host.startsWith('b');
+  return jsonBody({
+    'class': [
+      {'type_id': 9, 'type_name': '科幻片'},
+    ],
+    'list': [
+      {
+        'vod_id': b ? 2 : 1,
+        'vod_name': b ? '星·河' : '星河',
+        'type_name': '电影',
+        'vod_content': b ? '乙站简介' : '<p>晴朗的夜空</p>',
+        'vod_play_url': b ? 'https://v.example.test/film.mp4' : r'第1集$https://v.example.test/1.m3u8#第2集$https://v.example.test/2.mp4',
+      },
+    ],
+  });
+}
+
+Future<ProviderContainer> launchCatalog(
+  WidgetTester tester,
+  Respond respond,
+) async {
+  tester.view.physicalSize = const Size(420, 900);
+  tester.view.devicePixelRatio = 1;
+  addTearDown(tester.view.reset);
+  await tester.pumpWidget(offlineApp(respond));
+  await tester.pumpAndSettle();
+  final container = ProviderScope.containerOf(
+    tester.element(find.byType(GemiNekoApp)),
+    listen: false,
+  );
+  container.read(importedSourcesProvider.notifier).importSites(const [
+    ParsedSourceSite(
+      sourceKey: 'a',
+      name: '甲站',
+      apiUrl: 'https://a.example.test/vod',
+    ),
+    ParsedSourceSite(
+      sourceKey: 'b',
+      name: '乙站',
+      apiUrl: 'https://b.example.test/vod',
+    ),
+  ]);
+  await tester.pumpAndSettle();
+  return container;
+}
+
 void main() {
+  testWidgets('搜索部分失败时保留成功结果，展开原因后重试可恢复聚类', (tester) async {
+    bool bad = true;
+    await launchCatalog(tester, (r) {
+      if (bad &&
+          r.uri.host.startsWith('b') &&
+          r.uri.queryParameters.containsKey('wd')) {
+        return ResponseBody.fromString('', 503);
+      }
+      return catalogResponse(r);
+    });
+    await tap(tester, find.byTooltip('搜索'));
+    await tester.enterText(find.byType(TextField), '星河');
+    await tester.pump();
+    await tap(tester, find.text('全源并发搜片'));
+    expect(find.text('1 源'), findsOneWidget);
+    await tap(tester, find.text('1 个片源超时或失败'));
+    expect(find.textContaining('HTTP 503'), findsOneWidget);
+    bad = false;
+    await tap(tester, find.text('重试'));
+    expect(find.text('2 源'), findsOneWidget);
+    expect(find.textContaining('HTTP 503'), findsNothing);
+  });
+  testWidgets('小屏真实详情切源失败可回到备用源，预览显示 HLS 类型', (tester) async {
+    await launchCatalog(tester, (r) {
+      if (r.uri.host.startsWith('b') &&
+          r.uri.queryParameters['ac'] == 'detail') {
+        return ResponseBody.fromString('broken', 200);
+      }
+      return catalogResponse(r);
+    });
+    tester.view.physicalSize = const Size(360, 640);
+    tester.view.padding = const FakeViewPadding(top: 32, bottom: 24);
+    await tester.pumpAndSettle();
+    await tester.drag(find.byType(CustomScrollView).first, const Offset(0, -300));
+    await tester.pumpAndSettle();
+    await tap(tester, find.text('星河'));
+    await tap(tester, find.widgetWithText(ChoiceChip, '乙站'));
+    expect(find.textContaining('合法 JSON'), findsOneWidget);
+    await tap(tester, find.text('切换其他片源'));
+    await tap(tester, find.text('播放'));
+    expect(find.textContaining('HLS ·'), findsOneWidget);
+    expect(find.text('127.0.0.1 清洗'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+    await tap(tester, find.byTooltip('返回'));
+    await tap(tester, find.byTooltip('返回'));
+    await tester.drag(find.byType(CustomScrollView).first, const Offset(0, 400));
+    await tester.pumpAndSettle();
+    await tap(tester, find.textContaining('第1集 · 0:00'));
+    expect(find.textContaining('HLS ·'), findsOneWidget);
+  });
+  testWidgets('代理地址拒绝无效输入，合法值在本地设置中可恢复', (tester) async {
+    await launch(tester);
+    await tap(tester, find.text('设置'));
+    await tester.drag(find.byType(ListView).first, const Offset(0, -520));
+    await tester.pumpAndSettle();
+    await tap(tester, find.text('元数据代理地址'));
+    await tester.enterText(find.byType(TextFormField), 'invalid');
+    await tap(tester, find.text('保存'));
+    expect(find.textContaining('有效端口'), findsOneWidget);
+    await tester.enterText(
+      find.byType(TextFormField),
+      'http://proxy.example.test:7890',
+    );
+    await tap(tester, find.text('保存'));
+    final container = ProviderScope.containerOf(
+      tester.element(find.byType(GemiNekoApp)),
+      listen: false,
+    );
+    final snapshot = await LocalBackup.read(
+      container.read(appDatabaseProvider),
+    );
+    expect(snapshot.prefs.metadataProxyUrl, 'http://proxy.example.test:7890');
+  });
+
+  testWidgets('设置降低透明度、全量并发测活进度和持久化失败原因', (tester) async {
+    final container = await launchCatalog(tester, (request) async {
+      if (request.uri.queryParameters['ac'] == 'list' &&
+          request.uri.host.startsWith('b')) {
+        await Future<void>.delayed(const Duration(milliseconds: 600));
+        return ResponseBody.fromString('', 500);
+      }
+      return jsonBody({'list': []});
+    });
+    await tap(tester, find.text('设置'));
+    await tap(tester, find.text('降低液态玻璃透明效果'));
+    expect(container.read(themeConfigProvider).reducedTransparency, isTrue);
+    await tester.drag(find.byType(ListView).first, const Offset(0, -320));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('一键全量测活'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 100));
+    expect(find.text('1 / 2 源'), findsOneWidget);
+    await tester.pump(const Duration(seconds: 1));
+    await tester.pumpAndSettle();
+    expect(find.textContaining(RegExp(r'^\d+ms$')), findsOneWidget);
+    expect(find.textContaining('HTTP 500'), findsOneWidget);
+    final db = container.read(appDatabaseProvider);
+    await db.flush();
+    final stored = await db.loadAllSources();
+    expect(stored.first.lastStatus, 'OK');
+    expect(stored.last.lastError, contains('HTTP 500'));
+  });
+
+  testWidgets('流式搜索聚类、切源、详情收藏、片架状态、JSON 剪贴板导出与恢复', (tester) async {
+    final container = await launchCatalog(tester, (request) async {
+      if (request.uri.host.startsWith('b') &&
+          request.uri.queryParameters.containsKey('wd')) {
+        await Future<void>.delayed(const Duration(milliseconds: 800));
+      }
+      return catalogResponse(request);
+    });
+    await tap(tester, find.byTooltip('搜索'));
+    await tester.enterText(find.byType(TextField), '星河');
+    await tester.pump();
+    await tester.testTextInput.receiveAction(TextInputAction.search);
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 100));
+    expect(find.text('1 / 2 源'), findsOneWidget);
+    expect(find.text('1 源'), findsOneWidget);
+    await tester.pump(const Duration(seconds: 1));
+    await tester.pumpAndSettle();
+    expect(find.text('2 / 2 源'), findsOneWidget);
+    await tap(tester, find.text('2 源'));
+    expect(find.text('晴朗的夜空'), findsOneWidget);
+    await tap(tester, find.widgetWithText(ChoiceChip, '乙站'));
+    expect(find.text('乙站简介'), findsOneWidget);
+    await tap(tester, find.byTooltip('收藏'));
+    await tap(tester, find.byTooltip('返回'));
+    await tap(tester, find.text('片架'));
+    await tap(tester, find.byTooltip('标为已看'));
+    await tap(tester, find.text('已看'));
+    expect(find.text('星·河'), findsOneWidget);
+    final db = container.read(appDatabaseProvider);
+    expect((await db.loadFavorites()).single.status, 'COMPLETED');
+    String? copy;
+    final messenger = tester.binding.defaultBinaryMessenger;
+    messenger.setMockMethodCallHandler(SystemChannels.platform, (call) async {
+      if (call.method == 'Clipboard.setData') copy = call.arguments['text'];
+      if (call.method == 'Clipboard.getData') return {'text': copy};
+      return null;
+    });
+    addTearDown(
+      () => messenger.setMockMethodCallHandler(SystemChannels.platform, null),
+    );
+    await tap(tester, find.text('导出备份'));
+    await tap(tester, find.text('复制 JSON'));
+    expect(LocalBackupCodec.importJson(copy!).favorites.single.itemKey, 'b:2');
+    await tap(tester, find.byTooltip('取消收藏'));
+    expect(await db.loadFavorites(), isEmpty);
+    await tap(tester, find.text('导入备份'));
+    await tester.enterText(find.byType(TextField), '{');
+    await tap(tester, find.text('确认覆盖导入'));
+    expect(find.textContaining('合法 JSON'), findsOneWidget);
+    await tap(tester, find.text('从剪贴板粘贴'));
+    await tap(tester, find.text('确认覆盖导入'));
+    expect(find.text('星·河'), findsOneWidget);
+    expect((await db.loadFavorites()).single.status, 'COMPLETED');
+  });
+
+  testWidgets('发现去重、选集、玻璃控制栏、进度写回、历史续播及删除', (tester) async {
+    final container = await launchCatalog(tester, catalogResponse);
+    expect(find.text('星河'), findsOneWidget);
+    expect(find.text('星·河'), findsNothing);
+    await tap(tester, find.text('星河'));
+    await tap(tester, find.text('第2集'));
+    expect(find.textContaining('MP4 ·'), findsOneWidget);
+    expect(find.byType(GlassPanel), findsAtLeastNWidgets(2));
+    await tap(tester, find.byType(WavyProgressBar));
+    final db = container.read(appDatabaseProvider);
+    final h = (await db.loadWatchHistory()).single;
+    expect(h.episodeOrdinal, 2);
+    expect(h.positionMs, h.durationMs ~/ 2);
+    await tap(tester, find.byTooltip('返回'));
+    expect(find.text('续播'), findsOneWidget);
+    await tap(tester, find.byTooltip('返回'));
+    expect(find.text('继续观看'), findsOneWidget);
+    await tap(tester, find.text('片架'));
+    await tap(tester, find.text('历史'));
+    await tap(tester, find.text('星河'));
+    expect(
+      tester.widget<WavyProgressBar>(find.byType(WavyProgressBar)).value,
+      0.5,
+    );
+    await tap(tester, find.byTooltip('返回'));
+    await tap(tester, find.byTooltip('删除记录'));
+    expect(await db.loadWatchHistory(), isEmpty);
+  });
+
+  testWidgets('片库加载真实分类和分页，详情请求失败可重试', (tester) async {
+    bool failed = false;
+    await launchCatalog(tester, (request) {
+      final q = request.uri.queryParameters;
+      if (q['ac'] == 'detail') {
+        if (!failed) {
+          failed = true;
+          return ResponseBody.fromString('', 500);
+        }
+        return jsonBody({
+          'list': [
+            {
+              'vod_id': q['ids'] ?? '2',
+              'vod_name': '分页2',
+              'type_name': '科幻片',
+              'vod_content': '<p>晴朗的夜空</p>',
+              'vod_play_url': r'第1集$https://v.example.test/1.m3u8',
+            },
+          ],
+        });
+      }
+      if (q['t'] == '9') {
+        final page = q['pg'];
+        return jsonBody({
+          'page': page,
+          'pagecount': 2,
+          'list': [
+            {'vod_id': page, 'vod_name': '分页$page'},
+          ],
+        });
+      }
+      return catalogResponse(request);
+    });
+    await tap(tester, find.text('进入片库'));
+    await tap(tester, find.text('科幻片'));
+    await tap(tester, find.text('加载更多'));
+    expect(find.text('分页1'), findsOneWidget);
+    await tap(tester, find.text('分页2'));
+    expect(find.textContaining('HTTP 500'), findsOneWidget);
+    await tap(tester, find.text('重试'));
+    expect(find.text('晴朗的夜空'), findsOneWidget);
+  });
+
   testWidgets('从空搜索打开抽屉，读取剪贴板并确认载入', (tester) async {
     await launch(tester);
     final TestDefaultBinaryMessenger messenger =
@@ -295,7 +600,7 @@ void main() {
         tester.view.padding = const FakeViewPadding(top: 32, bottom: 24);
         addTearDown(tester.view.reset);
 
-        await tester.pumpWidget(const ProviderScope(child: GemiNekoApp()));
+        await tester.pumpWidget(offlineApp());
         await tester.pumpAndSettle();
         expect(tester.takeException(), isNull);
 
@@ -349,9 +654,15 @@ void main() {
 
         // 遍历四个一级页，滚至底部验证最末项不被底岛遮挡且可点击
         await tap(tester, find.text('片库'));
-        await tester.drag(find.byType(ListView).first, const Offset(0, -300));
+        await tester.drag(
+          find.byType(CustomScrollView).first,
+          const Offset(0, -300),
+        );
         await tester.pumpAndSettle();
-        expect(find.widgetWithText(FilterChip, '五号线').hitTestable(), findsOneWidget);
+        expect(
+          find.widgetWithText(FilterChip, '五号线').hitTestable(),
+          findsOneWidget,
+        );
 
         await tap(tester, find.text('片架'));
         await tester.drag(find.byType(ListView).first, const Offset(0, -300));
@@ -366,11 +677,86 @@ void main() {
         }
         final Finder lastTile = find.text('本地 JSON 备份与跨端同步');
         expect(lastTile.hitTestable(), findsOneWidget);
-        final double dockTop =
-            tester.getTopLeft(find.byType(FloatingGlassDock)).dy;
+        final double dockTop = tester
+            .getTopLeft(find.byType(FloatingGlassDock))
+            .dy;
         expect(tester.getBottomLeft(lastTile).dy, lessThan(dockTop));
         expect(tester.takeException(), isNull);
       },
     );
   }
+
+  testWidgets('液态玻璃底岛支持横向滑动切页，设置页滑块实时调节通透度', (tester) async {
+    await launch(tester, const Size(420, 900));
+    final Rect dockRect = tester.getRect(find.byType(FloatingGlassDock));
+    // 从第一格（发现）横向拖到第四格（设置）
+    await tester.timedDragFrom(
+      Offset(dockRect.left + dockRect.width * 0.12, dockRect.center.dy),
+      Offset(dockRect.width * 0.76, 0),
+      const Duration(milliseconds: 220),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('外观与多主题色'), findsOneWidget);
+
+    final ProviderContainer container = ProviderScope.containerOf(
+      tester.element(find.byType(GemiNekoApp)),
+      listen: false,
+    );
+    expect(container.read(themeConfigProvider).glassIntensity, closeTo(0.85, 0.01));
+    await tester.ensureVisible(find.text('液态玻璃通透度'));
+    final Finder slider = find.byType(Slider);
+    expect(slider, findsOneWidget);
+    final Rect sliderRect = tester.getRect(slider);
+    await tester.tapAt(Offset(sliderRect.left + sliderRect.width * 0.25, sliderRect.center.dy));
+    await tester.pumpAndSettle();
+    expect(container.read(themeConfigProvider).glassIntensity, lessThan(0.5));
+  });
+
+  testWidgets('GlassPanel 切换降低透明与玻璃强度时保持子节点 Element 状态不重建', (tester) async {
+    final ValueNotifier<bool> reduced = ValueNotifier<bool>(false);
+    final ValueNotifier<double> intensity = ValueNotifier<double>(0.85);
+    addTearDown(reduced.dispose);
+    addTearDown(intensity.dispose);
+
+    await tester.pumpWidget(
+      ValueListenableBuilder<bool>(
+        valueListenable: reduced,
+        builder: (context, isReduced, _) => ValueListenableBuilder<double>(
+          valueListenable: intensity,
+          builder: (context, level, _) => MaterialApp(
+            theme: GemiNekoTheme.build(
+              GemiNekoThemeConfig(
+                reducedTransparency: isReduced,
+                glassIntensity: level,
+              ),
+            ),
+            home: const Scaffold(
+              body: Center(
+                child: GlassPanel(
+                  child: TextField(key: ValueKey<String>('glass-input')),
+                ),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+
+    final Finder field = find.byKey(const ValueKey<String>('glass-input'));
+    await tester.enterText(field, '保活输入内容');
+    await tester.pump();
+    final State stateBefore = tester.state(field);
+
+    // 分别切换到降透明实体模式与低强度模糊模式
+    reduced.value = true;
+    await tester.pumpAndSettle();
+    expect(identical(tester.state(field), stateBefore), isTrue);
+    expect(find.text('保活输入内容'), findsOneWidget);
+
+    reduced.value = false;
+    intensity.value = 0.25;
+    await tester.pumpAndSettle();
+    expect(identical(tester.state(field), stateBefore), isTrue);
+    expect(find.text('保活输入内容'), findsOneWidget);
+  });
 }

@@ -16,7 +16,7 @@
 - `web/src/lib/hlsAdFilter.ts` → `lib/core/hls/hls_ad_filter.dart`（1:1 移植 HLS 清洗规则，补充子清单分片相对路径绝对化重写以适配本地微代理）
 - `server/.../cinema/Base58Codec.java` → `lib/protocols/maccms/base58_codec.dart`
 - `server/.../cinema/CinemaSourceService.java` → `lib/protocols/maccms/subscription_parser.dart`（兼容 MoonTV `api_site` / TVBox `sites[]` / LibreTV `apis[]` / Base58）
-- `server/.../cinema/MacCmsClient.java` + `CinemaAggregationService.java` → `lib/protocols/maccms/maccms_client.dart`（并发流式聚合搜索与线路解析）
+- `server/.../cinema/MacCmsClient.java` + `CinemaAggregationService.java` → `lib/protocols/maccms/maccms_client.dart` 与 `cinema_aggregator.dart`（沿用线路解析、两跳重定向、2 MiB 响应上限和匹配评分。客户端直接访问用户导入的 HTTP(S) 地址，以有限并发、逐源超时与可取消的 Dart Stream 替代服务端线程池和 SSE，允许本地网络片源）
 - `web/src/pages/Cinema.tsx` → 多源最近更新仅保留电影/电视剧与按片名去重规则
 
 ---
@@ -79,7 +79,13 @@
 
 | 阶段 | 范围 | 验收标准 |
 | --- | --- | --- |
-| **M0 工程基座（当前）** | Flutter Android+macOS 工程骨架、双端网络权限、主题与自适应导航壳、纯 Dart HLS 去广告清洗器 + 本地微代理 + 多格式订阅解析器与单测 | `flutter analyze` 零警告、`flutter test` 全通过 |
-| **M1 影视与 MacCMS 番剧闭环** | Drift SQLite 落库、片源导入/测活、MacCMS 多源流式搜索、发现/索引/详情页、`media_kit` 播放器 + 去广告实播 + 本地收藏与续播 | 导入外部 `config.json` 后可搜片、选源、去广告流畅播放并续播 |
+| **M0 工程基座** | Flutter Android+macOS 工程骨架、双端网络权限、主题与自适应导航壳、纯 Dart HLS 去广告清洗器 + 本地微代理 + 多格式订阅解析器与单测 | `flutter analyze` 零警告、`flutter test` 全通过 |
+| **M1 影视与 MacCMS 番剧闭环（当前）** | Drift SQLite 落库、片源导入/测活、MacCMS 多源流式搜索、发现/索引/详情页、`media_kit` 播放器 + 去广告实播 + 本地收藏与续播 | 导入外部 `config.json` 后可搜片、选源、去广告流畅播放并续播 |
 | **M2 番剧增强与双端同步** | Bangumi 新番时刻表、可选 TMDB/豆瓣元数据、Canvas 弹幕层、Anime4K GLSL 超清、Kazumi 规则源导入、JSON & WebDAV 同步 | Android 与 macOS 可通过 WebDAV 同步片源与播放进度 |
 | **M3 离线缓存与漫画扩展** | 剧集沙盒离线下载；声明式 JSON 漫画源导入与条漫/双页/RTL 阅读器 | 按需推进 |
+
+### M1-A 本地数据与播放预览
+
+- 首帧显示加载状态，读取 Drift 后开放编辑。设置、片源、收藏与进度按操作顺序写入，收藏和历史以片源标识与作品编号联合区分。
+- 片架和设置共用 JSON 备份入口。导出包含完整片源地址和代理配置，不含元数据缓存。导入会在校验后以事务覆盖本地偏好、片源、收藏和历史，请仅使用可信备份并妥善保管剪贴板内容。
+- 详情页和续播会重新请求播放线路，历史只保存线路索引、集数和位置。M1-A 预览显示真实解析类型，时长与时间轴为模拟值。媒体解码和本地 HLS 代理实播留待 M1-B 接入。

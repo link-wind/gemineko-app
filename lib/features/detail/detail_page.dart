@@ -1,0 +1,335 @@
+import 'package:dio/dio.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:go_router/go_router.dart';
+import 'package:material_ui/material_ui.dart';
+
+import '../../app/app_state.dart';
+import '../../app/motion.dart';
+import '../../app/theme.dart';
+import '../../data/db/app_database.dart';
+import '../../protocols/maccms/maccms_client.dart';
+import '../../protocols/maccms/subscription_parser.dart';
+import '../../shared/widgets/catalog.dart';
+import '../../shared/widgets/expressive_buttons.dart';
+import '../player/player_launch_args.dart';
+
+final _detailProvider = FutureProvider.autoDispose
+    .family<VodDetail, (ParsedSourceSite, String)>((ref, key) {
+      final token = CancelToken();
+      ref.onDispose(() => token.cancel());
+      return ref
+          .watch(macCmsClientProvider)
+          .fetchDetail(key.$1, key.$2, cancelToken: token);
+    }, retry: (_, _) => null);
+
+class DetailPage extends ConsumerStatefulWidget {
+  const DetailPage({
+    super.key,
+    required this.sourceKey,
+    required this.vodId,
+    this.alternatives = const [],
+    this.resume = false,
+  });
+  final String sourceKey, vodId;
+  final List<VodSummary> alternatives;
+  final bool resume;
+  @override
+  ConsumerState<DetailPage> createState() => _DetailPageState();
+}
+
+class _DetailPageState extends ConsumerState<DetailPage> {
+  late String key = widget.sourceKey, id = widget.vodId;
+  int? line;
+  late bool autoResume = widget.resume;
+  void select(VodSummary item) => setState(() {
+    key = item.sourceKey;
+    id = item.vodId;
+    line = null;
+    autoResume = false;
+  });
+
+  void play(
+    VodDetail d,
+    int index,
+    int ordinal, {
+    WatchProgressData? previous,
+    bool replace = false,
+  }) {
+    final args = PlayerLaunchArgs(
+      d,
+      lineIndex: index,
+      episodeOrdinal: ordinal,
+      initialPosition: Duration(milliseconds: previous?.positionMs ?? 0),
+      duration: (previous?.durationMs ?? 0) > 0
+          ? Duration(milliseconds: previous!.durationMs)
+          : const Duration(minutes: 24),
+    );
+    ref
+        .read(watchHistoryProvider.notifier)
+        .save(args.progress(index, ordinal, args.initialPosition));
+    if (replace) {
+      context.pushReplacement('/player', extra: args);
+    } else {
+      context.push('/player', extra: args);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final sites = ref
+        .watch(importedSourcesProvider)
+        .where((s) => s.enabled)
+        .map((s) => s.site);
+    final site = sites.where((s) => s.sourceKey == key).firstOrNull;
+    final alternatives = {
+      for (final s in widget.alternatives.reversed)
+        if (sites.any((e) => e.sourceKey == s.sourceKey)) s.sourceKey: s,
+    };
+    final next = alternatives.values
+        .where((s) => s.sourceKey != key)
+        .firstOrNull;
+    final provider = site == null ? null : _detailProvider((site, id));
+    Widget recovery(String reason) => Recovery(
+      reason,
+      retry: () {
+        if (provider != null) {
+          ref.invalidate(provider);
+        } else {
+          context.go('/settings');
+        }
+      },
+      switchLabel: '切换其他片源',
+      switchSource: next == null
+          ? () => context.go('/browse')
+          : () => select(next),
+    );
+    final GemiNekoThemeConfig themeConfig = ref.watch(themeConfigProvider);
+    final Color glow = context.gemiColors.ambientGlow;
+    return Scaffold(
+      body: DecoratedBox(
+        decoration: BoxDecoration(
+          gradient: themeConfig.coverAmbientEnabled &&
+                  themeConfig.surfaceMode != GemiNekoSurfaceMode.oledBlack
+              ? RadialGradient(
+                  center: const Alignment(-.6, -.9),
+                  radius: 1,
+                  colors: [
+                    glow.withValues(
+                      alpha: themeConfig.surfaceMode.isDark ? 0.65 : 0.12,
+                    ),
+                    glow.withValues(alpha: 0),
+                  ],
+                )
+              : null,
+        ),
+        child: SafeArea(
+          child: Center(
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: 940),
+              child: ListView(
+                padding: const EdgeInsets.all(18),
+                children: [
+                  Align(
+                    alignment: Alignment.centerLeft,
+                    child: IconButton(
+                      tooltip: '返回',
+                      onPressed: () => context.canPop()
+                          ? context.pop()
+                          : context.go('/discover'),
+                      icon: const Icon(Icons.arrow_back),
+                    ),
+                  ),
+                  if (alternatives.length > 1)
+                    Wrap(
+                      spacing: 8,
+                      children: [
+                        for (final s in alternatives.values)
+                          ChoiceChip(
+                            label: Text(s.sourceName),
+                            selected: s.sourceKey == key,
+                            onSelected: (_) => select(s),
+                          ),
+                      ],
+                    ),
+                  const SizedBox(height: 18),
+                  if (provider == null)
+                    recovery('片源不存在或已停用，请在设置中恢复')
+                  else
+                    ref
+                        .watch(provider)
+                        .when(
+                          skipLoadingOnRefresh: false,
+                          loading: () =>
+                              const Center(child: CircularProgressIndicator()),
+                          error: (e, _) =>
+                              recovery(MacCmsClient.safeErrorSummary(e)),
+                          data: (d) => content(d, recovery),
+                        ),
+                ],
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget content(VodDetail d, Widget Function(String) recovery) {
+    final saved = ref
+        .watch(favoritesProvider)
+        .any((f) => f.itemKey == d.itemKey);
+    final previous = ref
+        .watch(watchHistoryProvider)
+        .where((h) => h.itemKey == d.itemKey)
+        .firstOrNull;
+    final lines = d.playLines;
+    final resolvedResume = previous == null
+        ? null
+        : PlayerLaunchArgs.resolveResumeTarget(d, previous);
+    final index = (line ?? resolvedResume?.lineIndex ?? 0).clamp(
+      0,
+      lines.isEmpty ? 0 : lines.length - 1,
+    );
+    final episodes = lines.isEmpty ? <PlayEpisode>[] : lines[index].episodes;
+    final canResume =
+        previous != null &&
+        resolvedResume != null &&
+        resolvedResume.lineIndex == index;
+    void start() => play(
+      d,
+      index,
+      canResume ? resolvedResume.episodeOrdinal : 1,
+      previous: canResume ? previous : null,
+    );
+    if (autoResume && canResume) {
+      autoResume = false;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted && ModalRoute.isCurrentOf(context) == true) {
+          play(
+            d,
+            index,
+            resolvedResume.episodeOrdinal,
+            previous: previous,
+            replace: true,
+          );
+        }
+      });
+    }
+    final theme = Theme.of(context).textTheme;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Row(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            SizedBox(
+              width: (MediaQuery.sizeOf(context).width * .32).clamp(92, 210),
+              child: Cover(d.cover),
+            ),
+            const SizedBox(width: 18),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    d.title,
+                    style: theme.headlineSmall?.copyWith(
+                      fontWeight: FontWeight.w800,
+                    ),
+                  ),
+                  const SizedBox(height: 12),
+                  Text(
+                    [
+                      d.year,
+                      d.area,
+                      d.typeName,
+                    ].where((s) => s.isNotEmpty).join(' · '),
+                  ),
+                  Text(
+                    d.remarks,
+                    style: TextStyle(color: context.gemiColors.readableAccent),
+                  ),
+                  Text(d.sourceName, style: theme.bodySmall),
+                ],
+              ),
+            ),
+          ],
+        ),
+        const SizedBox(height: 18),
+        Wrap(
+          spacing: 14,
+          crossAxisAlignment: WrapCrossAlignment.center,
+          children: [
+            SquishPlayButton(
+              canResume ? '续播' : '播放',
+              onPressed: episodes.isEmpty ? null : start,
+            ),
+            MorphIconButton(
+              active: saved,
+              icon: saved ? Icons.bookmark : Icons.bookmark_border,
+              tooltip: saved ? '取消收藏' : '收藏',
+              onPressed: () => ref.read(favoritesProvider.notifier).toggle(d),
+            ),
+          ],
+        ),
+        if (d.summary.isNotEmpty)
+          Padding(
+            padding: const EdgeInsets.symmetric(vertical: 18),
+            child: Text(d.summary),
+          ),
+        if (widget.resume && autoResume && !canResume && lines.isNotEmpty)
+          const Text('上次观看的线路或剧集已变更，请重新选择。'),
+        if (lines.isEmpty)
+          recovery('该片源没有可用的 HTTP 播放线路')
+        else ...[
+          const SizedBox(height: 12),
+          Wrap(
+            spacing: 8,
+            children: [
+              for (final (i, l) in lines.indexed)
+                ChoiceChip(
+                  label: Text(l.name),
+                  selected: index == i,
+                  onSelected: (_) => setState(() => line = i),
+                ),
+            ],
+          ),
+          const SizedBox(height: 16),
+          Wrap(
+            spacing: 8,
+            runSpacing: 8,
+            children: [
+              for (final ep in episodes)
+                InkWell(
+                  onTap: () => play(d, index, ep.ordinal),
+                  borderRadius: BorderRadius.circular(16),
+                  child: AnimatedContainer(
+                    duration: GemiNekoMotion.fast,
+                    curve: GemiNekoMotion.springOvershoot,
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 18,
+                      vertical: 14,
+                    ),
+                    decoration: BoxDecoration(
+                      color:
+                          canResume &&
+                                  resolvedResume.episodeOrdinal == ep.ordinal
+                              ? context.gemiColors.accentSoft
+                              : context.gemiColors.subtleSurface,
+                      borderRadius: BorderRadius.circular(
+                        canResume &&
+                                resolvedResume.episodeOrdinal == ep.ordinal
+                            ? 12
+                            : 22,
+                      ),
+                    ),
+                    child: Text(ep.title),
+                  ),
+                ),
+            ],
+          ),
+        ],
+      ],
+    );
+  }
+}

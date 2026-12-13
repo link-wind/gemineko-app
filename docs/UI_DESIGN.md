@@ -54,7 +54,7 @@
 | 组件 | 文件路径 | 核心交互细节 |
 | --- | --- | --- |
 | **圆形波纹换肤容器** | `lib/shared/widgets/theme_wave_overlay.dart` | 监听主题变更触发点坐标，播放全屏径向色波扩散与渐隐动画 |
-| **对称悬浮液态底岛** | `lib/shared/widgets/floating_glass_dock.dart` | 4 Tab 等分毛玻璃胶囊，内部指示块带弹簧过冲滑动；播放页自动滑出 |
+| **对称悬浮液态底岛** | `lib/shared/widgets/floating_glass_dock.dart` | 4 Tab 等分光学液态玻璃胶囊（Impeller GPU 曲面倒角折射 + RGB 色散 + 15 点裁剪自适应对比度 + 双层矢量镜面高光棱边），内嵌水晶透明选区透镜支持横向指尖滑动与弹簧过冲；播放页自动滑出 |
 | **顶部形变搜索栏** | `lib/shared/widgets/morphing_top_search.dart` | 右上圆形按钮原地向左形变展开为完整液态搜索条，下方浮出实时聚合匹配面板 |
 | **果冻形变主按钮** | `lib/shared/widgets/expressive_buttons.dart` | `SquishPlayButton` 按压时压缩并从 `26px` 胶囊形变为 `13px` 方圆角；`MorphIconButton` 收藏态圆→方圆弹跳 |
 | **M3E 呼吸波浪进度条** | `lib/shared/widgets/wavy_progress_bar.dart` | `CustomPainter` 绘制正弦波形已播轨迹：播放时轻柔流动，暂停时平滑拉直，拖动弹起时间气泡 |
@@ -83,4 +83,5 @@
 - **Kazumi**：`media_kit` 播放工具栏结构、弹幕与超清扩展位；
 - **Animeko**：无感换源保进度与延迟徽标设计；
 - **PiliPlus**：移动端播放手势（左亮右音、长按倍速、锁屏防误触）；
-- **Material 3 Expressive**：弹簧物理动效、形状形变按钮与波浪播放进度条。
+- **Material 3 Expressive**：弹簧物理动效、形状形变按钮与波浪播放进度条；
+- **Glasswork（MIT，Copyright (c) 2026 Kubai087）与 MarcoMovie 光学设计原则**：`shaders/liquid_glass.frag` 采用 12 采样 Vogel 螺旋微模糊、深曲面凸面折射倒角（`pow(1 - depth / rim, 2.6)`）、RGB 边缘色散与 15 点裁剪自适应对比度材质，配合矢量双层发丝镜面高光棱边（`SpecularRimPainter`）、中性双层物理投影、色彩鲜活模糊回退（`ImageFilter.compose`）及恒定子节点 `Element` 树层级（避免异步着色器加载或透明切换时丢失输入状态）。

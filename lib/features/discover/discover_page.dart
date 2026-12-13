@@ -1,9 +1,14 @@
+import 'package:dio/dio.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 import 'package:material_ui/material_ui.dart';
 
+import '../../app/app_shell.dart';
 import '../../app/app_state.dart';
 import '../../app/theme.dart';
+import '../../protocols/maccms/cinema_aggregator.dart';
+import '../../protocols/maccms/maccms_client.dart';
+import '../../shared/widgets/catalog.dart';
 import '../../shared/widgets/expressive_buttons.dart';
 import '../../shared/widgets/moon_scene.dart';
 import '../../shared/widgets/source_import_sheet.dart';
@@ -27,6 +32,7 @@ class _DiscoverPageState extends ConsumerState<DiscoverPage> {
     final GemiNekoChannel channel = ref.watch(activeChannelProvider);
     final bool wide = MediaQuery.sizeOf(context).width >= 840;
     final bool empty = sites.isEmpty;
+    final history = ref.watch(watchHistoryProvider);
     final TextTheme text = Theme.of(context).textTheme;
 
     return LayoutBuilder(
@@ -164,11 +170,59 @@ class _DiscoverPageState extends ConsumerState<DiscoverPage> {
           ),
         );
         final double bottom = wide ? 32 : 110;
+        if (!empty) {
+          return Align(
+            alignment: Alignment.topCenter,
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: 1260),
+              child: CustomScrollView(
+                slivers: [
+                  SliverPadding(
+                    padding: const EdgeInsets.fromLTRB(
+                      16,
+                      kGemiNekoHeaderHeight + 12,
+                      16,
+                      0,
+                    ),
+                    sliver: SliverToBoxAdapter(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          if (history.isNotEmpty) ...[
+                            Text('继续观看', style: text.titleLarge),
+                            SizedBox(
+                              height: 96,
+                              child: ListView.builder(
+                                scrollDirection: Axis.horizontal,
+                                itemCount: history.length,
+                                itemBuilder: (_, i) => SizedBox(
+                                  width: 258,
+                                  child: ResumeTile(history[i]),
+                                ),
+                              ),
+                            ),
+                          ],
+                          actions,
+                          const SizedBox(height: 20),
+                        ],
+                      ),
+                    ),
+                  ),
+                  if (current != null)
+                    ..._buildLatestSlivers(context, ref, channel, bottom)
+                  else
+                    SliverToBoxAdapter(child: SizedBox(height: bottom)),
+                ],
+              ),
+            ),
+          );
+        }
         return SingleChildScrollView(
-          padding: EdgeInsets.only(bottom: bottom),
+          padding: EdgeInsets.fromLTRB(0, kGemiNekoHeaderHeight, 0, bottom),
           child: ConstrainedBox(
             constraints: BoxConstraints(
-              minHeight: (box.maxHeight - bottom).clamp(0, double.infinity),
+              minHeight: (box.maxHeight - kGemiNekoHeaderHeight - bottom)
+                  .clamp(0, double.infinity),
             ),
             child: Center(
               child: ConstrainedBox(
@@ -191,4 +245,121 @@ class _DiscoverPageState extends ConsumerState<DiscoverPage> {
       },
     );
   }
+}
+
+typedef _Feed = ({List<VodSummary> items, List<String> errors, int pending});
+
+final _latestProvider = StreamProvider.autoDispose<_Feed>((ref) async* {
+  // 测活只改变延迟和状态，无需重新请求海报。
+  ref.watch(
+    importedSourcesProvider.select(
+      (sources) =>
+          Object.hashAll(sources.where((s) => s.enabled).map((s) => s.site)),
+    ),
+  );
+  final sites = ref
+      .read(importedSourcesProvider)
+      .where((s) => s.enabled)
+      .map((s) => s.site)
+      .toList();
+  final client = ref.watch(macCmsClientProvider);
+  final token = CancelToken();
+  ref.onDispose(() => token.cancel());
+  final items = <VodSummary>[];
+  final errors = <String>[];
+  int pending = sites.length;
+  await for (final result in concurrentSources(sites, (site, t) async {
+    try {
+      final page = await client.fetchLatest(site, cancelToken: t);
+      return (page.items, '');
+    } catch (e) {
+      return (
+        <VodSummary>[],
+        '${site.name} · ${MacCmsClient.safeErrorSummary(e)}',
+      );
+    }
+  }, cancelToken: token)) {
+    items.addAll(result.$1);
+    if (result.$2.isNotEmpty) errors.add(result.$2);
+    yield (
+      items: List<VodSummary>.of(items),
+      errors: List<String>.of(errors),
+      pending: --pending,
+    );
+  }
+});
+
+final RegExp _animeRe = RegExp('番剧|动漫|动画|卡通');
+final RegExp _excludedRe = RegExp(
+  '综艺|动漫|动画|番剧|漫剧|短剧|爽剧|短片|预告|解说|伦理|理论|写真|擦边|福利|里番|少儿|体育|赛事|演唱会|AI',
+  caseSensitive: false,
+);
+final RegExp _cinemaRe = RegExp(r'电影|电视剧|连续剧|剧集|片$|剧$');
+
+List<Widget> _buildLatestSlivers(
+  BuildContext context,
+  WidgetRef ref,
+  GemiNekoChannel channel,
+  double bottom,
+) {
+  final aggregator = ref.watch(cinemaAggregatorProvider);
+  final AsyncValue<_Feed> asyncFeed = ref.watch(_latestProvider);
+  return asyncFeed.when(
+    skipLoadingOnRefresh: false,
+    loading: () => <Widget>[
+      SliverPadding(
+        padding: EdgeInsets.fromLTRB(16, 0, 16, bottom),
+        sliver: const SliverToBoxAdapter(child: LinearProgressIndicator()),
+      ),
+    ],
+    error: (e, _) => <Widget>[
+      SliverPadding(
+        padding: EdgeInsets.fromLTRB(16, 0, 16, bottom),
+        sliver: SliverToBoxAdapter(
+          child: Recovery(
+            MacCmsClient.safeErrorSummary(e),
+            retry: () => ref.invalidate(_latestProvider),
+          ),
+        ),
+      ),
+    ],
+    data: (feed) {
+      final all = feed.items.where((v) {
+        return channel == GemiNekoChannel.anime
+            ? _animeRe.hasMatch(v.typeName)
+            : !_excludedRe.hasMatch(v.typeName) && _cinemaRe.hasMatch(v.typeName);
+      }).toList();
+      final items = aggregator.deduplicateLatest(all);
+      return <Widget>[
+        SliverPadding(
+          padding: const EdgeInsets.fromLTRB(16, 0, 16, 12),
+          sliver: SliverToBoxAdapter(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text('最近更新', style: Theme.of(context).textTheme.titleLarge),
+                const SizedBox(height: 12),
+                if (feed.pending > 0) const LinearProgressIndicator(),
+                if (feed.errors.isNotEmpty)
+                  Recovery(
+                    feed.errors.join('\n'),
+                    retry: () => ref.invalidate(_latestProvider),
+                    switchSource: () => context.go('/browse'),
+                  ),
+                if (items.isEmpty && feed.pending == 0 && feed.errors.isEmpty)
+                  const Text('当前频道暂无更新，可前往片库浏览全部分类。'),
+              ],
+            ),
+          ),
+        ),
+        if (items.isNotEmpty)
+          SliverPadding(
+            padding: EdgeInsets.fromLTRB(16, 0, 16, bottom),
+            sliver: SliverPosterGrid(items, allItems: all),
+          )
+        else
+          SliverToBoxAdapter(child: SizedBox(height: bottom)),
+      ];
+    },
+  );
 }

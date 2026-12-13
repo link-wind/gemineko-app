@@ -1,0 +1,242 @@
+import 'dart:convert';
+
+import '../../app/theme.dart';
+import '../../core/network/dio_factory.dart';
+import '../../protocols/maccms/maccms_client.dart';
+import '../db/app_database.dart';
+
+class PlayerAndNetworkPrefs {
+  const PlayerAndNetworkPrefs({
+    this.hlsAdCleanEnabled = true,
+    this.proxySplitEnabled = true,
+    this.skipIntroSeconds = 90,
+    this.metadataProxyUrl = '',
+  });
+
+  final bool hlsAdCleanEnabled;
+  final bool proxySplitEnabled;
+  final int skipIntroSeconds;
+  final String metadataProxyUrl;
+
+  PlayerAndNetworkPrefs copyWith({
+    bool? hlsAdCleanEnabled,
+    bool? proxySplitEnabled,
+    int? skipIntroSeconds,
+    String? metadataProxyUrl,
+  }) {
+    return PlayerAndNetworkPrefs(
+      metadataProxyUrl: metadataProxyUrl ?? this.metadataProxyUrl,
+      hlsAdCleanEnabled: hlsAdCleanEnabled ?? this.hlsAdCleanEnabled,
+      proxySplitEnabled: proxySplitEnabled ?? this.proxySplitEnabled,
+      skipIntroSeconds: skipIntroSeconds ?? this.skipIntroSeconds,
+    );
+  }
+}
+
+class LocalBackup {
+  const LocalBackup({
+    required this.theme,
+    required this.prefs,
+    required this.sources,
+    required this.favorites,
+    required this.history,
+  });
+  final GemiNekoThemeConfig theme;
+  final PlayerAndNetworkPrefs prefs;
+  final List<Source> sources;
+  final List<Favorite> favorites;
+  final List<WatchProgressData> history;
+
+  static Future<LocalBackup> read(AppDatabase db) async {
+    final settings = await db.loadAllSettings();
+    return LocalBackup(
+      theme: settings['theme'] == null
+          ? const GemiNekoThemeConfig()
+          : LocalBackupCodec._theme(jsonDecode(settings['theme']!)),
+      prefs: settings['player'] == null
+          ? const PlayerAndNetworkPrefs()
+          : LocalBackupCodec._player(jsonDecode(settings['player']!)),
+      sources: await db.loadAllSources(),
+      favorites: await db.loadFavorites(),
+      history: await db.loadWatchHistory(limit: -1),
+    );
+  }
+
+  Future<void> restore(AppDatabase db) => db.transaction(() async {
+    await db.putSetting('theme', jsonEncode(LocalBackupCodec.themeJson(theme)));
+    await db.putSetting(
+      'player',
+      jsonEncode(LocalBackupCodec.playerJson(prefs)),
+    );
+    await db.delete(db.sources).go();
+    await db.delete(db.favorites).go();
+    await db.clearWatchHistory();
+    await db.batch((batch) {
+      batch.insertAll(db.sources, sources);
+      batch.insertAll(db.favorites, favorites);
+      batch.insertAll(db.watchProgress, history);
+    });
+  });
+}
+
+typedef _Json = Map<String, dynamic>;
+
+abstract final class LocalBackupCodec {
+  static Map<String, dynamic> themeJson(GemiNekoThemeConfig t) => {
+    'presetId': t.presetId,
+    'surfaceMode': t.surfaceMode.name,
+    'customColorValue': t.customColorValue,
+    'followChannelAccent': t.followChannelAccent,
+    'coverAmbientEnabled': t.coverAmbientEnabled,
+    'reducedTransparency': t.reducedTransparency,
+    'glassIntensity': t.glassIntensity,
+  };
+  static Map<String, dynamic> playerJson(PlayerAndNetworkPrefs p) => {
+    'hlsAdCleanEnabled': p.hlsAdCleanEnabled,
+    'proxySplitEnabled': p.proxySplitEnabled,
+    'metadataProxyUrl': p.metadataProxyUrl,
+    'skipIntroSeconds': p.skipIntroSeconds,
+  };
+
+  static String exportJson(LocalBackup data) => jsonEncode({
+    'version': 1,
+    'theme': themeJson(data.theme),
+    'player': playerJson(data.prefs),
+    'sources': data.sources.map((s) => s.toJson()).toList(),
+    'favorites': data.favorites.map((f) => f.toJson()).toList(),
+    'history': data.history.map((h) => h.toJson()).toList(),
+  });
+
+  static GemiNekoThemeConfig _theme(_Json m) {
+    final preset = m['presetId'] as String;
+    final color = m['customColorValue'] as int?;
+    if (preset == 'custom'
+        ? color == null || color < 0 || color > 0xffffffff
+        : !GemiNekoTheme.moodPresets.any((p) => p.id == preset)) {
+      throw const FormatException('主题色配置无效');
+    }
+    return GemiNekoThemeConfig(
+      presetId: preset,
+      customColorValue: color,
+      surfaceMode: GemiNekoSurfaceMode.values.byName(m['surfaceMode']),
+      followChannelAccent: m['followChannelAccent'],
+      coverAmbientEnabled: m['coverAmbientEnabled'],
+      reducedTransparency: m['reducedTransparency'],
+      glassIntensity: _glassIntensity(m['glassIntensity']),
+    );
+  }
+
+  static double _glassIntensity(Object? raw) {
+    if (raw == null) return 0.85;
+    if (raw is num && raw.isFinite) {
+      return raw.toDouble().clamp(0.0, 1.0);
+    }
+    throw const FormatException('液态玻璃强度无效');
+  }
+
+  static PlayerAndNetworkPrefs _player(_Json m) {
+    DioFactory.proxyDirective(m['metadataProxyUrl']);
+    if ((m['skipIntroSeconds'] as int) < 0) {
+      throw const FormatException('跳过片头时间无效');
+    }
+    return PlayerAndNetworkPrefs(
+      hlsAdCleanEnabled: m['hlsAdCleanEnabled'],
+      proxySplitEnabled: m['proxySplitEnabled'],
+      metadataProxyUrl: m['metadataProxyUrl'],
+      skipIntroSeconds: m['skipIntroSeconds'],
+    );
+  }
+
+  static LocalBackup importJson(String raw) {
+    final Object? decoded;
+    try {
+      decoded = jsonDecode(raw);
+    } on FormatException {
+      throw const FormatException('备份不是合法 JSON，请重新粘贴完整内容');
+    }
+    if (decoded is! _Json ||
+        decoded['version'] is! int ||
+        decoded['version'] != 1) {
+      throw const FormatException('不支持的备份版本，需要 version=1');
+    }
+    final root = decoded;
+    String field = 'theme';
+    try {
+      final theme = _theme(decoded[field]);
+      field = 'player';
+      final prefs = _player(decoded[field]);
+      List<T> rows<T>(
+        String key,
+        T Function(_Json) parse,
+        String Function(T) id,
+      ) {
+        field = key;
+        final seen = <String>{};
+        final result = <T>[];
+        for (final raw in root[key] as List) {
+          field = '$key 第 ${result.length + 1} 项';
+          final row = parse(raw);
+          if (!seen.add(id(row))) throw FormatException('$field 标识重复');
+          result.add(row);
+        }
+        return result;
+      }
+
+      final keys = RegExp(r'^[a-zA-Z0-9_-]+$');
+      final urls = <String>{};
+      final sources = rows<Source>('sources', Source.fromJson, (s) {
+        if (!keys.hasMatch(s.sourceKey) ||
+            s.name.trim().isEmpty ||
+            s.protocol != 'maccms' ||
+            MacCmsClient.sanitizeHttpUrl(s.apiUrl).isEmpty ||
+            !urls.add(s.apiUrl.toLowerCase()) ||
+            s.detailUrl.isNotEmpty &&
+                MacCmsClient.sanitizeHttpUrl(s.detailUrl).isEmpty) {
+          throw FormatException('$field 片源标识、名称或地址无效或重复');
+        }
+        return s.sourceKey;
+      });
+      String itemKey(String key, String source, String id, String title) {
+        if (!keys.hasMatch(source) ||
+            id.trim().isEmpty ||
+            title.trim().isEmpty ||
+            key != '$source:$id') {
+          throw FormatException('$field 作品信息无效');
+        }
+        return key;
+      }
+
+      final favorites = rows<Favorite>('favorites', Favorite.fromJson, (f) {
+        if (!['WATCHING', 'COMPLETED'].contains(f.status)) {
+          throw FormatException('$field 收藏状态无效');
+        }
+        return itemKey(f.itemKey, f.sourceKey, f.vodId, f.title);
+      });
+      final history = rows<WatchProgressData>(
+        'history',
+        WatchProgressData.fromJson,
+        (h) {
+          if (h.lineIndex < 0 ||
+              h.episodeOrdinal < 1 ||
+              h.positionMs < 0 ||
+              h.durationMs < 0 ||
+              h.durationMs > 0 && h.positionMs > h.durationMs) {
+            throw FormatException('$field 观看进度无效');
+          }
+          return itemKey(h.itemKey, h.sourceKey, h.vodId, h.title);
+        },
+      );
+      return LocalBackup(
+        theme: theme,
+        prefs: prefs,
+        sources: sources,
+        favorites: favorites,
+        history: history,
+      );
+    } on FormatException {
+      rethrow;
+    } catch (_) {
+      throw FormatException('备份 $field 字段缺失或类型错误');
+    }
+  }
+}
