@@ -1,0 +1,232 @@
+/// 多格式外部片源订阅解析器（零内置源，仅解析用户自行导入的文本/JSON）。
+///
+/// 移植自 mangashelf (基线 0b72234) `CinemaSourceService.java`，统一兼容：
+/// 1. MoonTV `config.json`（`{ "api_site": { key: { api, name, detail, is_adult } } }`）
+/// 2. 通用 TVBox JSON（`{ "sites": [ { key, name, type: 1, api } ] }`）
+/// 3. LibreTV JSON（`{ "apis": [ ... ] }` 或直接数组）
+/// 4. 上述任意 JSON 的 Base58 编码文本
+library;
+
+import 'dart:convert';
+
+import 'base58_codec.dart';
+
+class ParsedSourceSite {
+  const ParsedSourceSite({
+    required this.sourceKey,
+    required this.name,
+    required this.apiUrl,
+    this.detailUrl = '',
+    this.isAdult = false,
+  });
+
+  final String sourceKey;
+  final String name;
+  final String apiUrl;
+  final String detailUrl;
+  final bool isAdult;
+}
+
+class RejectedSourceSite {
+  const RejectedSourceSite({required this.key, required this.reason});
+
+  final String key;
+  final String reason;
+}
+
+class SubscriptionParseResult {
+  const SubscriptionParseResult({
+    required this.format,
+    required this.sites,
+    required this.rejected,
+  });
+
+  final String format;
+  final List<ParsedSourceSite> sites;
+  final List<RejectedSourceSite> rejected;
+}
+
+class SubscriptionParser {
+  SubscriptionParser._();
+
+  static final RegExp _keyCleanRe = RegExp(r'[^a-zA-Z0-9_-]+');
+  static final RegExp _maccmsHintRe =
+      RegExp(r'provide/vod|api\.php', caseSensitive: false);
+
+  /// 解析用户粘贴的 JSON 或 Base58 订阅文本。
+  static SubscriptionParseResult parseRaw(String rawInput) {
+    final String trimmed = rawInput.trim();
+    if (trimmed.isEmpty) {
+      throw const FormatException('订阅内容不能为空。');
+    }
+
+    String jsonText = trimmed;
+    String format = 'json';
+    if (!trimmed.startsWith('{') && !trimmed.startsWith('[')) {
+      try {
+        jsonText = Base58Codec.decodeUtf8(trimmed).trim();
+        format = 'base58';
+      } on FormatException catch (e) {
+        throw FormatException('既不是有效 JSON，也不是合法 Base58 订阅文本：${e.message}');
+      }
+    }
+
+    final Object? decoded;
+    try {
+      decoded = jsonDecode(jsonText);
+    } on FormatException catch (e) {
+      throw FormatException('JSON 格式解析失败：${e.message}');
+    }
+
+    final List<ParsedSourceSite> valid = <ParsedSourceSite>[];
+    final List<RejectedSourceSite> rejected = <RejectedSourceSite>[];
+    final Set<String> seenKeys = <String>{};
+    final Set<String> seenUrls = <String>{};
+
+    void accept(
+      String rawKey,
+      String rawName,
+      String rawApi,
+      String rawDetail,
+      bool isAdult,
+    ) {
+      final String name = rawName.trim();
+      final String api = rawApi.trim();
+      final String detail = rawDetail.trim();
+      final String key = _normalizeKey(rawKey, valid.length + 1);
+
+      if (api.isEmpty) {
+        rejected.add(RejectedSourceSite(key: key, reason: '缺少 api 地址'));
+        return;
+      }
+      final Uri? uri = Uri.tryParse(api);
+      if (uri == null ||
+          (uri.scheme != 'http' && uri.scheme != 'https') ||
+          uri.host.isEmpty) {
+        rejected.add(RejectedSourceSite(key: key, reason: '仅支持标准 http/https 地址'));
+        return;
+      }
+      final String normUrl = uri.toString().toLowerCase();
+      if (!seenUrls.add(normUrl)) {
+        rejected.add(RejectedSourceSite(key: key, reason: '与同批次其他片源地址重复'));
+        return;
+      }
+
+      String uniqueKey = key;
+      int suffix = 2;
+      while (!seenKeys.add(uniqueKey)) {
+        uniqueKey = '${key}_$suffix';
+        suffix++;
+      }
+
+      valid.add(
+        ParsedSourceSite(
+          sourceKey: uniqueKey,
+          name: name.isEmpty ? uniqueKey : name,
+          apiUrl: api,
+          detailUrl: _isHttpUrl(detail) ? detail : '',
+          isAdult: isAdult,
+        ),
+      );
+    }
+
+    if (decoded is Map<String, dynamic>) {
+      if (decoded['api_site'] is Map) {
+        final Map<dynamic, dynamic> apiSite =
+            decoded['api_site'] as Map<dynamic, dynamic>;
+        apiSite.forEach((Object? k, Object? v) {
+          if (v is Map) {
+            accept(
+              '$k',
+              '${v['name'] ?? k}',
+              '${v['api'] ?? ''}',
+              '${v['detail'] ?? ''}',
+              _asBool(v['is_adult']),
+            );
+          }
+        });
+      } else if (decoded['sites'] is List) {
+        final List<dynamic> list = decoded['sites'] as List<dynamic>;
+        for (int i = 0; i < list.length; i++) {
+          final Object? item = list[i];
+          if (item is! Map) continue;
+          final String api = '${item['api'] ?? ''}'.trim();
+          final Object? typeVal = item['type'];
+          final bool isJsonMacCms = typeVal == 1 ||
+              typeVal == '1' ||
+              (typeVal == null && _maccmsHintRe.hasMatch(api));
+          if (!isJsonMacCms) {
+            rejected.add(
+              RejectedSourceSite(
+                key: '${item['key'] ?? 'site_$i'}',
+                reason: '跳过非 MacCMS JSON 类型站点（type=$typeVal）',
+              ),
+            );
+            continue;
+          }
+          accept(
+            '${item['key'] ?? 's${i + 1}'}',
+            '${item['name'] ?? item['key'] ?? '片源 ${i + 1}'}',
+            api,
+            '${item['ext'] is String && _isHttpUrl(item['ext'] as String) ? item['ext'] : (item['detail'] ?? '')}',
+            _asBool(item['is_adult'] ?? item['nsfw']),
+          );
+        }
+      } else if (decoded['apis'] is List) {
+        _parseSiteList(decoded['apis'] as List<dynamic>, accept);
+      } else {
+        throw const FormatException(
+          '未识别的片源结构：期望包含 api_site（MoonTV）、sites（TVBox）或 apis 字段。',
+        );
+      }
+    } else if (decoded is List) {
+      _parseSiteList(decoded, accept);
+    } else {
+      throw const FormatException('订阅内容必须为 JSON 对象或数组。');
+    }
+
+    return SubscriptionParseResult(
+      format: format,
+      sites: List<ParsedSourceSite>.unmodifiable(valid),
+      rejected: List<RejectedSourceSite>.unmodifiable(rejected),
+    );
+  }
+
+  static void _parseSiteList(
+    List<dynamic> list,
+    void Function(String, String, String, String, bool) accept,
+  ) {
+    for (int i = 0; i < list.length; i++) {
+      final Object? item = list[i];
+      if (item is! Map) continue;
+      accept(
+        '${item['key'] ?? item['id'] ?? 's${i + 1}'}',
+        '${item['name'] ?? item['title'] ?? '片源 ${i + 1}'}',
+        '${item['api'] ?? item['url'] ?? ''}',
+        '${item['detail'] ?? ''}',
+        _asBool(item['is_adult'] ?? item['isAdult']),
+      );
+    }
+  }
+
+  static String _normalizeKey(String raw, int fallbackIndex) {
+    final String cleaned =
+        raw.trim().replaceAll(_keyCleanRe, '_').replaceAll(RegExp(r'^_+|_+$'), '');
+    if (cleaned.isEmpty) return 's$fallbackIndex';
+    return cleaned.length > 48 ? cleaned.substring(0, 48) : cleaned;
+  }
+
+  static bool _isHttpUrl(String raw) {
+    final Uri? u = Uri.tryParse(raw.trim());
+    return u != null &&
+        (u.scheme == 'http' || u.scheme == 'https') &&
+        u.host.isNotEmpty;
+  }
+
+  static bool _asBool(Object? val) {
+    if (val is bool) return val;
+    if (val is num) return val != 0;
+    if (val is String) return val.toLowerCase() == 'true' || val == '1';
+    return false;
+  }
+}
