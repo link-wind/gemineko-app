@@ -1,49 +1,509 @@
 import 'package:material_ui/material_ui.dart';
 
-/// GemiNeko 品牌色彩与明暗双主题定义（与 Web 端三频道识别色一致）。
+/// 应用内容频道枚举（保留三频道识别色体系，支持按需与全局主题联动）。
+enum GemiNekoChannel {
+  cinema('影视', Color(0xFFF43F5E)),
+  anime('番剧', Color(0xFF00B4F0));
+
+  const GemiNekoChannel(this.label, this.accentColor);
+
+  final String label;
+  final Color accentColor;
+}
+
+/// 三种画布基底风格：染色暗黑（默认）、OLED 纯黑、杂志浅色。
+enum GemiNekoSurfaceMode {
+  tintedDark('染色暗黑'),
+  oledBlack('OLED 纯黑'),
+  magazineLight('杂志浅色');
+
+  const GemiNekoSurfaceMode(this.label);
+
+  final String label;
+
+  bool get isDark => this != GemiNekoSurfaceMode.magazineLight;
+}
+
+/// 情绪主题色预设（包含主色、暗色微染底布、浅色纸感底布与顶部氛围光）。
+class GemiNekoMoodPreset {
+  const GemiNekoMoodPreset({
+    required this.id,
+    required this.name,
+    required this.seedColor,
+    required this.tintedDarkCanvas,
+    required this.lightCanvas,
+    required this.ambientGlow,
+    this.isMonochrome = false,
+  });
+
+  final String id;
+  final String name;
+  final Color seedColor;
+  final Color tintedDarkCanvas;
+  final Color lightCanvas;
+  final Color ambientGlow;
+  final bool isMonochrome;
+}
+
+/// 不可变主题配置模型，后续 M1 可直接序列化落库 Drift `app_settings`。
+class GemiNekoThemeConfig {
+  const GemiNekoThemeConfig({
+    this.presetId = 'cyan',
+    this.customColorValue,
+    this.surfaceMode = GemiNekoSurfaceMode.tintedDark,
+    this.followChannelAccent = false,
+    this.coverAmbientEnabled = true,
+  });
+
+  final String presetId;
+  final int? customColorValue;
+  final GemiNekoSurfaceMode surfaceMode;
+  final bool followChannelAccent;
+  final bool coverAmbientEnabled;
+
+  bool get isCustomColor => presetId == 'custom' && customColorValue != null;
+
+  GemiNekoMoodPreset get preset => GemiNekoTheme.presetById(presetId);
+
+  Color effectiveSeedColor({GemiNekoChannel? activeChannel}) {
+    if (followChannelAccent && activeChannel != null) {
+      return activeChannel.accentColor;
+    }
+    if (isCustomColor) {
+      return Color(customColorValue!);
+    }
+    return preset.seedColor;
+  }
+
+  String activeColorName({GemiNekoChannel? activeChannel}) {
+    if (followChannelAccent && activeChannel != null) {
+      return '${activeChannel.label}随动';
+    }
+    if (isCustomColor) {
+      return '自定义';
+    }
+    return preset.name;
+  }
+
+  Color effectiveCanvasColor({GemiNekoChannel? activeChannel}) {
+    if (surfaceMode == GemiNekoSurfaceMode.oledBlack) {
+      return const Color(0xFF000000);
+    }
+    if (surfaceMode == GemiNekoSurfaceMode.magazineLight) {
+      if (isCustomColor) return const Color(0xFFF6F6F4);
+      return preset.lightCanvas;
+    }
+    // 染色暗黑：向深炭黑底布注入约 3.5% 当前主题色相微染
+    if (followChannelAccent && activeChannel != null) {
+      return _tintDarkBase(activeChannel.accentColor);
+    }
+    if (isCustomColor) {
+      return _tintDarkBase(Color(customColorValue!));
+    }
+    return preset.tintedDarkCanvas;
+  }
+
+  Color effectiveAmbientColor({GemiNekoChannel? activeChannel}) {
+    if (followChannelAccent && activeChannel != null) {
+      return activeChannel.accentColor.withValues(alpha: 0.34);
+    }
+    if (isCustomColor) {
+      return Color(customColorValue!).withValues(alpha: 0.34);
+    }
+    return preset.ambientGlow;
+  }
+
+  GemiNekoThemeConfig copyWith({
+    String? presetId,
+    int? customColorValue,
+    bool clearCustomColor = false,
+    GemiNekoSurfaceMode? surfaceMode,
+    bool? followChannelAccent,
+    bool? coverAmbientEnabled,
+  }) {
+    return GemiNekoThemeConfig(
+      presetId: presetId ?? this.presetId,
+      customColorValue:
+          clearCustomColor ? null : (customColorValue ?? this.customColorValue),
+      surfaceMode: surfaceMode ?? this.surfaceMode,
+      followChannelAccent: followChannelAccent ?? this.followChannelAccent,
+      coverAmbientEnabled: coverAmbientEnabled ?? this.coverAmbientEnabled,
+    );
+  }
+
+  static Color _tintDarkBase(Color accent) {
+    const Color base = Color(0xFF0B0E14);
+    return Color.lerp(base, accent, 0.045) ?? base;
+  }
+
+  @override
+  bool operator ==(Object other) {
+    return other is GemiNekoThemeConfig &&
+        other.presetId == presetId &&
+        other.customColorValue == customColorValue &&
+        other.surfaceMode == surfaceMode &&
+        other.followChannelAccent == followChannelAccent &&
+        other.coverAmbientEnabled == coverAmbientEnabled;
+  }
+
+  @override
+  int get hashCode => Object.hash(
+        presetId,
+        customColorValue,
+        surfaceMode,
+        followChannelAccent,
+        coverAmbientEnabled,
+      );
+}
+
+/// 自定义语义色彩扩展（支持主题切换时平滑插值 lerp）。
+class GemiNekoSemanticColors extends ThemeExtension<GemiNekoSemanticColors> {
+  const GemiNekoSemanticColors({
+    required this.canvas,
+    required this.subtleSurface,
+    required this.elevatedSurface,
+    required this.glassSurface,
+    required this.glassBorder,
+    required this.ambientGlow,
+    required this.accent,
+    required this.accentForeground,
+    required this.accentSoft,
+    required this.adShieldSuccess,
+    required this.adFallbackWarn,
+  });
+
+  final Color canvas;
+  final Color subtleSurface;
+  final Color elevatedSurface;
+  final Color glassSurface;
+  final Color glassBorder;
+  final Color ambientGlow;
+  final Color accent;
+  final Color accentForeground;
+  final Color accentSoft;
+  final Color adShieldSuccess;
+  final Color adFallbackWarn;
+
+  @override
+  GemiNekoSemanticColors copyWith({
+    Color? canvas,
+    Color? subtleSurface,
+    Color? elevatedSurface,
+    Color? glassSurface,
+    Color? glassBorder,
+    Color? ambientGlow,
+    Color? accent,
+    Color? accentForeground,
+    Color? accentSoft,
+    Color? adShieldSuccess,
+    Color? adFallbackWarn,
+  }) {
+    return GemiNekoSemanticColors(
+      canvas: canvas ?? this.canvas,
+      subtleSurface: subtleSurface ?? this.subtleSurface,
+      elevatedSurface: elevatedSurface ?? this.elevatedSurface,
+      glassSurface: glassSurface ?? this.glassSurface,
+      glassBorder: glassBorder ?? this.glassBorder,
+      ambientGlow: ambientGlow ?? this.ambientGlow,
+      accent: accent ?? this.accent,
+      accentForeground: accentForeground ?? this.accentForeground,
+      accentSoft: accentSoft ?? this.accentSoft,
+      adShieldSuccess: adShieldSuccess ?? this.adShieldSuccess,
+      adFallbackWarn: adFallbackWarn ?? this.adFallbackWarn,
+    );
+  }
+
+  @override
+  GemiNekoSemanticColors lerp(
+    covariant ThemeExtension<GemiNekoSemanticColors>? other,
+    double t,
+  ) {
+    if (other is! GemiNekoSemanticColors) return this;
+    return GemiNekoSemanticColors(
+      canvas: Color.lerp(canvas, other.canvas, t) ?? canvas,
+      subtleSurface:
+          Color.lerp(subtleSurface, other.subtleSurface, t) ?? subtleSurface,
+      elevatedSurface: Color.lerp(elevatedSurface, other.elevatedSurface, t) ??
+          elevatedSurface,
+      glassSurface:
+          Color.lerp(glassSurface, other.glassSurface, t) ?? glassSurface,
+      glassBorder: Color.lerp(glassBorder, other.glassBorder, t) ?? glassBorder,
+      ambientGlow: Color.lerp(ambientGlow, other.ambientGlow, t) ?? ambientGlow,
+      accent: Color.lerp(accent, other.accent, t) ?? accent,
+      accentForeground:
+          Color.lerp(accentForeground, other.accentForeground, t) ??
+              accentForeground,
+      accentSoft: Color.lerp(accentSoft, other.accentSoft, t) ?? accentSoft,
+      adShieldSuccess: Color.lerp(adShieldSuccess, other.adShieldSuccess, t) ??
+          adShieldSuccess,
+      adFallbackWarn:
+          Color.lerp(adFallbackWarn, other.adFallbackWarn, t) ?? adFallbackWarn,
+    );
+  }
+}
+
+/// GemiNeko 多主题情绪色彩与 Material 3 主题构建器。
 class GemiNekoTheme {
   GemiNekoTheme._();
 
-  static const Color animeCyan = Color(0xFF00A8E8);
-  static const Color cinemaCrimson = Color(0xFFE11D48);
-  static const Color mangaRose = Color(0xFFF43F5E);
+  static const Color animeCyan = Color(0xFF00B4F0);
+  static const Color cinemaCrimson = Color(0xFFF43F5E);
+  static const Color mangaRose = Color(0xFFFB6F92);
 
-  static ThemeData light({Color seed = cinemaCrimson}) {
-    final ColorScheme scheme = ColorScheme.fromSeed(
-      seedColor: seed,
-      brightness: Brightness.light,
-    );
-    return ThemeData(
-      useMaterial3: true,
-      colorScheme: scheme,
-      scaffoldBackgroundColor: const Color(0xFFF6F7FB),
-      cardTheme: CardThemeData(
-        elevation: 0,
-        shape: RoundedRectangleBorder(
-          borderRadius: BorderRadius.circular(14),
-          side: BorderSide(color: scheme.outlineVariant.withValues(alpha: 0.6)),
-        ),
+  static const List<GemiNekoMoodPreset> moodPresets = <GemiNekoMoodPreset>[
+    GemiNekoMoodPreset(
+      id: 'cyan',
+      name: '海盐青',
+      seedColor: Color(0xFF00B4F0),
+      tintedDarkCanvas: Color(0xFF09111A),
+      lightCanvas: Color(0xFFF3F7FA),
+      ambientGlow: Color(0xFF0D3B54),
+    ),
+    GemiNekoMoodPreset(
+      id: 'crimson',
+      name: '银幕红',
+      seedColor: Color(0xFFF43F5E),
+      tintedDarkCanvas: Color(0xFF160B0F),
+      lightCanvas: Color(0xFFFAF4F5),
+      ambientGlow: Color(0xFF4C1121),
+    ),
+    GemiNekoMoodPreset(
+      id: 'violet',
+      name: '极光紫',
+      seedColor: Color(0xFF9B7BFF),
+      tintedDarkCanvas: Color(0xFF100C1A),
+      lightCanvas: Color(0xFFF6F4FB),
+      ambientGlow: Color(0xFF321B5C),
+    ),
+    GemiNekoMoodPreset(
+      id: 'emerald',
+      name: '森雾绿',
+      seedColor: Color(0xFF10D492),
+      tintedDarkCanvas: Color(0xFF081410),
+      lightCanvas: Color(0xFFF2F9F6),
+      ambientGlow: Color(0xFF0B4232),
+    ),
+    GemiNekoMoodPreset(
+      id: 'amber',
+      name: '胶片琥',
+      seedColor: Color(0xFFF5A623),
+      tintedDarkCanvas: Color(0xFF151008),
+      lightCanvas: Color(0xFFFBF7F0),
+      ambientGlow: Color(0xFF4D2F09),
+    ),
+    GemiNekoMoodPreset(
+      id: 'sakura',
+      name: '樱桃粉',
+      seedColor: Color(0xFFFB6F92),
+      tintedDarkCanvas: Color(0xFF170D12),
+      lightCanvas: Color(0xFFFCF4F7),
+      ambientGlow: Color(0xFF4F1830),
+    ),
+    GemiNekoMoodPreset(
+      id: 'lime',
+      name: '赛博柠',
+      seedColor: Color(0xFFB4F02E),
+      tintedDarkCanvas: Color(0xFF0E1309),
+      lightCanvas: Color(0xFFF6F9F0),
+      ambientGlow: Color(0xFF2D400C),
+    ),
+    GemiNekoMoodPreset(
+      id: 'mono',
+      name: '极简银',
+      seedColor: Color(0xFF94A3B8),
+      tintedDarkCanvas: Color(0xFF0D0E11),
+      lightCanvas: Color(0xFFF5F5F5),
+      ambientGlow: Color(0xFF262B36),
+      isMonochrome: true,
+    ),
+  ];
+
+  static GemiNekoMoodPreset presetById(String id) {
+    for (final GemiNekoMoodPreset preset in moodPresets) {
+      if (preset.id == id) return preset;
+    }
+    return moodPresets.first;
+  }
+
+  /// 计算两个颜色之间的 WCAG 2.1 对比度（1.0 ~ 21.0）。
+  static double contrastRatio(Color a, Color b) {
+    final double la = a.computeLuminance();
+    final double lb = b.computeLuminance();
+    final double lighter = la >= lb ? la : lb;
+    final double darker = la >= lb ? lb : la;
+    return (lighter + 0.05) / (darker + 0.05);
+  }
+
+  /// 计算高对比前景色：优先从深墨色与纯白中择优，遇到临界中灰时自动用纯黑兜底，
+  /// 数学上保证任意 24-bit 背景色均满足 WCAG ≥ 4.5:1。
+  static Color contrastForeground(Color background) {
+    const Color darkInk = Color(0xFF0A0F18);
+    const Color pureBlack = Color(0xFF000000);
+    const Color white = Color(0xFFFFFFFF);
+    final double darkContrast = contrastRatio(background, darkInk);
+    final double whiteContrast = contrastRatio(background, white);
+    if (darkContrast >= whiteContrast && darkContrast >= 4.5) {
+      return darkInk;
+    }
+    if (whiteContrast >= 4.5) {
+      return white;
+    }
+    final double blackContrast = contrastRatio(background, pureBlack);
+    return blackContrast >= whiteContrast ? pureBlack : white;
+  }
+
+  /// 兼容旧调用的快捷方法。
+  static ThemeData light({Color seed = animeCyan}) {
+    return build(
+      GemiNekoThemeConfig(
+        presetId: 'custom',
+        customColorValue: seed.toARGB32(),
+        surfaceMode: GemiNekoSurfaceMode.magazineLight,
       ),
     );
   }
 
-  static ThemeData dark({Color seed = cinemaCrimson}) {
-    final ColorScheme scheme = ColorScheme.fromSeed(
-      seedColor: seed,
-      brightness: Brightness.dark,
-    );
-    return ThemeData(
-      useMaterial3: true,
-      colorScheme: scheme,
-      scaffoldBackgroundColor: const Color(0xFF0F1117),
-      cardTheme: CardThemeData(
-        elevation: 0,
-        color: const Color(0xFF171A23),
-        shape: RoundedRectangleBorder(
-          borderRadius: BorderRadius.circular(14),
-          side: BorderSide(color: scheme.outlineVariant.withValues(alpha: 0.35)),
-        ),
+  /// 兼容旧调用的快捷方法。
+  static ThemeData dark({Color seed = animeCyan}) {
+    return build(
+      GemiNekoThemeConfig(
+        presetId: 'custom',
+        customColorValue: seed.toARGB32(),
+        surfaceMode: GemiNekoSurfaceMode.tintedDark,
       ),
     );
+  }
+
+  static ThemeData build(
+    GemiNekoThemeConfig config, {
+    GemiNekoChannel? activeChannel,
+  }) {
+    final bool isDark = config.surfaceMode.isDark;
+    final bool isOled = config.surfaceMode == GemiNekoSurfaceMode.oledBlack;
+    final Color seed = config.effectiveSeedColor(activeChannel: activeChannel);
+    final Color canvas =
+        config.effectiveCanvasColor(activeChannel: activeChannel);
+    final Color accentFg = contrastForeground(seed);
+
+    final bool useNeutralScheme =
+        !config.followChannelAccent && !config.isCustomColor && config.preset.isMonochrome;
+
+    final ColorScheme baseScheme = ColorScheme.fromSeed(
+      seedColor: seed,
+      brightness: isDark ? Brightness.dark : Brightness.light,
+      dynamicSchemeVariant: useNeutralScheme
+          ? DynamicSchemeVariant.neutral
+          : DynamicSchemeVariant.tonalSpot,
+    );
+
+    final Color elevatedSurface = isOled
+        ? const Color(0xFF10131A)
+        : isDark
+            ? Color.lerp(canvas, const Color(0xFFFFFFFF), 0.065)!
+            : const Color(0xFFFFFFFF);
+
+    final Color subtleSurface = isOled
+        ? const Color(0xFF13161F)
+        : isDark
+            ? const Color(0xFFFFFFFF).withValues(alpha: 0.068)
+            : const Color(0xFF121620).withValues(alpha: 0.055);
+
+    final Color glassSurface = isOled
+        ? const Color(0xFF0A0C10).withValues(alpha: 0.82)
+        : isDark
+            ? Color.lerp(canvas, const Color(0xFF1A2233), 0.55)!
+                .withValues(alpha: 0.72)
+            : const Color(0xFFFFFFFF).withValues(alpha: 0.78);
+
+    final Color glassBorder = isDark
+        ? const Color(0xFFFFFFFF).withValues(alpha: 0.14)
+        : const Color(0xFF0F172A).withValues(alpha: 0.09);
+
+    final Color readableAccent = contrastRatio(seed, canvas) >= 4.5
+        ? seed
+        : (contrastRatio(baseScheme.primary, canvas) >= 4.5
+            ? baseScheme.primary
+            : baseScheme.onSurface);
+
+    final ColorScheme scheme = baseScheme.copyWith(
+      primary: seed,
+      onPrimary: accentFg,
+      surface: canvas,
+      surfaceContainerHighest: elevatedSurface,
+    );
+
+    final GemiNekoSemanticColors semantic = GemiNekoSemanticColors(
+      canvas: canvas,
+      subtleSurface: subtleSurface,
+      elevatedSurface: elevatedSurface,
+      glassSurface: glassSurface,
+      glassBorder: glassBorder,
+      ambientGlow: config.effectiveAmbientColor(activeChannel: activeChannel),
+      accent: seed,
+      accentForeground: accentFg,
+      accentSoft: seed.withValues(alpha: isDark ? 0.20 : 0.15),
+      adShieldSuccess:
+          isDark ? const Color(0xFF34D399) : const Color(0xFF047857),
+      adFallbackWarn:
+          isDark ? const Color(0xFFFBBF24) : const Color(0xFFB45309),
+    );
+
+    return ThemeData(
+      useMaterial3: true,
+      brightness: isDark ? Brightness.dark : Brightness.light,
+      colorScheme: scheme,
+      scaffoldBackgroundColor: canvas,
+      appBarTheme: AppBarTheme(
+        backgroundColor: Colors.transparent,
+        surfaceTintColor: Colors.transparent,
+        elevation: 0,
+        foregroundColor: scheme.onSurface,
+      ),
+      textButtonTheme: TextButtonThemeData(
+        style: TextButton.styleFrom(foregroundColor: readableAccent),
+      ),
+      textSelectionTheme: TextSelectionThemeData(
+        cursorColor: readableAccent,
+        selectionHandleColor: readableAccent,
+        selectionColor: readableAccent.withValues(alpha: 0.24),
+      ),
+      inputDecorationTheme: InputDecorationTheme(
+        focusedBorder: OutlineInputBorder(
+          borderSide: BorderSide(color: readableAccent, width: 1.8),
+        ),
+        floatingLabelStyle: TextStyle(color: readableAccent),
+      ),
+      cardTheme: CardThemeData(
+        elevation: 0,
+        color: elevatedSurface,
+        margin: EdgeInsets.zero,
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(22),
+          side: BorderSide(color: glassBorder),
+        ),
+      ),
+      filledButtonTheme: FilledButtonThemeData(
+        style: FilledButton.styleFrom(
+          backgroundColor: seed,
+          foregroundColor: accentFg,
+          side: !isDark && contrastRatio(seed, canvas) < 2.2
+              ? BorderSide(color: glassBorder, width: 1.2)
+              : BorderSide.none,
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(24),
+          ),
+        ),
+      ),
+      extensions: <ThemeExtension<dynamic>>[semantic],
+    );
+  }
+}
+
+extension GemiNekoThemeX on BuildContext {
+  GemiNekoSemanticColors get gemiColors {
+    final GemiNekoSemanticColors? ext =
+        Theme.of(this).extension<GemiNekoSemanticColors>();
+    assert(ext != null, 'GemiNekoSemanticColors extension missing on Theme');
+    return ext!;
   }
 }

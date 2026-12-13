@@ -81,9 +81,9 @@ m1.ts
 #EXT-X-DISCONTINUITY
 #EXT-X-KEY:METHOD=NONE
 #EXTINF:5.0,
-https://ad-cdn.other.net/promo/p0.ts
+https://ad-cdn.other.test/promo/p0.ts
 #EXTINF:5.0,
-https://ad-cdn.other.net/promo/p1.ts
+https://ad-cdn.other.test/promo/p1.ts
 #EXT-X-DISCONTINUITY
 #EXT-X-KEY:METHOD=AES-128,URI="key.key"
 #EXTINF:10.0,
@@ -99,7 +99,7 @@ m3.ts
       );
       expect(res.removedSegments, 2);
       expect(res.removedDurationSec, 10);
-      expect(res.playlist, isNot(contains('ad-cdn.other.net')));
+      expect(res.playlist, isNot(contains('ad-cdn.other.test')));
       expect(
         res.playlist,
         contains('URI="https://main.example.com/vod/key.key",IV=0x0000000000000000000000000000000e'),
@@ -118,7 +118,7 @@ m3.ts
 main.ts
 #EXT-X-DISCONTINUITY
 #EXTINF:9.0,
-https://other.net/ad/a.ts
+https://other.test/ad/a.ts
 #EXT-X-ENDLIST
 ''';
       final HlsAdCleanResult res = cleanHlsPlaylist(

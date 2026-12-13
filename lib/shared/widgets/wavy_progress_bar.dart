@@ -1,0 +1,202 @@
+import 'dart:math' as math;
+
+import 'package:material_ui/material_ui.dart';
+
+import '../../app/motion.dart';
+import '../../app/theme.dart';
+
+String playbackTime(Duration duration) =>
+    '${duration.inMinutes.toString().padLeft(2, '0')}:${(duration.inSeconds % 60).toString().padLeft(2, '0')}';
+
+class WavyProgressBar extends StatefulWidget {
+  const WavyProgressBar({
+    super.key,
+    required this.value,
+    required this.duration,
+    required this.isPlaying,
+    required this.onChanged,
+  });
+  final double value;
+  final Duration duration;
+  final bool isPlaying;
+  final ValueChanged<double> onChanged;
+
+  @override
+  State<WavyProgressBar> createState() => _WavyProgressBarState();
+}
+
+class _WavyProgressBarState extends State<WavyProgressBar>
+    with TickerProviderStateMixin {
+  late final AnimationController phase = AnimationController(
+    vsync: this,
+    duration: const Duration(milliseconds: 1300),
+  );
+  late final AnimationController amplitude = AnimationController(
+    vsync: this,
+    duration: GemiNekoMotion.medium,
+  );
+  late final AnimationController bubble = AnimationController(
+    vsync: this,
+    duration: GemiNekoMotion.fast,
+  );
+
+  @override
+  void initState() {
+    super.initState();
+    sync();
+  }
+
+  @override
+  void didUpdateWidget(WavyProgressBar oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.isPlaying != widget.isPlaying) sync();
+  }
+
+  void sync() {
+    if (widget.isPlaying) {
+      phase.repeat();
+      amplitude.forward();
+    } else {
+      phase.stop();
+      amplitude.reverse();
+    }
+  }
+
+  @override
+  void dispose() {
+    phase.dispose();
+    amplitude.dispose();
+    bubble.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final double value = widget.value.clamp(0, 1);
+    final String time = playbackTime(widget.duration * value);
+    return Semantics(
+      label: '播放进度',
+      value: time,
+      increasedValue: playbackTime(
+        widget.duration * (value + 0.05).clamp(0, 1),
+      ),
+      decreasedValue: playbackTime(
+        widget.duration * (value - 0.05).clamp(0, 1),
+      ),
+      slider: true,
+      onIncrease: () => widget.onChanged((value + 0.05).clamp(0, 1)),
+      onDecrease: () => widget.onChanged((value - 0.05).clamp(0, 1)),
+      child: LayoutBuilder(
+        builder: (context, box) {
+          void seek(Offset position) {
+            bubble.value = 1;
+            widget.onChanged((position.dx / box.maxWidth).clamp(0, 1));
+          }
+
+          return GestureDetector(
+            behavior: HitTestBehavior.opaque,
+            onTapUp: (details) {
+              seek(details.localPosition);
+              bubble.reverse();
+            },
+            onHorizontalDragStart: (details) => seek(details.localPosition),
+            onHorizontalDragUpdate: (details) => seek(details.localPosition),
+            onHorizontalDragEnd: (_) => bubble.reverse(),
+            onHorizontalDragCancel: bubble.reverse,
+            child: SizedBox(
+              height: 48,
+              child: Stack(
+                clipBehavior: Clip.none,
+                fit: StackFit.expand,
+                children: [
+                  RepaintBoundary(
+                    child: CustomPaint(
+                      painter: _WavePainter(
+                        phase,
+                        amplitude,
+                        value,
+                        context.gemiColors.accent,
+                      ),
+                    ),
+                  ),
+                  Positioned(
+                    top: -18,
+                    left: ((box.maxWidth - 68) * value),
+                    width: 68,
+                    child: FadeTransition(
+                      opacity: bubble,
+                      child: DecoratedBox(
+                        decoration: BoxDecoration(
+                          color: context.gemiColors.accent,
+                          borderRadius: BorderRadius.circular(12),
+                        ),
+                        child: Padding(
+                          padding: const EdgeInsets.all(5),
+                          child: Text(
+                            time,
+                            textAlign: TextAlign.center,
+                            style: TextStyle(
+                              color: context.gemiColors.accentForeground,
+                            ),
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          );
+        },
+      ),
+    );
+  }
+}
+
+class _WavePainter extends CustomPainter {
+  _WavePainter(this.phase, this.amplitude, this.value, this.color)
+    : super(repaint: Listenable.merge([phase, amplitude]));
+  final Animation<double> phase;
+  final Animation<double> amplitude;
+  final double value;
+  final Color color;
+  @override
+  void paint(Canvas canvas, Size size) {
+    final double middle = size.height / 2;
+    final double end = value * size.width;
+    final Paint brush = Paint()
+      ..strokeWidth = 4
+      ..strokeCap = StrokeCap.round
+      ..style = PaintingStyle.stroke
+      ..color = Colors.white30;
+    if (end + 10 < size.width) {
+      canvas.drawLine(
+        Offset(end + 10, middle),
+        Offset(size.width, middle),
+        brush,
+      );
+    }
+    final Path line = Path()..moveTo(0, middle);
+    for (double x = 1; x < end; x++) {
+      final double taper = math.min(1.0, math.min(x, end - x) / 10);
+      line.lineTo(
+        x,
+        middle +
+            4 *
+                amplitude.value *
+                taper *
+                math.sin(2 * math.pi * (x / 32 - phase.value)),
+      );
+    }
+    canvas.drawPath(line..lineTo(end, middle), brush..color = color);
+    canvas.drawLine(
+      Offset(end, middle - 9),
+      Offset(end, middle + 9),
+      brush..strokeWidth = 6,
+    );
+  }
+
+  @override
+  bool shouldRepaint(_WavePainter old) =>
+      old.value != value || old.color != color;
+}

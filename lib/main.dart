@@ -1,34 +1,38 @@
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:go_router/go_router.dart';
 import 'package:material_ui/material_ui.dart';
 
-import 'app/app_shell.dart';
+import 'app/app_state.dart';
+import 'app/router.dart';
 import 'app/theme.dart';
+import 'shared/widgets/theme_wave_overlay.dart';
 
-void main() {
-  runApp(const GemiNekoApp());
-}
+void main() => runApp(const ProviderScope(child: GemiNekoApp()));
 
-class GemiNekoApp extends StatefulWidget {
+class GemiNekoApp extends ConsumerStatefulWidget {
   const GemiNekoApp({super.key});
 
   @override
-  State<GemiNekoApp> createState() => _GemiNekoAppState();
+  ConsumerState<GemiNekoApp> createState() => _GemiNekoAppState();
 }
 
-class _GemiNekoAppState extends State<GemiNekoApp> {
-  bool _isDark = true;
+class _GemiNekoAppState extends ConsumerState<GemiNekoApp> {
+  final GoRouter router = createGemiNekoRouter();
+  @override
+  void dispose() {
+    router.dispose();
+    super.dispose();
+  }
 
   @override
-  Widget build(BuildContext context) {
-    return MaterialApp(
-      title: 'GemiNeko',
-      debugShowCheckedModeBanner: false,
-      theme: GemiNekoTheme.light(),
-      darkTheme: GemiNekoTheme.dark(),
-      themeMode: _isDark ? ThemeMode.dark : ThemeMode.light,
-      home: GemiNekoShell(
-        isDark: _isDark,
-        onToggleTheme: () => setState(() => _isDark = !_isDark),
-      ),
-    );
-  }
+  Widget build(BuildContext context) => MaterialApp.router(
+    title: 'GemiNeko',
+    debugShowCheckedModeBanner: false,
+    routerConfig: router,
+    theme: GemiNekoTheme.build(
+      ref.watch(themeConfigProvider),
+      activeChannel: ref.watch(activeChannelProvider),
+    ),
+    builder: (context, child) => ThemeWaveOverlay(child: child!),
+  );
 }
