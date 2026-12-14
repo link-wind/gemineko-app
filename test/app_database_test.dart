@@ -150,14 +150,27 @@ void main() {
     final decoded = LocalBackupCodec.importJson(encoded);
     await decoded.restore(db);
     expect(LocalBackupCodec.exportJson(await LocalBackup.read(db)), encoded);
-    // 旧版未含 glassIntensity 字段的 v1 备份向下兼容默认 0.85
+    // 旧版未含 glassIntensity / skipIntroSeconds 字段的 v1 备份向下兼容默认值
     final Map<String, dynamic> legacyMap =
         jsonDecode(encoded) as Map<String, dynamic>;
     (legacyMap['theme'] as Map<String, dynamic>).remove('glassIntensity');
+    (legacyMap['player'] as Map<String, dynamic>).remove('skipIntroSeconds');
     final LocalBackup legacyDecoded = LocalBackupCodec.importJson(
       jsonEncode(legacyMap),
     );
     expect(legacyDecoded.theme.glassIntensity, 0.85);
+    expect(legacyDecoded.prefs.skipIntroSeconds, 90);
+
+    // skipIntroSeconds 为负数、超上限或非法类型均明确拒绝
+    for (final Object badSkip in <Object>[-1, 601, '90']) {
+      final Map<String, dynamic> badMap =
+          jsonDecode(encoded) as Map<String, dynamic>;
+      (badMap['player'] as Map<String, dynamic>)['skipIntroSeconds'] = badSkip;
+      expect(
+        () => LocalBackupCodec.importJson(jsonEncode(badMap)),
+        throwsA(isA<FormatException>()),
+      );
+    }
     final broken = LocalBackup(
       theme: const GemiNekoThemeConfig(),
       prefs: data.prefs,

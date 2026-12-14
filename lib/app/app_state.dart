@@ -5,9 +5,11 @@ import 'package:dio/dio.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
+import '../core/hls/hls_local_proxy.dart';
 import '../core/network/dio_factory.dart';
 import '../data/backup/local_backup.dart';
 import '../data/db/app_database.dart';
+import '../features/player/playback_engine.dart';
 import '../protocols/maccms/cinema_aggregator.dart';
 import '../protocols/maccms/maccms_client.dart';
 import '../protocols/maccms/subscription_parser.dart';
@@ -340,6 +342,11 @@ class PlayerPrefsController extends Notifier<PlayerAndNetworkPrefs> {
     );
   }
 
+  void setSkipIntroSeconds(int seconds) {
+    if (seconds < 0) throw ArgumentError.value(seconds);
+    _save(state.copyWith(skipIntroSeconds: seconds));
+  }
+
   void toggleHlsAdClean(bool enabled) {
     _save(state.copyWith(hlsAdCleanEnabled: enabled));
   }
@@ -523,6 +530,10 @@ class WatchHistoryController extends Notifier<List<WatchProgressData>> {
   List<WatchProgressData> build() => List.unmodifiable(
     ref.watch(localDataProvider).value?.history ?? const <WatchProgressData>[],
   );
+  void saveIfMounted(WatchProgressData row) {
+    if (ref.mounted) save(row);
+  }
+
   void save(WatchProgressData row) {
     if (ref.read(localDataProvider).isLoading) return;
     final WatchProgressData? prev = state
@@ -553,3 +564,13 @@ final watchHistoryProvider =
     NotifierProvider<WatchHistoryController, List<WatchProgressData>>(
       WatchHistoryController.new,
     );
+
+final hlsLocalProxyProvider = Provider.autoDispose<HlsLocalProxy>((ref) {
+  final proxy = HlsLocalProxy();
+  ref.onDispose(() => unawaited(proxy.close()));
+  return proxy;
+});
+
+final playbackEngineFactoryProvider = Provider<PlaybackEngine Function()>(
+  (ref) => MediaKitPlaybackEngine.new,
+);

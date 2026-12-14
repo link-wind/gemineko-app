@@ -152,7 +152,7 @@ class _WavyProgressBarState extends State<WavyProgressBar>
                       opacity: bubble,
                       child: DecoratedBox(
                         decoration: BoxDecoration(
-                          color: context.gemiColors.accent,
+                          color: Colors.black87,
                           borderRadius: BorderRadius.circular(12),
                         ),
                         child: Padding(
@@ -163,10 +163,10 @@ class _WavyProgressBarState extends State<WavyProgressBar>
                           child: Text(
                             time,
                             textAlign: TextAlign.center,
-                            style: TextStyle(
+                            style: const TextStyle(
                               fontSize: 12,
                               fontWeight: FontWeight.w600,
-                              color: context.gemiColors.accentForeground,
+                              color: Colors.white,
                             ),
                           ),
                         ),

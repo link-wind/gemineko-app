@@ -20,16 +20,69 @@ final RegExp _adPathPattern = RegExp(
 );
 final RegExp _uriAttrPattern = RegExp(r'URI="([^"]+)"');
 
+/// 被剔除的广告片段在原始时间轴上的起止区间（用于切护盾时精准换算进度）。
+class HlsRemovedInterval {
+  const HlsRemovedInterval({
+    required this.rawStartSec,
+    required this.durationSec,
+  });
+
+  final double rawStartSec;
+  final double durationSec;
+}
+
 class HlsAdCleanStats {
   const HlsAdCleanStats({
     required this.removedSegments,
     required this.removedDurationSec,
     required this.guardAborted,
+    this.upstreamUrl = '',
+    this.rootUrl = '',
+    this.requestId = '',
+    this.removedIntervals = const <HlsRemovedInterval>[],
   });
 
   final int removedSegments;
   final int removedDurationSec;
   final bool guardAborted;
+
+  /// 实际请求的清单、所属剧集入口地址及本次播放请求标识。
+  final String upstreamUrl;
+  final String rootUrl;
+  final String requestId;
+  final List<HlsRemovedInterval> removedIntervals;
+
+  /// 将「去广告后时间轴」上的播放位置换算为「原始未清洗流」上的对应位置。
+  Duration cleanedToRaw(Duration cleanedPosition) {
+    if (guardAborted || removedIntervals.isEmpty) return cleanedPosition;
+    double rawSec = cleanedPosition.inMilliseconds / 1000.0;
+    if (rawSec < 0) rawSec = 0;
+    for (final HlsRemovedInterval interval in removedIntervals) {
+      if (interval.rawStartSec <= rawSec + 0.0001) {
+        rawSec += interval.durationSec;
+      } else {
+        break;
+      }
+    }
+    return Duration(milliseconds: (rawSec * 1000).round());
+  }
+
+  /// 将「原始未清洗流」上的播放位置换算为「去广告后时间轴」上的对应位置。
+  Duration rawToCleaned(Duration rawPosition) {
+    if (guardAborted || removedIntervals.isEmpty) return rawPosition;
+    final double rawSec =
+        rawPosition.isNegative ? 0.0 : rawPosition.inMilliseconds / 1000.0;
+    double removedBefore = 0.0;
+    for (final HlsRemovedInterval interval in removedIntervals) {
+      if (rawSec <= interval.rawStartSec) break;
+      final double overlap = (rawSec - interval.rawStartSec)
+          .clamp(0.0, interval.durationSec)
+          .toDouble();
+      removedBefore += overlap;
+    }
+    final double cleanedSec = (rawSec - removedBefore).clamp(0.0, rawSec);
+    return Duration(milliseconds: (cleanedSec * 1000).round());
+  }
 }
 
 class HlsAdCleanResult extends HlsAdCleanStats {
@@ -39,6 +92,7 @@ class HlsAdCleanResult extends HlsAdCleanStats {
     required super.removedSegments,
     required super.removedDurationSec,
     required super.guardAborted,
+    super.removedIntervals = const <HlsRemovedInterval>[],
   });
 
   final String playlist;
@@ -76,7 +130,6 @@ class _Segment {
 class _Block {
   final List<_Segment> segments = <_Segment>[];
   double totalDuration = 0;
-  bool hasExplicitAdPath = false;
 }
 
 String stripBom(String input) {
@@ -331,7 +384,6 @@ HlsAdCleanResult cleanHlsPlaylist(
     );
     currentBlock.segments.add(seg);
     currentBlock.totalDuration += seg.durationSec;
-    if (explicitAd) currentBlock.hasExplicitAdPath = true;
     pendingExtinf = null;
     pendingDuration = 0;
     pendingExtras = <String>[];
@@ -364,38 +416,54 @@ HlsAdCleanResult cleanHlsPlaylist(
   final bool hasClearDominant = dominantSig.isNotEmpty &&
       totalDuration > 0 &&
       dominantDuration > totalDuration * 0.50;
-  final bool hasNonAdPathBlock = blocks.any((_Block b) => !b.hasExplicitAdPath);
 
   final List<List<_Segment>> filteredBlocks = <List<_Segment>>[];
+  final List<HlsRemovedInterval> removedIntervals = <HlsRemovedInterval>[];
   int removedSegments = 0;
   double removedDuration = 0;
+  double rawCursorSec = 0;
 
-  for (final _Block block in blocks) {
-    bool dropWholeBlock = false;
-    if (blocks.length >= 2) {
-      if (block.hasExplicitAdPath && hasNonAdPathBlock) {
-        dropWholeBlock = true;
-      } else if (hasClearDominant) {
-        final String blockSig = _blockPrimarySignature(block);
-        if (blockSig != dominantSig &&
-            block.totalDuration <= _maxAdBlockDurationSec) {
-          dropWholeBlock = true;
-        }
+  void recordRemoved(double startSec, double durationSec) {
+    if (durationSec <= 0) return;
+    if (removedIntervals.isNotEmpty) {
+      final HlsRemovedInterval last = removedIntervals.last;
+      if ((last.rawStartSec + last.durationSec - startSec).abs() <= 0.01) {
+        removedIntervals[removedIntervals.length - 1] = HlsRemovedInterval(
+          rawStartSec: last.rawStartSec,
+          durationSec: last.durationSec + durationSec,
+        );
+        return;
       }
     }
+    removedIntervals.add(
+      HlsRemovedInterval(rawStartSec: startSec, durationSec: durationSec),
+    );
+  }
+
+  for (final _Block block in blocks) {
+    // 混合块内按分片处理广告路径，避免误删同块的正片、进而触发护栏。
+    final bool dropWholeBlock = blocks.length >= 2 &&
+        hasClearDominant &&
+        block.totalDuration <= _maxAdBlockDurationSec &&
+        !block.segments.any((s) => s.explicitAdPath || s.scteAd) &&
+        _blockPrimarySignature(block) != dominantSig;
     if (dropWholeBlock) {
+      recordRemoved(rawCursorSec, block.totalDuration);
+      rawCursorSec += block.totalDuration;
       removedSegments += block.segments.length;
       removedDuration += block.totalDuration;
       continue;
     }
     final List<_Segment> kept = <_Segment>[];
     for (final _Segment seg in block.segments) {
-      if (seg.scteAd) {
+      if (seg.scteAd || seg.explicitAdPath) {
+        recordRemoved(rawCursorSec, seg.durationSec);
         removedSegments++;
         removedDuration += seg.durationSec;
       } else {
         kept.add(seg);
       }
+      rawCursorSec += seg.durationSec;
     }
     if (kept.isNotEmpty) filteredBlocks.add(kept);
   }
@@ -478,5 +546,6 @@ HlsAdCleanResult cleanHlsPlaylist(
     removedSegments: removedSegments,
     removedDurationSec: removedDuration.round(),
     guardAborted: false,
+    removedIntervals: List<HlsRemovedInterval>.unmodifiable(removedIntervals),
   );
 }

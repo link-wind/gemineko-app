@@ -1,9 +1,13 @@
+import 'dart:async';
+
 import 'package:dio/dio.dart' show RequestOptions, ResponseBody;
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:gemineko_app/app/app_state.dart';
 import 'package:gemineko_app/app/theme.dart';
+import 'package:gemineko_app/core/hls/hls_ad_filter.dart';
+import 'package:gemineko_app/core/hls/hls_local_proxy.dart';
 import 'package:gemineko_app/data/backup/local_backup.dart';
 import 'package:gemineko_app/data/db/app_database.dart';
 import 'package:gemineko_app/main.dart';
@@ -14,12 +18,13 @@ import 'package:gemineko_app/shared/widgets/floating_glass_dock.dart';
 import 'package:gemineko_app/shared/widgets/wavy_progress_bar.dart';
 import 'package:material_ui/material_ui.dart';
 
+import 'fake_playback_engine.dart';
 import 'mock_adapter.dart';
 
 const String subscription =
     '{"api_site":{"demo":{"name":"测试站","api":"https://demo.example.test/api.php/provide/vod"},"empty":{}}}';
 
-Widget offlineApp([Respond? respond]) {
+Widget offlineApp([Respond? respond, List<FakePlaybackEngine>? engines]) {
   final db = AppDatabase.memory();
   final client = MacCmsClient(
     dio: mockDio(
@@ -32,6 +37,16 @@ Widget offlineApp([Respond? respond]) {
   });
   return ProviderScope(
     overrides: [
+      playbackEngineFactoryProvider.overrideWithValue(() {
+        final engine = FakePlaybackEngine();
+        engines?.add(engine);
+        return engine;
+      }),
+      hlsLocalProxyProvider.overrideWith((ref) {
+        final proxy = WidgetProxy();
+        ref.onDispose(proxy.close);
+        return proxy;
+      }),
       appDatabaseProvider.overrideWithValue(db),
       macCmsClientProvider.overrideWithValue(client),
     ],
@@ -89,12 +104,13 @@ ResponseBody catalogResponse(RequestOptions request) {
 
 Future<ProviderContainer> launchCatalog(
   WidgetTester tester,
-  Respond respond,
-) async {
+  Respond respond, [
+  List<FakePlaybackEngine>? engines,
+]) async {
   tester.view.physicalSize = const Size(420, 900);
   tester.view.devicePixelRatio = 1;
   addTearDown(tester.view.reset);
-  await tester.pumpWidget(offlineApp(respond));
+  await tester.pumpWidget(offlineApp(respond, engines));
   await tester.pumpAndSettle();
   final container = ProviderScope.containerOf(
     tester.element(find.byType(GemiNekoApp)),
@@ -117,6 +133,525 @@ Future<ProviderContainer> launchCatalog(
 }
 
 void main() {
+  Future<ProviderContainer> startPlayer(
+    WidgetTester tester,
+    List<FakePlaybackEngine> engines, {
+    Respond? respond,
+  }) async {
+    final c = await launchCatalog(tester, respond ?? catalogResponse, engines);
+    await tap(tester, find.text('星河'));
+    await tap(tester, find.text('播放'));
+    return c;
+  }
+
+  testWidgets('实播护盾重载、统计隔离、缓冲和五秒进度落库，退出时先取消再释放', (tester) async {
+    final engines = <FakePlaybackEngine>[];
+    final c = await startPlayer(tester, engines);
+    final db = c.read(appDatabaseProvider);
+    final e = engines.single;
+    const raw = 'https://v.example.test/1.m3u8';
+    expect(e.openedWithPlay, isFalse);
+    expect(e.url!.host, '127.0.0.1');
+    expect(e.url!.queryParameters, isEmpty);
+    final proxy = c.read(hlsLocalProxyProvider) as WidgetProxy;
+    expect(proxy.upstreamFor(e.url), raw);
+    expect(find.text('HLS · 127.0.0.1 去广告清洗'), findsOneWidget);
+    final String reqId = proxy.requestIdFor(e.url)!;
+    proxy.events.add(
+      HlsAdCleanStats(
+        removedSegments: 1,
+        removedDurationSec: 7,
+        guardAborted: false,
+        upstreamUrl: 'https://v.example.test/child.m3u8',
+        rootUrl: raw,
+        requestId: reqId,
+        removedIntervals: const <HlsRemovedInterval>[
+          HlsRemovedInterval(rawStartSec: 0, durationSec: 7),
+        ],
+      ),
+    );
+    // 迟到的旧请求统计（即使同一入口地址，不同 requestId 也会被隔离）
+    proxy.events.add(
+      const HlsAdCleanStats(
+        removedSegments: 9,
+        removedDurationSec: 99,
+        guardAborted: false,
+        upstreamUrl: 'https://v.example.test/child.m3u8',
+        rootUrl: raw,
+        requestId: 'stale-req',
+      ),
+    );
+    proxy.events.add(
+      const HlsAdCleanStats(
+        removedSegments: 0,
+        removedDurationSec: 0,
+        guardAborted: true,
+        upstreamUrl: 'https://v.example.test/other.m3u8',
+      ),
+    );
+    e.emitFirstFrame();
+    e.bufferEvents.add(true);
+    e.positions.add(const Duration(seconds: 19));
+    e.durations.add(const Duration(seconds: 321));
+    await tester.pump();
+    await tester.pump();
+    // 仅收到高频进度事件尚未到 5 秒周期前，不立即写爆 SQLite
+    expect(find.text('已拦截 1 段广告 · 7s'), findsOneWidget);
+    expect(find.byType(CircularProgressIndicator), findsOneWidget);
+    expect((await db.loadWatchHistory()).single.positionMs, 0);
+    e.bufferEvents.add(false);
+    await tester.pump(const Duration(seconds: 5));
+    await db.flush();
+    final row = (await db.loadWatchHistory()).single;
+    expect(row.durationMs, 321000);
+    expect(row.positionMs, 19000);
+    // 关闭护盾：清洗后 19s 换算为原流 26s（含片头被删的 7s 广告）
+    await tap(tester, find.byType(AdShieldSwitch));
+    expect(engines.last.url.toString(), raw);
+    expect(engines.last.start, const Duration(seconds: 26));
+    expect(find.textContaining('已拦截'), findsNothing);
+    expect(e.calls, containsAllInOrder(['stop', 'dispose']));
+    // 再次开启护盾：原流 26s 换算回清洗后 19s
+    await tap(tester, find.byType(AdShieldSwitch));
+    expect(engines.last.url!.host, '127.0.0.1');
+    expect(engines.last.start, const Duration(seconds: 19));
+    engines.last.emitFirstFrame();
+    engines.last.bufferEvents.add(false);
+    engines.last.positions.add(const Duration(seconds: 26));
+    await tester.pump();
+    // 点按舞台唤出顶栏返回按钮（确认播放 4 秒后 HUD 会自动隐藏）
+    if (find.byTooltip('返回').evaluate().isEmpty) {
+      await tester.tap(find.byKey(const Key('player-screen')));
+      await tester.pump(const Duration(milliseconds: 400));
+    }
+    await tester.tap(find.byTooltip('返回'));
+    await tester.pumpAndSettle();
+    await db.flush();
+    expect((await db.loadWatchHistory()).single.positionMs, 26000);
+    expect(engines.last.calls, containsAllInOrder(['stop', 'dispose']));
+  });
+
+  testWidgets('首帧前代理仅回退一次，直连失败脱敏并可重试，确认播放后报错不自动回退', (tester) async {
+    final engines = <FakePlaybackEngine>[];
+    final c = await startPlayer(tester, engines);
+    engines.single.errors.add('timeout');
+    await tester.pumpAndSettle();
+    expect(engines, hasLength(2));
+    expect(engines.last.url!.host, 'v.example.test');
+    expect(find.textContaining('自动回退'), findsOneWidget);
+    expect(find.text('偏好已开 · 当前直连'), findsOneWidget);
+    expect(c.read(playerPrefsProvider).hlsAdCleanEnabled, isTrue);
+    engines.last.errors.add('HTTP 403 https://secret.example.test/q');
+    await tester.pumpAndSettle();
+    expect(engines, hasLength(2));
+    expect(find.textContaining('HTTP 403'), findsOneWidget);
+    expect(find.textContaining('secret'), findsNothing);
+    for (final name in ['重试', '切换其他片源', '切换下一线路', '直连原流重试']) {
+      expect(find.text(name), findsOneWidget);
+    }
+    await tap(tester, find.text('重试'));
+    engines.last.emitFirstFrame();
+    engines.last.bufferEvents.add(false);
+    engines.last.positions.add(const Duration(seconds: 12));
+    await tester.pump();
+    engines.last.errors.add('codec');
+    await tester.pumpAndSettle();
+    expect(engines, hasLength(3));
+    expect(find.textContaining('解码'), findsOneWidget);
+    await tap(tester, find.text('直连原流重试'));
+    expect(engines.last.start, const Duration(seconds: 12));
+    expect(engines.last.url!.host, 'v.example.test');
+  });
+
+  testWidgets('切源请求失败保留引擎，成功确认播放后复用同集进度并可切回，播完单次连播下一集', (tester) async {
+    final engines = <FakePlaybackEngine>[];
+    bool fail = true;
+    final c = await startPlayer(
+      tester,
+      engines,
+      respond: (r) {
+        if (fail &&
+            r.uri.host.startsWith('b') &&
+            r.uri.queryParameters['ac'] == 'detail') {
+          return ResponseBody.fromString('', 503);
+        }
+        return catalogResponse(r);
+      },
+    );
+    engines.single.emitFirstFrame();
+    engines.single.bufferEvents.add(false);
+    engines.single.positions.add(const Duration(seconds: 33));
+    await tester.pump();
+    await tap(tester, find.widgetWithText(ChoiceChip, '乙站'));
+    expect(find.textContaining('切源失败'), findsOneWidget);
+    expect(engines.single.calls, ['open', 'play']);
+    fail = false;
+    await tap(tester, find.widgetWithText(ChoiceChip, '乙站'));
+    expect(engines.last.url!.path, '/film.mp4');
+    expect(find.text('MP4 直连'), findsOneWidget);
+    expect(engines.last.start, const Duration(seconds: 33));
+    engines.last.emitFirstFrame();
+    engines.last.bufferEvents.add(false);
+    engines.last.positions.add(const Duration(seconds: 34));
+    await tester.pump();
+    expect(c.read(watchHistoryProvider).first.sourceKey, 'b');
+    await tap(tester, find.widgetWithText(ChoiceChip, '甲站'));
+    expect(engines.last.start, const Duration(seconds: 34));
+    // 确认播放后发送 completed 才会进入下一集
+    engines.last.emitFirstFrame();
+    engines.last.bufferEvents.add(false);
+    engines.last.positions.add(const Duration(seconds: 35));
+    await tester.pump();
+    engines.last.endings.add(true);
+    await tester.pumpAndSettle();
+    expect(engines.last.url!.path, '/2.mp4');
+    expect(engines.last.start, Duration.zero);
+    final db = c.read(appDatabaseProvider);
+    await db.flush();
+    final next = (await db.loadWatchHistory()).firstWhere(
+      (r) => r.sourceKey == 'a',
+    );
+    expect(next.episodeOrdinal, 2);
+    expect(next.positionMs, 0);
+    engines.last.emitFirstFrame();
+    engines.last.bufferEvents.add(false);
+    engines.last.positions.add(const Duration(seconds: 10));
+    await tester.pump();
+    engines.last.endings.add(true);
+    await tester.pumpAndSettle();
+    expect(engines, hasLength(4));
+  });
+
+  testWidgets('目标片源解码失败恢复原片源，不写入失败源历史', (tester) async {
+    final engines = <FakePlaybackEngine>[];
+    final c = await startPlayer(tester, engines);
+    final proxy = c.read(hlsLocalProxyProvider) as WidgetProxy;
+    engines.single.emitFirstFrame();
+    engines.single.bufferEvents.add(false);
+    engines.single.positions.add(const Duration(seconds: 35));
+    await tester.pump();
+    await tap(tester, find.widgetWithText(ChoiceChip, '乙站'));
+    // 仅收到首帧通知但仍在缓冲时，后续解码失败仍能回滚到原片源
+    engines.last.emitFirstFrame();
+    engines.last.bufferEvents.add(true);
+    await tester.pump();
+    engines.last.errors.add('codec');
+    await tester.pumpAndSettle();
+    expect(find.textContaining('正在恢复原片源'), findsOneWidget);
+    expect(
+      proxy.upstreamFor(engines.last.url),
+      'https://v.example.test/1.m3u8',
+    );
+    expect(engines.last.start, const Duration(seconds: 35));
+    expect(c.read(watchHistoryProvider).single.sourceKey, 'a');
+  });
+
+  testWidgets('代理安全策略拦截(422)禁止自动直连并隐藏直连按钮', (tester) async {
+    final engines = <FakePlaybackEngine>[];
+    final c = await startPlayer(tester, engines);
+    final proxy = c.read(hlsLocalProxyProvider) as WidgetProxy;
+    final String reqId = proxy.requestIdFor(engines.single.url)!;
+    proxy.rejections.add(
+      HlsProxyRejection(
+        requestId: reqId,
+        rootUrl: 'https://v.example.test/1.m3u8',
+        upstreamUrl: 'https://v.example.test/1.m3u8',
+        reason: '清单包含不安全或非 HTTP(S) 引用，已拦截播放',
+      ),
+    );
+    await tester.pumpAndSettle();
+    // 绝不创建直连原流的第二个引擎
+    expect(engines, hasLength(1));
+    expect(find.textContaining('不安全'), findsOneWidget);
+    expect(find.text('直连原流重试'), findsNothing);
+    expect(find.text('切换下一线路'), findsOneWidget);
+  });
+
+  testWidgets('未确认播放前提前 completed 触发切源恢复而不误跳下一集', (tester) async {
+    final engines = <FakePlaybackEngine>[];
+    final c = await startPlayer(tester, engines);
+    final proxy = c.read(hlsLocalProxyProvider) as WidgetProxy;
+    engines.single.emitFirstFrame();
+    engines.single.bufferEvents.add(false);
+    engines.single.positions.add(const Duration(seconds: 25));
+    await tester.pump();
+    await tap(tester, find.widgetWithText(ChoiceChip, '乙站'));
+    // 乙站尚未确认播放便异常提前结束
+    engines.last.endings.add(true);
+    await tester.pumpAndSettle();
+    expect(find.textContaining('正在恢复原片源'), findsOneWidget);
+    expect(proxy.upstreamFor(engines.last.url), 'https://v.example.test/1.m3u8');
+    expect(engines.last.start, const Duration(seconds: 25));
+  });
+
+  testWidgets('连续重载时严格等待旧引擎 stop+dispose 完成后再打开新引擎，暂停态重载不触发误播', (tester) async {
+    final engines = <FakePlaybackEngine>[];
+    final stopGate = Completer<void>();
+    final db = AppDatabase.memory();
+    final client = MacCmsClient(dio: mockDio(catalogResponse));
+    final proxy = WidgetProxy();
+    addTearDown(() async {
+      if (!stopGate.isCompleted) stopGate.complete();
+      client.close();
+      await proxy.close();
+      await db.close();
+    });
+    tester.view.physicalSize = const Size(420, 900);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+
+    int created = 0;
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          appDatabaseProvider.overrideWithValue(db),
+          macCmsClientProvider.overrideWithValue(client),
+          hlsLocalProxyProvider.overrideWithValue(proxy),
+          playbackEngineFactoryProvider.overrideWithValue(() {
+            final engine = FakePlaybackEngine(
+              blockStop: created == 0 ? stopGate : null,
+            );
+            created++;
+            engines.add(engine);
+            return engine;
+          }),
+        ],
+        child: const GemiNekoApp(),
+      ),
+    );
+    await tester.pumpAndSettle();
+    final container = ProviderScope.containerOf(
+      tester.element(find.byType(GemiNekoApp)),
+      listen: false,
+    );
+    container.read(importedSourcesProvider.notifier).importSites(const [
+      ParsedSourceSite(
+        sourceKey: 'a',
+        name: '甲站',
+        apiUrl: 'https://a.example.test/vod',
+      ),
+    ]);
+    await tester.pumpAndSettle();
+    await tap(tester, find.text('星河'));
+    await tap(tester, find.text('播放'));
+    expect(engines, hasLength(1));
+
+    // 先暂停，随后连续点击护盾触发并发重载
+    await tester.tap(find.byTooltip('暂停'));
+    await tester.pump();
+    await tester.tap(find.byType(AdShieldSwitch));
+    await tester.pump();
+    await tester.tap(find.byType(AdShieldSwitch));
+    await tester.pump();
+
+    // 旧引擎 stop 尚未完成前，绝不提前创建第二个引擎
+    expect(engines, hasLength(1));
+    expect(engines.single.calls, contains('stop'));
+    expect(engines.single.calls, isNot(contains('dispose')));
+
+    // 放行旧引擎 stop 后，新引擎才创建并严格以暂停态打开（不调用 play）
+    stopGate.complete();
+    await tester.pumpAndSettle();
+    expect(engines.first.calls, containsAllInOrder(['stop', 'dispose']));
+    expect(engines, hasLength(2));
+    expect(engines.last.openedWithPlay, isFalse);
+    expect(engines.last.calls, isNot(contains('play')));
+  });
+
+  testWidgets('网页线路阻断解码、切线保进度，缺集重置为第一集', (tester) async {
+    final engines = <FakePlaybackEngine>[];
+    await startPlayer(
+      tester,
+      engines,
+      respond: (r) => jsonBody({
+        'list': [
+          {
+            'vod_id': 1,
+            'vod_name': '星河',
+            'type_name': '电影',
+            'vod_play_from': r'主线$$$备用$$$网页',
+            'vod_play_url': r'一$https://v.example.test/1.m3u8#二$https://v.example.test/2.m3u8$$$一$https://v.example.test/one.mp4$$$一$https://v.example.test/page',
+          },
+        ],
+      }),
+    );
+    engines.single.positions.add(const Duration(seconds: 14));
+    await tester.pump();
+    await tap(tester, find.widgetWithText(ChoiceChip, '网页'));
+    expect(find.textContaining('网页线路无法直接播放'), findsOneWidget);
+    await tap(tester, find.text('直连原流重试'));
+    expect(engines, hasLength(1));
+    await tap(tester, find.text('切换下一线路'));
+    expect(engines.last.start, const Duration(seconds: 14));
+    await tap(tester, find.text('二'));
+    engines.last.positions.add(const Duration(seconds: 22));
+    await tester.pump();
+    await tap(tester, find.widgetWithText(ChoiceChip, '备用'));
+    expect(engines.last.start, Duration.zero);
+    expect(engines.last.url!.path, '/one.mp4');
+  });
+
+  testWidgets('实播快捷键、锁屏、长按恢复倍率、浅色 HUD 与剧场退出', (tester) async {
+    final engines = <FakePlaybackEngine>[];
+    final c = await startPlayer(tester, engines);
+    final e = engines.single;
+    c
+        .read(themeConfigProvider.notifier)
+        .setSurfaceMode(GemiNekoSurfaceMode.magazineLight);
+    tester.view.physicalSize = const Size(1280, 800);
+    await tester.pumpAndSettle();
+    if (find.text('星河 · 第1集').evaluate().isEmpty) {
+      await tester.tap(find.byKey(const Key('player-screen')));
+      await tester.pump();
+    }
+    for (final label in ['星河 · 第1集', '00:00 / 40:00']) {
+      expect(tester.widget<Text>(find.text(label)).style!.color, Colors.white);
+    }
+    Future<void> key(LogicalKeyboardKey k) async {
+      await tester.sendKeyEvent(k);
+      await tester.pump();
+      await tester.pump();
+    }
+
+    // 打开时自动执行 play，按空格先暂停再恢复播放
+    await key(LogicalKeyboardKey.space);
+    expect(e.calls.last, 'pause');
+    await key(LogicalKeyboardKey.space);
+    expect(e.calls.last, 'play');
+    await key(LogicalKeyboardKey.arrowRight);
+    await key(LogicalKeyboardKey.arrowLeft);
+    await key(LogicalKeyboardKey.arrowDown);
+    await key(LogicalKeyboardKey.arrowUp);
+    await key(LogicalKeyboardKey.keyM);
+    await key(LogicalKeyboardKey.keyM);
+    await key(LogicalKeyboardKey.keyT);
+    await key(LogicalKeyboardKey.keyT);
+    expect(
+      e.calls,
+      containsAllInOrder([
+        'seek 10',
+        'seek 0',
+        'volume 90.0',
+        'volume 100.0',
+        'volume 0.0',
+        'volume 100.0',
+        'rate 2.0',
+        'rate 1.0',
+      ]),
+    );
+    await key(LogicalKeyboardKey.keyF);
+    expect(find.text('选集'), findsNothing);
+    await key(LogicalKeyboardKey.escape);
+    expect(find.text('选集'), findsOneWidget);
+    if (find.text('1.0x').evaluate().isEmpty) {
+      await tester.tap(find.byKey(const Key('player-screen')));
+      await tester.pump();
+    }
+    await tester.tap(find.text('1.0x'));
+    await tester.pump();
+    final stage = find.byKey(const Key('player-screen'));
+    final hold = await tester.startGesture(tester.getCenter(stage));
+    await tester.pump(const Duration(milliseconds: 800));
+    expect(e.calls.last, 'rate 2.0');
+    await hold.up();
+    await tester.pump();
+    expect(e.calls.last, 'rate 1.25');
+    if (find.byTooltip('锁屏').evaluate().isEmpty) {
+      await tester.tap(stage);
+      await tester.pump();
+    }
+    await tester.tap(find.byTooltip('锁屏'));
+    await tester.pump();
+    final count = e.calls.length;
+    await key(LogicalKeyboardKey.arrowRight);
+    await tester.drag(stage, const Offset(160, 0));
+    await tester.pump();
+    expect(e.calls, hasLength(count));
+    await tester.tap(find.byTooltip('解锁'));
+    await tester.pump();
+    await key(LogicalKeyboardKey.escape);
+    await tester.pumpAndSettle();
+    expect(e.calls.last, 'dispose');
+  });
+
+  testWidgets('跳过片头设置经 Drift 与 JSON 往返，点击才跳过；手势预览与后台保存', (tester) async {
+    final engines = <FakePlaybackEngine>[];
+    final c = await launchCatalog(tester, catalogResponse, engines);
+    await tap(tester, find.text('设置'));
+    await tester.drag(find.byType(ListView).first, const Offset(0, -540));
+    await tester.pumpAndSettle();
+    await tap(tester, find.text('90 秒'));
+    await tap(tester, find.text('30 秒').last);
+    final db = c.read(appDatabaseProvider);
+    await db.flush();
+    final snapshot = LocalBackupCodec.importJson(
+      LocalBackupCodec.exportJson(await LocalBackup.read(db)),
+    );
+    expect(snapshot.prefs.skipIntroSeconds, 30);
+    await tap(tester, find.text('发现'));
+    await tap(tester, find.text('星河'));
+    await tap(tester, find.text('播放'));
+    final e = engines.single;
+    expect(e.calls, ['open', 'play']);
+    await tap(tester, find.text('跳过片头 +30s'));
+    expect(e.calls.last, 'seek 30');
+    expect(find.textContaining('跳过片头'), findsNothing);
+    final screen = find.byKey(const Key('player-screen'));
+    final center = tester.getCenter(screen);
+    final drag = await tester.startGesture(center);
+    await drag.moveBy(const Offset(35, 0));
+    await drag.moveBy(const Offset(96, 0));
+    await tester.pump();
+    expect(find.textContaining('快进'), findsOneWidget);
+    expect(e.calls.last, 'seek 30');
+    await drag.up();
+    await tester.pumpAndSettle();
+    expect(e.calls.last, isNot('seek 30'));
+    await tester.dragFrom(center + const Offset(90, 0), const Offset(0, 70));
+    await tester.pumpAndSettle();
+    expect(e.calls.last, startsWith('volume '));
+    final count = e.calls.length;
+    final dim = await tester.startGesture(center - const Offset(90, 0));
+    await dim.moveBy(const Offset(0, 35));
+    await dim.moveBy(const Offset(0, 380));
+    await tester.pump();
+    expect(find.text('亮度 35%'), findsOneWidget);
+    expect(e.calls, hasLength(count));
+    await dim.up();
+    await tester.pumpAndSettle();
+    await tester.tap(screen);
+    await tester.pump(const Duration(milliseconds: 400));
+    expect(find.byType(WavyProgressBar), findsNothing);
+    await tester.tap(screen);
+    await tester.pump(const Duration(milliseconds: 400));
+    expect(find.byType(WavyProgressBar), findsOneWidget);
+    // 确认播放后双击暂停、再次双击恢复播放，4 秒后自动隐藏控制栏
+    e.emitFirstFrame();
+    e.bufferEvents.add(false);
+    e.positions.add(const Duration(seconds: 31));
+    await tester.pump();
+    await tester.tap(screen);
+    await tester.pump(const Duration(milliseconds: 100));
+    await tester.tap(screen);
+    await tester.pump();
+    expect(e.calls.last, 'pause');
+    await tester.tap(screen);
+    await tester.pump(const Duration(milliseconds: 100));
+    await tester.tap(screen);
+    await tester.pump();
+    expect(e.calls.last, 'play');
+    await tester.pump(const Duration(seconds: 5));
+    expect(find.byTooltip('暂停'), findsNothing);
+    e.positions.add(const Duration(seconds: 73));
+    await tester.pump();
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
+    await tester.pump();
+    await db.flush();
+    expect(e.calls.last, 'pause');
+    expect((await db.loadWatchHistory()).single.positionMs, 73000);
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+  });
+
   testWidgets('搜索部分失败时保留成功结果，展开原因后重试可恢复聚类', (tester) async {
     bool bad = true;
     await launchCatalog(tester, (r) {
@@ -139,7 +674,7 @@ void main() {
     expect(find.text('2 源'), findsOneWidget);
     expect(find.textContaining('HTTP 503'), findsNothing);
   });
-  testWidgets('小屏真实详情切源失败可回到备用源，预览显示 HLS 类型', (tester) async {
+  testWidgets('小屏真实详情切源失败可回到备用源，实播显示 HLS 类型', (tester) async {
     await launchCatalog(tester, (r) {
       if (r.uri.host.startsWith('b') &&
           r.uri.queryParameters['ac'] == 'detail') {
@@ -150,7 +685,10 @@ void main() {
     tester.view.physicalSize = const Size(360, 640);
     tester.view.padding = const FakeViewPadding(top: 32, bottom: 24);
     await tester.pumpAndSettle();
-    await tester.drag(find.byType(CustomScrollView).first, const Offset(0, -300));
+    await tester.drag(
+      find.byType(CustomScrollView).first,
+      const Offset(0, -300),
+    );
     await tester.pumpAndSettle();
     await tap(tester, find.text('星河'));
     await tap(tester, find.widgetWithText(ChoiceChip, '乙站'));
@@ -162,7 +700,10 @@ void main() {
     expect(tester.takeException(), isNull);
     await tap(tester, find.byTooltip('返回'));
     await tap(tester, find.byTooltip('返回'));
-    await tester.drag(find.byType(CustomScrollView).first, const Offset(0, 400));
+    await tester.drag(
+      find.byType(CustomScrollView).first,
+      const Offset(0, 400),
+    );
     await tester.pumpAndSettle();
     await tap(tester, find.textContaining('第1集 · 0:00'));
     expect(find.textContaining('HLS ·'), findsOneWidget);
@@ -702,12 +1243,17 @@ void main() {
       tester.element(find.byType(GemiNekoApp)),
       listen: false,
     );
-    expect(container.read(themeConfigProvider).glassIntensity, closeTo(0.85, 0.01));
+    expect(
+      container.read(themeConfigProvider).glassIntensity,
+      closeTo(0.85, 0.01),
+    );
     await tester.ensureVisible(find.text('液态玻璃通透度'));
     final Finder slider = find.byType(Slider);
     expect(slider, findsOneWidget);
     final Rect sliderRect = tester.getRect(slider);
-    await tester.tapAt(Offset(sliderRect.left + sliderRect.width * 0.25, sliderRect.center.dy));
+    await tester.tapAt(
+      Offset(sliderRect.left + sliderRect.width * 0.25, sliderRect.center.dy),
+    );
     await tester.pumpAndSettle();
     expect(container.read(themeConfigProvider).glassIntensity, lessThan(0.5));
   });

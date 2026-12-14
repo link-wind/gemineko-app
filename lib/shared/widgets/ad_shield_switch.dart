@@ -7,7 +7,15 @@ import '../../app/motion.dart';
 import '../../app/theme.dart';
 
 class AdShieldSwitch extends ConsumerStatefulWidget {
-  const AdShieldSwitch({super.key});
+  const AdShieldSwitch({
+    super.key,
+    this.labelOverride,
+    this.activeOverride,
+  });
+
+  final String? labelOverride;
+  final bool? activeOverride;
+
   @override
   ConsumerState<AdShieldSwitch> createState() => _AdShieldSwitchState();
 }
@@ -16,11 +24,13 @@ class _AdShieldSwitchState extends ConsumerState<AdShieldSwitch> {
   bool pressed = false;
   @override
   Widget build(BuildContext context) {
-    final bool enabled = ref.watch(playerPrefsProvider).hlsAdCleanEnabled;
+    final bool prefEnabled = ref.watch(playerPrefsProvider).hlsAdCleanEnabled;
+    final bool visualActive = widget.activeOverride ?? prefEnabled;
     final Color green = context.gemiColors.adShieldSuccess;
-    final String label = enabled ? '127.0.0.1 清洗' : '原流直连';
+    final String label =
+        widget.labelOverride ?? (prefEnabled ? '127.0.0.1 清洗' : '原流直连');
     return Semantics(
-      toggled: enabled,
+      toggled: prefEnabled,
       child: AnimatedScale(
         scale: pressed ? 0.90 : 1,
         duration: GemiNekoMotion.fast,
@@ -30,14 +40,16 @@ class _AdShieldSwitchState extends ConsumerState<AdShieldSwitch> {
           onHighlightChanged: (bool value) => setState(() => pressed = value),
           onTap: () {
             HapticFeedback.selectionClick();
-            ref.read(playerPrefsProvider.notifier).toggleHlsAdClean(!enabled);
+            ref
+                .read(playerPrefsProvider.notifier)
+                .toggleHlsAdClean(!prefEnabled);
           },
           child: AnimatedContainer(
             duration: GemiNekoMotion.fast,
             padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 11),
             decoration: BoxDecoration(
               borderRadius: BorderRadius.circular(28),
-              color: enabled
+              color: visualActive
                   ? green.withValues(
                       alpha: Theme.of(context).brightness == Brightness.dark
                           ? 0.16
@@ -45,11 +57,11 @@ class _AdShieldSwitchState extends ConsumerState<AdShieldSwitch> {
                     )
                   : context.gemiColors.subtleSurface,
               border: Border.all(
-                color: enabled
+                color: visualActive
                     ? green.withValues(alpha: 0.35)
                     : context.gemiColors.glassBorder,
               ),
-              boxShadow: enabled
+              boxShadow: visualActive
                   ? [
                       BoxShadow(
                         color: green.withValues(alpha: 0.12),
@@ -63,14 +75,14 @@ class _AdShieldSwitchState extends ConsumerState<AdShieldSwitch> {
               mainAxisSize: MainAxisSize.min,
               children: [
                 AnimatedRotation(
-                  turns: enabled ? 1 : 0,
+                  turns: visualActive ? 1 : 0,
                   duration: GemiNekoMotion.medium,
                   curve: GemiNekoMotion.springOvershoot,
                   child: Icon(
-                    enabled
+                    visualActive
                         ? Icons.verified_user_rounded
                         : Icons.shield_outlined,
-                    color: enabled ? green : null,
+                    color: visualActive ? green : null,
                     size: 21,
                   ),
                 ),

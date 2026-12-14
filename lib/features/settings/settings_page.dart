@@ -143,7 +143,33 @@ class SettingsPage extends ConsumerWidget {
                 AdShieldSwitch(),
               ],
             ),
-            const Text('预览偏好 · 仅清洗清单，分片直连 CDN'),
+            const Text('仅清洗 HLS 清单，分片直连 CDN，启动失败时自动直连'),
+            ListTile(
+              contentPadding: EdgeInsets.zero,
+              title: const Text('跳过片头时长'),
+              subtitle: const Text('播放时点按跳过，0 秒关闭提示'),
+              trailing: DropdownButton<int>(
+                value: prefs.skipIntroSeconds,
+                items: [
+                  for (final seconds in {
+                    0,
+                    30,
+                    60,
+                    90,
+                    120,
+                    prefs.skipIntroSeconds,
+                  })
+                    DropdownMenuItem(value: seconds, child: Text('$seconds 秒')),
+                ],
+                onChanged: (seconds) {
+                  if (seconds != null) {
+                    ref
+                        .read(playerPrefsProvider.notifier)
+                        .setSkipIntroSeconds(seconds);
+                  }
+                },
+              ),
+            ),
             SwitchListTile(
               contentPadding: EdgeInsets.zero,
               title: const Text('元数据 / 视频流代理分流'),

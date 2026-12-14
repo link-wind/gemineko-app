@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:dio/dio.dart' show CancelToken;
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
@@ -8,15 +9,21 @@ import 'package:material_ui/material_ui.dart';
 import '../../app/app_state.dart';
 import '../../app/motion.dart';
 import '../../app/theme.dart';
+import '../../core/hls/hls_ad_filter.dart';
+import '../../protocols/maccms/maccms_client.dart';
 import '../../shared/widgets/ad_shield_switch.dart';
-import '../../shared/widgets/expressive_buttons.dart';
 import '../../shared/widgets/floating_glass_dock.dart';
 import '../../shared/widgets/moon_scene.dart';
 import '../../shared/widgets/source_import_sheet.dart';
 import '../../shared/widgets/wavy_progress_bar.dart';
+import 'playback_engine.dart';
+import 'playback_session.dart';
+import 'playback_url_resolver.dart';
 import 'player_launch_args.dart';
 
 export 'player_launch_args.dart';
+
+part 'player_stage.dart';
 
 class PlayerPage extends ConsumerStatefulWidget {
   const PlayerPage({super.key, this.args});
@@ -25,116 +32,434 @@ class PlayerPage extends ConsumerStatefulWidget {
   ConsumerState<PlayerPage> createState() => _PlayerPageState();
 }
 
+typedef _Time = ({Duration position, Duration duration});
+
 class _PlayerPageState extends ConsumerState<PlayerPage>
     with WidgetsBindingObserver {
-  Duration get duration => widget.args?.duration ?? const Duration(minutes: 24);
-  void save() {
-    final args = widget.args;
-    if (args != null) {
-      ref
-          .read(watchHistoryProvider.notifier)
-          .save(args.progress(line - 1, episode, position));
-    }
-  }
-
-  void changeLine(int number) {
-    final args = widget.args!;
-    setState(() {
-      line = number;
-      if (episode > args.lines[line - 1].episodes.length) {
-        episode = 1;
-        positionNotifier.value = Duration.zero;
-      }
-    });
-    save();
-  }
-
-  final ValueNotifier<Duration> positionNotifier = ValueNotifier<Duration>(
-    const Duration(minutes: 7, seconds: 12),
-  );
-  bool playing = false;
-  bool holding = false;
-  bool turbo = false;
-  bool failed = false;
-  int episode = 1;
-  int line = 1;
-  String? selected;
-  Timer? timer;
-  bool get fast => holding || turbo;
-  Duration get position => positionNotifier.value;
+  late PlayerLaunchArgs? args = widget.args;
+  late int episode = args?.episodeOrdinal ?? 1;
+  late int line = (args?.lineIndex ?? 0) + 1;
+  PlayEpisode? get current => args?.lines[line - 1].episodes[episode - 1];
+  late final clock = ValueNotifier<_Time>((
+    position: args?.initialPosition ?? const Duration(minutes: 7, seconds: 12),
+    duration: args?.duration ?? const Duration(minutes: 24),
+  ));
+  Duration get position => clock.value.position;
+  Duration get duration => clock.value.duration;
+  late final WatchHistoryController history;
+  final sources = <String, VodSummary>{};
+  String? selected, error;
+  bool get failed => error != null;
+  bool playing = false, buffering = false, fullscreen = false, locked = false;
+  bool holding = false, paused = false, leaving = false, background = false;
+  bool policyBlocked = false;
+  double speed = 1, previousSpeed = 1, volume = 100, lastVolume = 100;
+  double get rate => holding ? 2 : speed;
+  Timer? timer, persist;
+  PlaybackSession? session;
+  Future<void> _releaseChain = Future<void>.value();
+  PlaybackTarget? target;
+  HlsAdCleanStats? stats;
+  HlsAdCleanStats? _episodeStats;
+  String? _episodeStatsUrl;
+  CancelToken? switching;
+  // 目标片源确认成功播放前不覆盖它原有的历史，解码失败还能按原进度恢复。
+  ({PlayerLaunchArgs args, bool direct, bool paused})? previousSource;
+  int generation = 0;
 
   @override
   void initState() {
     super.initState();
-    final args = widget.args;
-    if (args != null) {
-      episode = args.episodeOrdinal;
-      line = args.lineIndex + 1;
-      positionNotifier.value = args.initialPosition;
-      selected = args.detail.sourceKey;
-    }
     WidgetsBinding.instance.addObserver(this);
+    final initial = args;
+    if (initial == null) return;
+    history = ref.read(watchHistoryProvider.notifier);
+    for (final s in initial.alternatives) {
+      sources[s.sourceKey] = s;
+    }
+    final d = initial.detail;
+    sources[d.sourceKey] = VodSummary(
+      sourceKey: d.sourceKey,
+      sourceName: d.sourceName,
+      vodId: d.vodId,
+      title: d.title,
+      cover: d.cover,
+      remarks: d.remarks,
+      year: d.year,
+      area: d.area,
+      typeName: d.typeName,
+      updatedAt: d.updatedAt,
+      episodeCount: d.playLines.first.episodes.length,
+      hasM3u8: d.playLines.any((l) => l.m3u8),
+    );
+    persist = Timer.periodic(const Duration(seconds: 5), (_) => save());
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!leaving) open();
+    });
   }
 
-  int _ticksSinceSave = 0;
+  void save() {
+    if (args == null || leaving || previousSource != null) return;
+    history.save(
+      args!.progress(line - 1, episode, position, durationOverride: duration),
+    );
+  }
+
+  void notice(String text) {
+    if (!mounted || leaving) return;
+    ScaffoldMessenger.of(context)
+      ..hideCurrentSnackBar()
+      ..showSnackBar(SnackBar(content: Text(text)));
+  }
+
+  Future<void> release() {
+    final PlaybackSession? old = session;
+    session = null;
+    if (old == null) return _releaseChain;
+    final Future<void> next = _releaseChain.whenComplete(() async {
+      try {
+        await old.close();
+      } catch (_) {
+        notice('播放器释放失败，请重新进入播放页');
+      }
+    });
+    _releaseChain = next;
+    return next;
+  }
+
+  Future<void> open({bool direct = false, bool keepPaused = false}) async {
+    if (leaving) return;
+    final int id = ++generation;
+    final PlayEpisode ep = current!;
+    final proxy = ref.read(hlsLocalProxyProvider);
+    final bool clean = ref.read(playerPrefsProvider).hlsAdCleanEnabled;
+    final factory = ref.read(playbackEngineFactoryProvider);
+    setState(() {
+      target = null;
+      stats = null;
+      error = null;
+      policyBlocked = false;
+      playing = false;
+      buffering = true;
+      locked = false;
+      holding = false;
+      if (!keepPaused) paused = false;
+    });
+    await release();
+    if (id != generation || leaving) return;
+    final String reqId = 'req-$id';
+    final PlaybackTarget result = await PlaybackUrlResolver.resolve(
+      ep,
+      hlsAdCleanEnabled: clean,
+      forceDirect: direct,
+      proxy: proxy,
+      requestId: reqId,
+    );
+    if (id != generation || leaving) return;
+    target = result;
+    if (result.uri == null) {
+      fail(result.message!);
+      return;
+    }
+    if (result.message != null) notice(result.message!);
+    try {
+      late final PlaybackSession s;
+      s = session = PlaybackSession(
+        factory(),
+        onError: (String reason) {
+          if (id != generation || leaving) return;
+          if (result.proxied && !s.confirmed && !s.policyRejected) {
+            notice('清洗清单播放失败，已自动回退至原流直连');
+            open(direct: true, keepPaused: true);
+          } else {
+            fail(reason);
+          }
+        },
+        onPolicyRejected: (String reason) {
+          if (id != generation || leaving) return;
+          fail(reason, blockedByPolicy: true);
+        },
+        shouldAutoPlay: () => !paused && !background && !leaving,
+        getRate: () => rate,
+        getVolume: () => volume,
+      );
+      s.onPlaybackConfirmed = () {
+        if (id != generation || leaving) return;
+        if (previousSource != null) {
+          previousSource = null;
+          save();
+        }
+      };
+      final PlaybackEngine e = s.engine;
+      s.listen(e.playing, (bool v) {
+        s.observeState(playing: v);
+        if (playing == v) return;
+        setState(() => playing = v);
+        if (!v) save();
+      });
+      s.listen(e.buffering, (bool v) {
+        s.observeState(buffering: v);
+        setState(() => buffering = v);
+      });
+      s.listen(e.duration, (Duration v) {
+        if (v > Duration.zero) {
+          clock.value = (duration: v, position: position > v ? v : position);
+          s.observeState(duration: v);
+        }
+      });
+      s.listen(e.position, (Duration v) {
+        // media_kit 打开媒体时会先广播一次归零，确认播放前绝不覆盖续播点。
+        if (v <= Duration.zero && !s.confirmed) return;
+        clock.value = (duration: duration, position: bound(v));
+        s.observeState(position: v);
+      });
+      s.listen(e.completed, (bool done) {
+        if (!done) return;
+        if (!s.consumeCompletion()) return;
+        previousSource = null;
+        if (duration > Duration.zero) {
+          clock.value = (position: duration, duration: duration);
+        }
+        save();
+        if (episode < args!.lines[line - 1].episodes.length) {
+          selectEpisode(episode + 1);
+        } else {
+          setState(() => playing = false);
+        }
+      });
+      s.listen(e.rate, (double v) {
+        if (!holding && v > 0 && v != speed) setState(() => speed = v);
+      });
+      s.listen(e.volume, (double v) => setState(() => volume = v.clamp(0, 100)));
+      setState(() => buffering = false);
+      await s.open(
+        result,
+        ep,
+        proxy,
+        (HlsAdCleanStats v) {
+          _episodeStats = v;
+          _episodeStatsUrl = ep.url;
+          setState(() => stats = v);
+        },
+        position,
+      );
+      if (id == generation && !leaving && (paused || background) && playing) {
+        play(false);
+      }
+    } catch (_) {
+      if (id == generation && !leaving) {
+        fail('播放器初始化失败，请重试或检查设备解码支持');
+      }
+    }
+  }
+
+  void fail(String reason, {bool blockedByPolicy = false}) {
+    final restore = previousSource;
+    if (restore != null) {
+      previousSource = null;
+      args = restore.args;
+      paused = restore.paused;
+      line = restore.args.lineIndex + 1;
+      episode = restore.args.episodeOrdinal;
+      clock.value = (
+        position: restore.args.initialPosition,
+        duration: restore.args.duration,
+      );
+      notice('切源失败，$reason。正在恢复原片源');
+      open(direct: restore.direct, keepPaused: true);
+      return;
+    }
+    generation++;
+    save();
+    unawaited(release());
+    setState(() {
+      error = reason;
+      policyBlocked = blockedByPolicy;
+      playing = buffering = locked = false;
+    });
+  }
+
+  void changeLine(int number, {VodDetail? detail}) {
+    save();
+    switching?.cancel();
+    switching = null;
+    _episodeStats = null;
+    _episodeStatsUrl = null;
+    if (detail == null) {
+      previousSource = null;
+    } else if (!failed && session != null) {
+      previousSource ??= (
+        args: PlayerLaunchArgs(
+          args!.detail,
+          lineIndex: line - 1,
+          episodeOrdinal: episode,
+          initialPosition: position,
+          duration: duration,
+        ),
+        direct: target?.proxied == false,
+        paused: paused,
+      );
+    }
+    final d = detail ?? args!.detail;
+    final reset = episode > d.playLines[number - 1].episodes.length;
+    if (reset) episode = 1;
+    line = number;
+    args = PlayerLaunchArgs(d, duration: reset ? Duration.zero : duration);
+    if (reset) clock.value = (position: Duration.zero, duration: Duration.zero);
+    save();
+    open(keepPaused: true);
+  }
+
+  Future<void> switchSource(VodSummary source) async {
+    final site = ref
+        .read(importedSourcesProvider)
+        .where((s) => s.enabled && s.site.sourceKey == source.sourceKey)
+        .firstOrNull
+        ?.site;
+    if (site == null) return notice('目标片源已停用，请先在设置中启用');
+    switching?.cancel();
+    final token = CancelToken();
+    setState(() => switching = token);
+    try {
+      final detail = await ref
+          .read(macCmsClientProvider)
+          .fetchDetail(site, source.vodId, cancelToken: token);
+      if (token.isCancelled) return;
+      final index = detail.playLines.indexWhere(
+        (l) =>
+            l.episodes.length >= episode &&
+            l.episodes[episode - 1].kind != 'embed',
+      );
+      if (index < 0) {
+        notice('该片源没有本集的可直接播放的线路，已保留当前播放');
+        return;
+      }
+      changeLine(index + 1, detail: detail);
+    } catch (e) {
+      if (!token.isCancelled) {
+        notice('切源失败，${MacCmsClient.safeErrorSummary(e)}');
+      }
+    } finally {
+      if (!token.isCancelled) setState(() => switching = null);
+    }
+  }
+
+  void selectEpisode(int number) {
+    save();
+    switching?.cancel();
+    switching = null;
+    previousSource = null;
+    _episodeStats = null;
+    _episodeStatsUrl = null;
+    episode = number;
+    error = null;
+    policyBlocked = false;
+    if (args != null) {
+      args = PlayerLaunchArgs(args!.detail);
+      clock.value = (position: Duration.zero, duration: Duration.zero);
+      save();
+      open();
+    } else {
+      clock.value = (position: Duration.zero, duration: duration);
+      play(true);
+    }
+  }
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
-    if (state != AppLifecycleState.resumed && playing) {
-      play(false);
+    background = state != AppLifecycleState.resumed;
+    if (background && !leaving) {
+      if (playing || session != null) play(false);
+      save();
     }
+  }
+
+  void shutdown() {
+    if (leaving) return;
+    leaving = true;
+    generation++;
+    switching?.cancel();
+    timer?.cancel();
+    persist?.cancel();
+    unawaited(release());
   }
 
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
-    timer?.cancel();
-    positionNotifier.dispose();
+    if (!leaving && args != null && previousSource == null) {
+      final row = args!.progress(
+        line - 1,
+        episode,
+        position,
+        durationOverride: duration,
+      );
+      final sink = history;
+      scheduleMicrotask(() => sink.saveIfMounted(row));
+    }
+    shutdown();
+    clock.dispose();
     super.dispose();
   }
 
   void play(bool value) {
-    timer?.cancel();
-    if (value && position >= duration) {
-      positionNotifier.value = Duration.zero;
-      save();
+    paused = !value;
+    if (value && duration > Duration.zero && position >= duration) {
+      session?.resetCompletion();
+      seek(Duration.zero);
     }
-    final bool changed = playing != value;
-    if (changed) {
-      setState(() => playing = value);
-    }
-    if (!value) {
-      if (changed) save();
+    if (args != null) {
+      if (!value) save();
+      session?.run((e) => value ? e.play() : e.pause());
       return;
     }
-    _ticksSinceSave = 0;
+    timer?.cancel();
+    setState(() => playing = value);
+    if (!value) return;
     timer = Timer.periodic(const Duration(milliseconds: 500), (_) {
-      _ticksSinceSave++;
-      final bool shouldPersist = _ticksSinceSave >= 10;
-      if (shouldPersist) _ticksSinceSave = 0;
-      seek(
-        position + Duration(milliseconds: fast ? 1000 : 500),
-        persist: shouldPersist,
-      );
+      seek(position + Duration(milliseconds: (rate * 500).round()));
+      if (position >= duration) play(false);
     });
   }
 
-  void seek(Duration value, {bool persist = true}) {
-    positionNotifier.value = Duration(
-      milliseconds: value.inMilliseconds.clamp(0, duration.inMilliseconds),
-    );
-    if (persist) {
-      _ticksSinceSave = 0;
-      save();
-    }
-    if (position >= duration && playing) {
-      play(false);
-    }
+  Duration bound(Duration value) => value.isNegative
+      ? Duration.zero
+      : duration > Duration.zero && value > duration
+      ? duration
+      : value;
+
+  void seek(Duration value) {
+    final next = bound(value);
+    clock.value = (position: next, duration: duration);
+    save();
+    session?.run((e) => e.seek(next));
   }
+
+  void setVolume(double v) {
+    setState(() => volume = v.clamp(0, 100));
+    if (volume > 0) lastVolume = volume;
+    session?.run((e) => e.setVolume(volume));
+  }
+
+  void mute() => setVolume(volume > 0 ? 0 : lastVolume);
+
+  void setSpeed(double v) {
+    if (v != 2) previousSpeed = v;
+    setState(() => speed = v);
+    session?.run((e) => e.setRate(rate));
+  }
+
+  void hold(bool value) {
+    if (holding == value) return;
+    setState(() => holding = value);
+    session?.run((e) => e.setRate(rate));
+  }
+
+  void toggleFullscreen() => setState(() => fullscreen = !fullscreen);
 
   void simulate(bool value) {
     if (value) play(false);
-    setState(() => failed = value);
+    setState(() => error = value ? '清单请求超时（模拟）' : null);
   }
 
   void recover() {
@@ -143,8 +468,8 @@ class _PlayerPageState extends ConsumerState<PlayerPage>
   }
 
   void exit() {
-    if (playing) play(false);
     save();
+    shutdown();
     if (context.canPop()) {
       context.pop();
     } else {
@@ -152,294 +477,207 @@ class _PlayerPageState extends ConsumerState<PlayerPage>
     }
   }
 
+  final stageKey = GlobalKey<_PlayerStageState>();
+  void toggleLock() {
+    hold(false);
+    setState(() => locked = !locked);
+  }
+
+  void nextLine() {
+    if (args == null) {
+      line = line == 1 ? 2 : 1;
+      return recover();
+    }
+    if (args!.lines.length < 2) return notice('暂无其他线路，请尝试切换片源');
+    changeLine(line % args!.lines.length + 1);
+  }
+
+  void nextSource() {
+    if (args != null) {
+      final next = sources.values
+          .where((s) => s.sourceKey != args!.detail.sourceKey)
+          .firstOrNull;
+      if (next != null) {
+        switchSource(next);
+        return;
+      }
+    } else {
+      final enabled = ref
+          .read(importedSourcesProvider)
+          .where((s) => s.enabled)
+          .toList();
+      if (enabled.length > 1) {
+        final i = enabled.indexWhere((s) => s.site.sourceKey == selected);
+        selected =
+            enabled[((i < 0 ? 0 : i) + 1) % enabled.length].site.sourceKey;
+        return recover();
+      }
+    }
+    notice('暂无其他已启用片源，请先导入或在设置中启用。');
+  }
+
+  void directRetry() {
+    if (policyBlocked) {
+      notice('该清单因包含不安全引用已被拦截，禁止直连');
+      return;
+    }
+    if (args != null) {
+      open(direct: true);
+    } else {
+      ref.read(playerPrefsProvider.notifier).toggleHlsAdClean(false);
+      recover();
+    }
+  }
+
+  bool _editableFocused() {
+    final BuildContext? focusCtx = FocusManager.instance.primaryFocus?.context;
+    if (focusCtx == null) return false;
+    return focusCtx.widget is EditableText ||
+        focusCtx.findAncestorWidgetOfExactType<EditableText>() != null;
+  }
+
+  VoidCallback _shortcut(VoidCallback action) => () {
+    if (_editableFocused()) return;
+    action();
+  };
+
   @override
   Widget build(BuildContext context) {
-    final bool wide = MediaQuery.sizeOf(context).width >= 840;
-    final List<ManagedSource> enabled = ref
+    if (args != null) {
+      ref.watch(hlsLocalProxyProvider);
+      ref.listen(playerPrefsProvider.select((p) => p.hlsAdCleanEnabled), (
+        bool? previous,
+        bool next,
+      ) {
+        final PlayEpisode? ep = current;
+        if (ep?.kind == 'hls') {
+          final HlsAdCleanStats? known =
+              _episodeStatsUrl == ep!.url ? _episodeStats : null;
+          if (known != null && known.removedIntervals.isNotEmpty) {
+            if (target?.proxied == true && !next) {
+              final Duration mapped = known.cleanedToRaw(position);
+              clock.value = (position: mapped, duration: Duration.zero);
+            } else if (target?.proxied == false && next) {
+              final Duration mapped = known.rawToCleaned(position);
+              clock.value = (position: mapped, duration: Duration.zero);
+            }
+          }
+          save();
+          open(keepPaused: true);
+        }
+      });
+    }
+    final enabled = ref
         .watch(importedSourcesProvider)
         .where((s) => s.enabled)
         .toList();
-    final String? source =
+    final source =
         enabled
             .where((s) => s.site.sourceKey == selected)
             .firstOrNull
             ?.site
             .sourceKey ??
         enabled.firstOrNull?.site.sourceKey;
-    final Widget video = stage(enabled, source);
-    final Widget controls = panel(enabled, source);
-    return CallbackShortcuts(
-      bindings: {
-        const SingleActivator(LogicalKeyboardKey.escape): exit,
-        if (!failed) ...{
-          const SingleActivator(LogicalKeyboardKey.space): () => play(!playing),
-          const SingleActivator(LogicalKeyboardKey.arrowRight): () =>
-              seek(position + const Duration(seconds: 10)),
-          const SingleActivator(LogicalKeyboardKey.arrowLeft): () =>
-              seek(position - const Duration(seconds: 10)),
-          const SingleActivator(LogicalKeyboardKey.keyT): () =>
-              setState(() => turbo = !turbo),
-        },
+    final video = _PlayerStage(
+      key: stageKey,
+      page: this,
+      skip: args == null ? 0 : ref.watch(playerPrefsProvider).skipIntroSeconds,
+    );
+    final controls = ExcludeFocus(
+      excluding: locked,
+      child: IgnorePointer(
+        ignoring: locked,
+        child: panel(enabled, source),
+      ),
+    );
+    final wide = MediaQuery.sizeOf(context).width >= 840;
+    return PopScope(
+      canPop: !fullscreen,
+      onPopInvokedWithResult: (popped, _) {
+        if (popped) {
+          save();
+          shutdown();
+        } else if (fullscreen) {
+          toggleFullscreen();
+        }
       },
-      child: Focus(
-        autofocus: true,
-        child: Scaffold(
-          body: SafeArea(
-            child: wide
-                ? Row(
-                    children: [
-                      Expanded(flex: 8, child: video),
-                      Expanded(flex: 4, child: controls),
-                    ],
-                  )
-                : LayoutBuilder(
-                    builder: (context, box) {
-                      if (box.maxHeight < 440) {
-                        return ListView(
+      child: CallbackShortcuts(
+        bindings: {
+          const SingleActivator(LogicalKeyboardKey.escape): _shortcut(
+            () => fullscreen ? toggleFullscreen() : exit(),
+          ),
+          if (!locked) ...{
+            const SingleActivator(LogicalKeyboardKey.keyF): _shortcut(
+              toggleFullscreen,
+            ),
+            if (!failed) ...{
+              const SingleActivator(LogicalKeyboardKey.space): _shortcut(
+                () => play(!playing),
+              ),
+              const SingleActivator(LogicalKeyboardKey.arrowRight): _shortcut(
+                () => seek(position + const Duration(seconds: 10)),
+              ),
+              const SingleActivator(LogicalKeyboardKey.arrowLeft): _shortcut(
+                () => seek(position - const Duration(seconds: 10)),
+              ),
+              const SingleActivator(LogicalKeyboardKey.arrowUp): _shortcut(
+                () => setVolume(volume + 10),
+              ),
+              const SingleActivator(LogicalKeyboardKey.arrowDown): _shortcut(
+                () => setVolume(volume - 10),
+              ),
+              const SingleActivator(LogicalKeyboardKey.keyM): _shortcut(mute),
+              const SingleActivator(LogicalKeyboardKey.keyT): _shortcut(
+                () => setSpeed(speed == 2 ? previousSpeed : 2),
+              ),
+            },
+          },
+        },
+        child: Focus(
+          autofocus: true,
+          child: Scaffold(
+            body: SafeArea(
+              child: fullscreen
+                  ? video
+                  : wide
+                  ? Row(
+                      children: [
+                        Expanded(flex: 8, child: video),
+                        Expanded(flex: 4, child: controls),
+                      ],
+                    )
+                  : LayoutBuilder(
+                      builder: (_, box) {
+                        if (box.maxHeight < 440) {
+                          return ListView(
+                            children: [
+                              SizedBox(height: 320, child: video),
+                              SizedBox(height: 430, child: controls),
+                            ],
+                          );
+                        }
+                        return Column(
                           children: [
-                            SizedBox(height: 320, child: video),
-                            SizedBox(height: 430, child: controls),
+                            SizedBox(
+                              height: (box.maxHeight * .46).clamp(280, 480),
+                              child: video,
+                            ),
+                            Expanded(child: controls),
                           ],
                         );
-                      }
-                      return Column(
-                        children: [
-                          SizedBox(
-                            height: (box.maxHeight * 0.46).clamp(280, 480),
-                            child: video,
-                          ),
-                          Expanded(child: controls),
-                        ],
-                      );
-                    },
-                  ),
+                      },
+                    ),
+            ),
           ),
         ),
       ),
     );
   }
 
-  Widget stage(List<ManagedSource> enabled, String? source) {
-    final ink = Theme.of(context).colorScheme.onSurface;
-    return Stack(
-      fit: StackFit.expand,
-      children: [
-        GestureDetector(
-          behavior: HitTestBehavior.opaque,
-          key: const Key('player-screen'),
-          onLongPressStart: (_) => setState(() => holding = true),
-          onLongPressEnd: (_) => setState(() => holding = false),
-          onLongPressCancel: () => setState(() => holding = false),
-          child: MoonScene(
-            anime: ref.watch(activeChannelProvider) == GemiNekoChannel.anime,
-          ),
-        ),
-        const IgnorePointer(
-          child: DecoratedBox(
-            decoration: BoxDecoration(
-              gradient: LinearGradient(
-                begin: Alignment.topCenter,
-                end: Alignment.bottomCenter,
-                stops: [0, 0.32, 0.56, 0.82, 1],
-                colors: [
-                  Colors.black87,
-                  Colors.transparent,
-                  Colors.transparent,
-                  Colors.black87,
-                  Colors.black,
-                ],
-              ),
-            ),
-          ),
-        ),
-        Positioned(
-          left: 6,
-          right: 12,
-          top: 6,
-          child: GlassPanel(
-            blurSigma: 12,
-            forceDark: true,
-            child: Row(
-              children: [
-                IconButton(
-                  tooltip: '返回',
-                  onPressed: exit,
-                  icon: Icon(Icons.arrow_back_rounded, color: ink),
-                ),
-                Expanded(
-                  child: Text(
-                    widget.args == null
-                        ? '交互预览 · 第 $episode 集'
-                        : '${widget.args!.detail.title} · ${widget.args!.lines[line - 1].episodes[episode - 1].title}',
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: TextStyle(color: ink, fontWeight: FontWeight.w600),
-                  ),
-                ),
-                if (!failed)
-                  MorphIconButton(
-                    active: turbo,
-                    tooltip: '切换涡轮倍速',
-                    foregroundColor: ink,
-                    icon: Icons.fast_forward_rounded,
-                    onPressed: () => setState(() => turbo = !turbo),
-                  ),
-              ],
-            ),
-          ),
-        ),
-        if (!failed) ...[
-          Align(
-            alignment: const Alignment(0, -0.45),
-            child: IgnorePointer(
-              child: AnimatedScale(
-                scale: fast ? 1 : 0,
-                duration: GemiNekoMotion.fast,
-                curve: GemiNekoMotion.springOvershoot,
-                child: Container(
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 16,
-                    vertical: 7,
-                  ),
-                  decoration: BoxDecoration(
-                    color: context.gemiColors.accent,
-                    borderRadius: BorderRadius.circular(24),
-                  ),
-                  child: Text(
-                    '2.0x 涡轮倍速',
-                    style: TextStyle(
-                      color: context.gemiColors.accentForeground,
-                      fontWeight: FontWeight.bold,
-                    ),
-                  ),
-                ),
-              ),
-            ),
-          ),
-          Positioned(
-            left: 18,
-            right: 18,
-            bottom: 6,
-            child: GlassPanel(
-              blurSigma: 12,
-              forceDark: true,
-              child: ValueListenableBuilder<Duration>(
-                valueListenable: positionNotifier,
-                builder: (BuildContext context, Duration pos, Widget? _) {
-                  return Column(
-                    children: [
-                      WavyProgressBar(
-                        value: pos.inMilliseconds / duration.inMilliseconds,
-                        duration: duration,
-                        isPlaying: playing,
-                        onChanged: (value) =>
-                            seek(duration * value, persist: false),
-                        onChangeEnd: (value) =>
-                            seek(duration * value, persist: true),
-                      ),
-                      Row(
-                        children: [
-                          IconButton(
-                            tooltip: playing ? '暂停' : '播放',
-                            icon: Icon(
-                              playing
-                                  ? Icons.pause_rounded
-                                  : Icons.play_arrow_rounded,
-                              color: ink,
-                              size: 30,
-                            ),
-                            onPressed: () => play(!playing),
-                          ),
-                          Expanded(
-                            child: Text(
-                              '${playbackTime(pos)} / ${playbackTime(duration)}',
-                              style: TextStyle(color: ink),
-                            ),
-                          ),
-                          Text(
-                            '长按加速',
-                            style: TextStyle(color: ink, fontSize: 12),
-                          ),
-                        ],
-                      ),
-                    ],
-                  );
-                },
-              ),
-            ),
-          ),
-        ] else
-          Positioned.fill(
-            top: 56,
-            child: ColoredBox(
-              color: context.gemiColors.canvas.withValues(alpha: 0.95),
-              child: Center(
-                child: SingleChildScrollView(
-                  padding: const EdgeInsets.symmetric(horizontal: 12),
-                  child: Column(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      Text(
-                        '清单请求超时（模拟）',
-                        style: Theme.of(context).textTheme.titleMedium,
-                      ),
-                      const SizedBox(height: 10),
-                      Wrap(
-                        alignment: WrapAlignment.center,
-                        spacing: 6,
-                        children: [
-                          FilledButton(
-                            onPressed: () {
-                              line = line == 1 ? 2 : 1;
-                              recover();
-                            },
-                            child: const Text('切换下一线路'),
-                          ),
-                          TextButton(
-                            onPressed: () {
-                              if (enabled.length < 2) {
-                                ScaffoldMessenger.of(context).showSnackBar(
-                                  const SnackBar(
-                                    content: Text('暂无其他已启用片源，请先导入或在设置中启用。'),
-                                  ),
-                                );
-                                return;
-                              }
-                              final int i = enabled.indexWhere(
-                                (s) => s.site.sourceKey == source,
-                              );
-                              selected = enabled[(i + 1) % enabled.length]
-                                  .site
-                                  .sourceKey;
-                              recover();
-                            },
-                            child: const Text('切换其他片源'),
-                          ),
-                          TextButton(
-                            onPressed: () {
-                              ref
-                                  .read(playerPrefsProvider.notifier)
-                                  .toggleHlsAdClean(false);
-                              recover();
-                            },
-                            child: const Text('直连原流重试'),
-                          ),
-                        ],
-                      ),
-                    ],
-                  ),
-                ),
-              ),
-            ),
-          ),
-      ],
-    );
-  }
-
   Widget panel(List<ManagedSource> enabled, String? source) {
-    final args = widget.args;
+    final args = this.args;
     final episodes = args?.lines[line - 1].episodes;
-    final kind = episodes?[episode - 1].kind;
+    final info = stats;
     final TextStyle? heading = Theme.of(context).textTheme.titleMedium
         ?.copyWith(fontWeight: FontWeight.bold);
     return ListView(
@@ -451,14 +689,58 @@ class _PlayerPageState extends ConsumerState<PlayerPage>
           spacing: 10,
           children: [
             Text(args?.lines[line - 1].name ?? '线路 $line', style: heading),
-            const AdShieldSwitch(),
+            Builder(
+              builder: (BuildContext context) {
+                final bool prefOn =
+                    ref.watch(playerPrefsProvider).hlsAdCleanEnabled;
+                String? labelOverride;
+                bool? activeOverride;
+                if (args != null) {
+                  if (current?.kind == 'mp4') {
+                    labelOverride = 'MP4 直连';
+                    activeOverride = false;
+                  } else if (prefOn && target != null && !target!.proxied) {
+                    labelOverride = '偏好已开 · 当前直连';
+                    activeOverride = false;
+                  }
+                }
+                return AdShieldSwitch(
+                  labelOverride: labelOverride,
+                  activeOverride: activeOverride,
+                );
+              },
+            ),
           ],
         ),
         if (args != null) ...[
-          Text(
-            '${kind == "embed" ? "Embed" : kind!.toUpperCase()} · 已解析地址，当前仅预览交互与进度',
-          ),
-          const Text('时长为模拟值，清洗开关仅保存偏好，尚未接入实播。'),
+          Text(target?.mode ?? '正在解析播放地址…'),
+          if (info != null)
+            Align(
+              alignment: Alignment.centerLeft,
+              child: Chip(
+                label: Text(
+                  info.guardAborted
+                      ? '护栏保护 · 原样透传'
+                      : '已拦截 ${info.removedSegments} 段广告 · ${info.removedDurationSec}s',
+                ),
+              ),
+            ),
+          Text('当前片源 · ${args.detail.sourceName}'),
+          if (switching != null) const LinearProgressIndicator(),
+          if (sources.length > 1)
+            Wrap(
+              spacing: 8,
+              children: [
+                for (final s in sources.values)
+                  ChoiceChip(
+                    label: Text(s.sourceName),
+                    selected: s.sourceKey == args.detail.sourceKey,
+                    onSelected: (v) {
+                      if (v) switchSource(s);
+                    },
+                  ),
+              ],
+            ),
           Wrap(
             spacing: 8,
             children: [
@@ -490,15 +772,7 @@ class _PlayerPageState extends ConsumerState<PlayerPage>
                 button: true,
                 child: InkWell(
                   borderRadius: BorderRadius.circular(24),
-                  onTap: () {
-                    positionNotifier.value = Duration.zero;
-                    setState(() {
-                      episode = i;
-                      failed = false;
-                    });
-                    save();
-                    play(true);
-                  },
+                  onTap: () => selectEpisode(i),
                   child: AnimatedContainer(
                     duration: GemiNekoMotion.fast,
                     curve: GemiNekoMotion.springOvershoot,

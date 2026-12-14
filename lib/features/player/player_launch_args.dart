@@ -7,9 +7,11 @@ class PlayerLaunchArgs {
     this.lineIndex = 0,
     this.episodeOrdinal = 1,
     this.initialPosition = Duration.zero,
-    this.duration = const Duration(minutes: 24),
+    this.duration = Duration.zero,
+    this.alternatives = const [],
   });
   final VodDetail detail;
+  final List<VodSummary> alternatives;
   List<PlayLine> get lines => detail.playLines;
   final int lineIndex, episodeOrdinal;
   final Duration initialPosition, duration;
@@ -17,7 +19,9 @@ class PlayerLaunchArgs {
   static const String _labelSeparator = ' · ';
 
   static String formatEpisodeLabel(String lineName, String episodeTitle) =>
-      lineName.isEmpty ? episodeTitle : '$lineName$_labelSeparator$episodeTitle';
+      lineName.isEmpty
+      ? episodeTitle
+      : '$lineName$_labelSeparator$episodeTitle';
 
   /// 校验历史记录与当前详情线路/剧集是否仍匹配，避免线路重排或插番导致续播错集。
   /// 返回匹配的 `(lineIndex, episodeOrdinal)`，若线路或剧集已变更/不唯一则返回 `null`。
@@ -33,8 +37,9 @@ class PlayerLaunchArgs {
 
     if (sepIdx > 0) {
       final String savedLineName = rawLabel.substring(0, sepIdx).trim();
-      final String savedEpTitle =
-          rawLabel.substring(sepIdx + _labelSeparator.length).trim();
+      final String savedEpTitle = rawLabel
+          .substring(sepIdx + _labelSeparator.length)
+          .trim();
       final List<int> matchingLines = <int>[
         for (int i = 0; i < lines.length; i++)
           if (lines[i].name.trim() == savedLineName) i,
@@ -74,21 +79,29 @@ class PlayerLaunchArgs {
     );
   }
 
-  WatchProgressData progress(int index, int ordinal, Duration position) =>
-      WatchProgressData(
-        itemKey: detail.itemKey,
-        sourceKey: detail.sourceKey,
-        vodId: detail.vodId,
-        title: detail.title,
-        coverUrl: detail.cover,
-        lineIndex: index,
-        episodeOrdinal: ordinal,
-        episodeLabel: formatEpisodeLabel(
-          lines[index].name,
-          lines[index].episodes[ordinal - 1].title,
-        ),
-        positionMs: position.inMilliseconds,
-        durationMs: duration.inMilliseconds,
-        updatedAt: DateTime.now().millisecondsSinceEpoch,
-      );
+  WatchProgressData progress(
+    int index,
+    int ordinal,
+    Duration position, {
+    Duration? durationOverride,
+  }) => WatchProgressData(
+    itemKey: detail.itemKey,
+    sourceKey: detail.sourceKey,
+    vodId: detail.vodId,
+    title: detail.title,
+    coverUrl: detail.cover,
+    lineIndex: index,
+    episodeOrdinal: ordinal,
+    episodeLabel: formatEpisodeLabel(
+      lines[index].name,
+      lines[index].episodes[ordinal - 1].title,
+    ),
+    positionMs: position.inMilliseconds,
+    durationMs:
+        (durationOverride != null && durationOverride > Duration.zero
+                ? durationOverride
+                : duration)
+            .inMilliseconds,
+    updatedAt: DateTime.now().millisecondsSinceEpoch,
+  );
 }

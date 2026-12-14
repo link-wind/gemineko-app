@@ -52,17 +52,19 @@ class _DetailPageState extends ConsumerState<DetailPage> {
     VodDetail d,
     int index,
     int ordinal, {
+    required List<VodSummary> alternatives,
     WatchProgressData? previous,
     bool replace = false,
   }) {
     final args = PlayerLaunchArgs(
       d,
+      alternatives: alternatives,
       lineIndex: index,
       episodeOrdinal: ordinal,
       initialPosition: Duration(milliseconds: previous?.positionMs ?? 0),
       duration: (previous?.durationMs ?? 0) > 0
           ? Duration(milliseconds: previous!.durationMs)
-          : const Duration(minutes: 24),
+          : Duration.zero,
     );
     ref
         .read(watchHistoryProvider.notifier)
@@ -108,7 +110,8 @@ class _DetailPageState extends ConsumerState<DetailPage> {
     return Scaffold(
       body: DecoratedBox(
         decoration: BoxDecoration(
-          gradient: themeConfig.coverAmbientEnabled &&
+          gradient:
+              themeConfig.coverAmbientEnabled &&
                   themeConfig.surfaceMode != GemiNekoSurfaceMode.oledBlack
               ? RadialGradient(
                   center: const Alignment(-.6, -.9),
@@ -163,7 +166,13 @@ class _DetailPageState extends ConsumerState<DetailPage> {
                               const Center(child: CircularProgressIndicator()),
                           error: (e, _) =>
                               recovery(MacCmsClient.safeErrorSummary(e)),
-                          data: (d) => content(d, recovery),
+                          data: (d) => content(
+                            d,
+                            recovery,
+                            alternatives.values
+                                .where((s) => s.sourceKey != key)
+                                .toList(),
+                          ),
                         ),
                 ],
               ),
@@ -174,7 +183,11 @@ class _DetailPageState extends ConsumerState<DetailPage> {
     );
   }
 
-  Widget content(VodDetail d, Widget Function(String) recovery) {
+  Widget content(
+    VodDetail d,
+    Widget Function(String) recovery,
+    List<VodSummary> alternatives,
+  ) {
     final saved = ref
         .watch(favoritesProvider)
         .any((f) => f.itemKey == d.itemKey);
@@ -199,6 +212,7 @@ class _DetailPageState extends ConsumerState<DetailPage> {
       d,
       index,
       canResume ? resolvedResume.episodeOrdinal : 1,
+      alternatives: alternatives,
       previous: canResume ? previous : null,
     );
     if (autoResume && canResume) {
@@ -209,6 +223,7 @@ class _DetailPageState extends ConsumerState<DetailPage> {
             d,
             index,
             resolvedResume.episodeOrdinal,
+            alternatives: alternatives,
             previous: previous,
             replace: true,
           );
@@ -301,7 +316,8 @@ class _DetailPageState extends ConsumerState<DetailPage> {
             children: [
               for (final ep in episodes)
                 InkWell(
-                  onTap: () => play(d, index, ep.ordinal),
+                  onTap: () =>
+                      play(d, index, ep.ordinal, alternatives: alternatives),
                   borderRadius: BorderRadius.circular(16),
                   child: AnimatedContainer(
                     duration: GemiNekoMotion.fast,
@@ -313,12 +329,11 @@ class _DetailPageState extends ConsumerState<DetailPage> {
                     decoration: BoxDecoration(
                       color:
                           canResume &&
-                                  resolvedResume.episodeOrdinal == ep.ordinal
-                              ? context.gemiColors.accentSoft
-                              : context.gemiColors.subtleSurface,
+                              resolvedResume.episodeOrdinal == ep.ordinal
+                          ? context.gemiColors.accentSoft
+                          : context.gemiColors.subtleSurface,
                       borderRadius: BorderRadius.circular(
-                        canResume &&
-                                resolvedResume.episodeOrdinal == ep.ordinal
+                        canResume && resolvedResume.episodeOrdinal == ep.ordinal
                             ? 12
                             : 22,
                       ),

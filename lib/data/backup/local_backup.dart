@@ -136,14 +136,20 @@ abstract final class LocalBackupCodec {
 
   static PlayerAndNetworkPrefs _player(_Json m) {
     DioFactory.proxyDirective(m['metadataProxyUrl']);
-    if ((m['skipIntroSeconds'] as int) < 0) {
+    final Object? rawSkip = m['skipIntroSeconds'];
+    final int skipIntroSeconds;
+    if (rawSkip == null) {
+      skipIntroSeconds = 90;
+    } else if (rawSkip is int && rawSkip >= 0 && rawSkip <= 600) {
+      skipIntroSeconds = rawSkip;
+    } else {
       throw const FormatException('跳过片头时间无效');
     }
     return PlayerAndNetworkPrefs(
       hlsAdCleanEnabled: m['hlsAdCleanEnabled'],
       proxySplitEnabled: m['proxySplitEnabled'],
       metadataProxyUrl: m['metadataProxyUrl'],
-      skipIntroSeconds: m['skipIntroSeconds'],
+      skipIntroSeconds: skipIntroSeconds,
     );
   }
 
