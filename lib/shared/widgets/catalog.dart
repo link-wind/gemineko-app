@@ -222,36 +222,56 @@ class Recovery extends StatelessWidget {
   );
 }
 
-class ResumeTile extends StatelessWidget {
+class ResumeTile extends ConsumerWidget {
   const ResumeTile(this.row, {super.key, this.onDelete});
   final WatchProgressData row;
   final VoidCallback? onDelete;
   @override
-  Widget build(BuildContext context) => ListTile(
-    onTap: () => openDetail(context, row.sourceKey, row.vodId, resume: true),
-    leading: Cover(row.coverUrl),
-    title: Text(row.title, maxLines: 1, overflow: TextOverflow.ellipsis),
-    subtitle: Column(
-      mainAxisSize: MainAxisSize.min,
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        Text(
-          '${row.episodeLabel.isEmpty ? '第${row.episodeOrdinal}集' : row.episodeLabel} · ${row.positionMs ~/ 60000}:${(row.positionMs ~/ 1000 % 60).toString().padLeft(2, '0')}',
-          maxLines: 1,
-          overflow: TextOverflow.ellipsis,
-        ),
-        const SizedBox(height: 5),
-        LinearProgressIndicator(
-          value: row.durationMs > 0 ? row.positionMs / row.durationMs : 0,
-        ),
-      ],
-    ),
-    trailing: onDelete == null
-        ? null
-        : IconButton(
-            tooltip: '删除记录',
-            onPressed: onDelete,
-            icon: const Icon(Icons.delete_outline),
+  Widget build(BuildContext context, WidgetRef ref) {
+    final bool isManga = ref
+        .watch(importedSourcesProvider)
+        .any((ManagedSource s) => s.site.sourceKey == row.sourceKey && s.site.isManga);
+    final String episodeText = row.episodeLabel.isEmpty
+        ? (isManga ? '第${row.episodeOrdinal}话' : '第${row.episodeOrdinal}集')
+        : row.episodeLabel;
+    final String progressText = isManga
+        ? '$episodeText · 第 ${row.positionMs} / ${row.durationMs} 页'
+        : '$episodeText · ${row.positionMs ~/ 60000}:${(row.positionMs ~/ 1000 % 60).toString().padLeft(2, '0')}';
+
+    return ListTile(
+      onTap: () => isManga
+          ? context.push(
+              Uri(
+                pathSegments: ['', 'manga', 'detail', row.sourceKey, row.vodId],
+              ).toString(),
+            )
+          : openDetail(context, row.sourceKey, row.vodId, resume: true),
+      leading: Cover(row.coverUrl),
+      title: Text(row.title, maxLines: 1, overflow: TextOverflow.ellipsis),
+      subtitle: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(
+            progressText,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
           ),
-  );
+          const SizedBox(height: 5),
+          LinearProgressIndicator(
+            value: row.durationMs > 0
+                ? (row.positionMs / row.durationMs).clamp(0.0, 1.0)
+                : 0,
+          ),
+        ],
+      ),
+      trailing: onDelete == null
+          ? null
+          : IconButton(
+              tooltip: '删除记录',
+              onPressed: onDelete,
+              icon: const Icon(Icons.delete_outline),
+            ),
+    );
+  }
 }

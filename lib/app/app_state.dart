@@ -452,7 +452,10 @@ final macCmsClientProvider = Provider<MacCmsClient>((ref) {
   return client;
 });
 final cinemaAggregatorProvider = Provider(
-  (ref) => CinemaAggregator(ref.watch(macCmsClientProvider)),
+  (ref) => CinemaAggregator(
+    ref.watch(macCmsClientProvider),
+    proxyDio: ref.watch(metadataDioProvider),
+  ),
 );
 final metadataDioProvider = Provider<Dio>((ref) {
   final proxy = ref.watch(

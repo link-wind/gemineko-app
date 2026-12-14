@@ -107,8 +107,9 @@ Stream<T> concurrentSources<T>(
 }
 
 class CinemaAggregator {
-  const CinemaAggregator(this.client);
+  const CinemaAggregator(this.client, {this.proxyDio});
   final MacCmsClient client;
+  final Dio? proxyDio;
 
   KazumiClient _kazumi(ParsedSourceSite site, [Duration? timeout]) =>
       KazumiClient(
@@ -118,7 +119,9 @@ class CinemaAggregator {
       );
 
   MangaClient _manga(ParsedSourceSite site, [Duration? timeout]) => MangaClient(
-    dio: client.transport,
+    dio: site.mangaRule.useProxy && proxyDio != null
+        ? proxyDio!
+        : client.transport,
     sourceKey: site.sourceKey,
     timeout: timeout ?? client.timeout,
   );

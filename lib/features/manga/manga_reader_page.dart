@@ -1,10 +1,12 @@
-/// 声明式漫画双端阅读器：支持条漫长滑、单页翻页、双页 LTR 与日漫双页 RTL，
-/// 含双指缩放、点击热区、桌面快捷键、章节切换与原创本地矢量演示页（零外链）。
+/// 声明式漫画双端阅读器：支持条漫长滑、单页（左到右 / 日漫右到左）、双页与双页首页单排（左到右 / 日漫右到左），
+/// 含双指缩放、点击热区、桌面快捷键与滚轮翻页、章节切换、中缝无缝拼接与原创本地矢量演示页（零外链）。
 library;
 
+import 'dart:async';
 import 'dart:math' as math;
 
 import 'package:dio/dio.dart';
+import 'package:flutter/gestures.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
@@ -42,7 +44,7 @@ class MangaReaderLaunchArgs {
   final bool demo;
 }
 
-/// 纯函数：将页面索引按当前阅读模式编排为展示页组（供双页对开与单页共用）。
+/// 纯函数：将页面索引按当前阅读模式编排为展示页组（支持单页、双页与首页单排双页）。
 List<List<int>> buildMangaSpreads(int totalPages, MangaReadingMode mode) {
   if (totalPages <= 0) return const <List<int>>[];
   if (!mode.isDouble) {
@@ -51,14 +53,41 @@ List<List<int>> buildMangaSpreads(int totalPages, MangaReadingMode mode) {
     ];
   }
   final List<List<int>> spreads = <List<int>>[];
-  for (int i = 0; i < totalPages; i += 2) {
+  int i = 0;
+  if (mode.hasSingleCover) {
+    spreads.add(<int>[0]);
+    i = 1;
+  }
+  while (i < totalPages) {
     if (i + 1 < totalPages) {
       spreads.add(<int>[i, i + 1]);
     } else {
       spreads.add(<int>[i]);
     }
+    i += 2;
   }
   return spreads;
+}
+
+/// 纯函数：将单个页组转换为屏幕从左到右的绘制顺序（日漫 RTL 时先读页在右、后读页在左）。
+List<int> orderSpreadForDisplay(List<int> spread, MangaReadingMode mode) {
+  if (mode.isRtl && spread.length == 2) {
+    return <int>[spread[1], spread[0]];
+  }
+  return spread;
+}
+
+class _MangaScrollBehavior extends MaterialScrollBehavior {
+  const _MangaScrollBehavior();
+
+  @override
+  Set<PointerDeviceKind> get dragDevices => const <PointerDeviceKind>{
+    PointerDeviceKind.touch,
+    PointerDeviceKind.mouse,
+    PointerDeviceKind.trackpad,
+    PointerDeviceKind.stylus,
+    PointerDeviceKind.invertedStylus,
+  };
 }
 
 class MangaReaderPage extends ConsumerStatefulWidget {
@@ -81,11 +110,15 @@ class _MangaReaderPageState extends ConsumerState<MangaReaderPage> {
   List<MangaPageImage> _pages = const <MangaPageImage>[];
   CancelToken? _token;
   final Map<int, int> _retrySeeds = <int, int>{};
+  final Set<String> _precachedKeys = <String>{};
+  DateTime _lastWheelAt = DateTime.fromMillisecondsSinceEpoch(0);
+  bool _preferredRtl = true;
 
   PageController? _pageController;
   final ScrollController _webtoonController = ScrollController();
 
   static const int _demoPageCount = 6;
+  static const _MangaScrollBehavior _scrollBehavior = _MangaScrollBehavior();
 
   bool get _isDemo => _args.demo || _args.detail == null || _args.rule == null;
   int get _totalPages => _isDemo ? _demoPageCount : _pages.length;
@@ -102,6 +135,12 @@ class _MangaReaderPageState extends ConsumerState<MangaReaderPage> {
   @override
   void initState() {
     super.initState();
+    final MangaReadingMode initialMode = ref
+        .read(playerPrefsProvider)
+        .mangaReadingMode;
+    if (!initialMode.isWebtoon) {
+      _preferredRtl = initialMode.isRtl;
+    }
     _webtoonController.addListener(_onWebtoonScroll);
     if (!_isDemo) {
       _loadChapter(_chapterIndex, initialPage: _args.initialPage);
@@ -130,6 +169,47 @@ class _MangaReaderPageState extends ConsumerState<MangaReaderPage> {
     return idx < 0 ? 0 : idx;
   }
 
+  String _pageRangeLabel(MangaReadingMode mode) {
+    if (_totalPages <= 0) return '0 / 0';
+    if (!mode.isDouble) return '${_currentPage + 1} / $_totalPages';
+    final List<List<int>> spreads = buildMangaSpreads(_totalPages, mode);
+    if (spreads.isEmpty) return '${_currentPage + 1} / $_totalPages';
+    final List<int> pair = spreads[_spreadIndexForPage(spreads, _currentPage)];
+    if (pair.length == 2) {
+      return '${pair.first + 1}-${pair.last + 1} / $_totalPages';
+    }
+    return '${pair.first + 1} / $_totalPages';
+  }
+
+  void _precacheAhead() {
+    if (_isDemo || !mounted || _pages.isEmpty) return;
+    final PlayerAndNetworkPrefs prefs = ref.read(playerPrefsProvider);
+    final int end = math.min(_pages.length - 1, _currentPage + 2);
+    for (int i = _currentPage + 1; i <= end; i++) {
+      final MangaPageImage page = _pages[i];
+      final String cacheId = '$_chapterIndex:$i:${page.url}';
+      if (!_precachedKeys.add(cacheId)) continue;
+      final Dio dio = page.useProxy
+          ? ref.read(metadataDioProvider)
+          : ref.read(macCmsClientProvider).transport;
+      final String proxyTag = page.useProxy && prefs.proxySplitEnabled
+          ? 'manga-proxy-${prefs.metadataProxyUrl}-0'
+          : 'manga-0';
+      unawaited(
+        precacheImage(
+          DioNetworkImage(
+            page.url,
+            dio: dio,
+            proxyKey: proxyTag,
+            headers: page.headers,
+          ),
+          context,
+          onError: (_, _) => _precachedKeys.remove(cacheId),
+        ),
+      );
+    }
+  }
+
   Future<void> _loadChapter(int chapterIndex, {int initialPage = 0}) async {
     if (_isDemo) return;
     final MangaDetail detail = _args.detail!;
@@ -144,14 +224,18 @@ class _MangaReaderPageState extends ConsumerState<MangaReaderPage> {
       _error = null;
       _pages = const <MangaPageImage>[];
       _retrySeeds.clear();
+      _precachedKeys.clear();
     });
     try {
+      final MangaSourceRule rule = _args.rule!;
       final MangaClient client = MangaClient(
-        dio: ref.read(macCmsClientProvider).transport,
+        dio: rule.useProxy
+            ? ref.read(metadataDioProvider)
+            : ref.read(macCmsClientProvider).transport,
         sourceKey: detail.sourceKey,
       );
       final List<MangaPageImage> loaded = await client.fetchChapterPages(
-        _args.rule!,
+        rule,
         detail.chapters[chapterIndex].url,
         cancelToken: request,
       );
@@ -167,6 +251,7 @@ class _MangaReaderPageState extends ConsumerState<MangaReaderPage> {
       });
       _resetControllersToPage(clampedPage);
       _persistProgress();
+      _precacheAhead();
     } catch (e) {
       if (!request.isCancelled && mounted) {
         setState(() {
@@ -200,6 +285,7 @@ class _MangaReaderPageState extends ConsumerState<MangaReaderPage> {
     if (estimated != _currentPage) {
       setState(() => _currentPage = estimated);
       _persistProgress();
+      _precacheAhead();
     }
   }
 
@@ -232,7 +318,8 @@ class _MangaReaderPageState extends ConsumerState<MangaReaderPage> {
     final int clamped = page.clamp(0, _totalPages - 1);
     setState(() => _currentPage = clamped);
     _persistProgress();
-    if (mode == MangaReadingMode.webtoon) {
+    _precacheAhead();
+    if (mode.isWebtoon) {
       if (_webtoonController.hasClients && _totalPages > 1) {
         final double targetOffset =
             _webtoonController.position.maxScrollExtent *
@@ -258,7 +345,7 @@ class _MangaReaderPageState extends ConsumerState<MangaReaderPage> {
 
   void _stepPage(int delta, MangaReadingMode mode) {
     if (_totalPages <= 0) return;
-    if (mode == MangaReadingMode.webtoon) {
+    if (mode.isWebtoon) {
       _jumpToPage(_currentPage + delta, mode);
       return;
     }
@@ -267,7 +354,9 @@ class _MangaReaderPageState extends ConsumerState<MangaReaderPage> {
     final int nextSpread = (currentSpread + delta).clamp(0, spreads.length - 1);
     if (nextSpread != currentSpread) {
       _jumpToPage(spreads[nextSpread].first, mode);
-    } else if (delta > 0 && !_isDemo && _chapterIndex + 1 < _args.detail!.chapters.length) {
+    } else if (delta > 0 &&
+        !_isDemo &&
+        _chapterIndex + 1 < _args.detail!.chapters.length) {
       _loadChapter(_chapterIndex + 1);
     } else if (delta < 0 && !_isDemo && _chapterIndex > 0) {
       _loadChapter(_chapterIndex - 1);
@@ -275,6 +364,9 @@ class _MangaReaderPageState extends ConsumerState<MangaReaderPage> {
   }
 
   void _setMode(MangaReadingMode next) {
+    if (!next.isWebtoon) {
+      _preferredRtl = next.isRtl;
+    }
     ref.read(playerPrefsProvider.notifier).setMangaReadingMode(next);
     _resetControllersToPage(_currentPage);
     setState(() {});
@@ -295,6 +387,23 @@ class _MangaReaderPageState extends ConsumerState<MangaReaderPage> {
     final bool hasNextChapter =
         !_isDemo && _chapterIndex + 1 < _args.detail!.chapters.length;
 
+    final Widget prevChapterBtn = IconButton(
+      tooltip: '上一话',
+      onPressed: hasPrevChapter ? () => _loadChapter(_chapterIndex - 1) : null,
+      icon: Icon(
+        mode.isRtl ? Icons.skip_next_rounded : Icons.skip_previous_rounded,
+        color: hasPrevChapter ? Colors.white : Colors.white38,
+      ),
+    );
+    final Widget nextChapterBtn = IconButton(
+      tooltip: '下一话',
+      onPressed: hasNextChapter ? () => _loadChapter(_chapterIndex + 1) : null,
+      icon: Icon(
+        mode.isRtl ? Icons.skip_previous_rounded : Icons.skip_next_rounded,
+        color: hasNextChapter ? Colors.white : Colors.white38,
+      ),
+    );
+
     return CallbackShortcuts(
       bindings: <ShortcutActivator, VoidCallback>{
         const SingleActivator(LogicalKeyboardKey.escape): () =>
@@ -303,6 +412,10 @@ class _MangaReaderPageState extends ConsumerState<MangaReaderPage> {
             _stepPage(mode.isRtl ? -1 : 1, mode),
         const SingleActivator(LogicalKeyboardKey.arrowLeft): () =>
             _stepPage(mode.isRtl ? 1 : -1, mode),
+        const SingleActivator(LogicalKeyboardKey.arrowDown): () =>
+            _stepPage(1, mode),
+        const SingleActivator(LogicalKeyboardKey.arrowUp): () =>
+            _stepPage(-1, mode),
         const SingleActivator(LogicalKeyboardKey.space): () =>
             _stepPage(1, mode),
         const SingleActivator(LogicalKeyboardKey.keyM): () => _cycleMode(mode),
@@ -396,11 +509,22 @@ class _MangaReaderPageState extends ConsumerState<MangaReaderPage> {
                                 ],
                               ),
                             ),
+                            if (!mode.isWebtoon)
+                              TextButton(
+                                style: TextButton.styleFrom(
+                                  foregroundColor: Colors.white,
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 10,
+                                  ),
+                                ),
+                                onPressed: () => _setMode(mode.withRtl(!mode.isRtl)),
+                                child: Text(mode.isRtl ? '日漫 右→左' : '左→右'),
+                              ),
                             TextButton(
                               style: TextButton.styleFrom(
                                 foregroundColor: Colors.white,
                               ),
-                              onPressed: () => _showModeSheet(context, mode),
+                              onPressed: () => _showModeSheet(context),
                               child: const Text('模式'),
                             ),
                             if (!_isDemo)
@@ -419,7 +543,7 @@ class _MangaReaderPageState extends ConsumerState<MangaReaderPage> {
                   ),
                 ),
 
-              // 底部液态玻璃进度与翻话栏
+              // 底部液态玻璃进度与翻话栏（日漫 RTL 自动镜像进度条与前后话方位）
               if (_hudVisible && _totalPages > 0)
                 Positioned(
                   left: 0,
@@ -439,54 +563,37 @@ class _MangaReaderPageState extends ConsumerState<MangaReaderPage> {
                           ),
                           child: Row(
                             children: [
-                              IconButton(
-                                tooltip: '上一话',
-                                onPressed: hasPrevChapter
-                                    ? () => _loadChapter(_chapterIndex - 1)
-                                    : null,
-                                icon: Icon(
-                                  Icons.skip_previous_rounded,
-                                  color: hasPrevChapter
-                                      ? Colors.white
-                                      : Colors.white38,
-                                ),
-                              ),
+                              mode.isRtl ? nextChapterBtn : prevChapterBtn,
                               Expanded(
-                                child: Slider(
-                                  value: _currentPage
-                                      .clamp(0, math.max(0, _totalPages - 1))
-                                      .toDouble(),
-                                  min: 0,
-                                  max: math.max(1, _totalPages - 1).toDouble(),
-                                  divisions: _totalPages > 1
-                                      ? _totalPages - 1
-                                      : 1,
-                                  activeColor: Colors.white,
-                                  onChanged: _totalPages > 1
-                                      ? (double v) =>
-                                            _jumpToPage(v.round(), mode)
-                                      : null,
+                                child: Directionality(
+                                  textDirection: mode.isRtl
+                                      ? TextDirection.rtl
+                                      : TextDirection.ltr,
+                                  child: Slider(
+                                    value: _currentPage
+                                        .clamp(0, math.max(0, _totalPages - 1))
+                                        .toDouble(),
+                                    min: 0,
+                                    max: math.max(1, _totalPages - 1).toDouble(),
+                                    divisions: _totalPages > 1
+                                        ? _totalPages - 1
+                                        : 1,
+                                    activeColor: Colors.white,
+                                    onChanged: _totalPages > 1
+                                        ? (double v) =>
+                                              _jumpToPage(v.round(), mode)
+                                        : null,
+                                  ),
                                 ),
                               ),
                               Text(
-                                '${_currentPage + 1} / $_totalPages',
+                                _pageRangeLabel(mode),
                                 style: const TextStyle(
                                   color: Colors.white,
                                   fontWeight: FontWeight.w700,
                                 ),
                               ),
-                              IconButton(
-                                tooltip: '下一话',
-                                onPressed: hasNextChapter
-                                    ? () => _loadChapter(_chapterIndex + 1)
-                                    : null,
-                                icon: Icon(
-                                  Icons.skip_next_rounded,
-                                  color: hasNextChapter
-                                      ? Colors.white
-                                      : Colors.white38,
-                                ),
-                              ),
+                              mode.isRtl ? prevChapterBtn : nextChapterBtn,
                             ],
                           ),
                         ),
@@ -502,7 +609,7 @@ class _MangaReaderPageState extends ConsumerState<MangaReaderPage> {
   }
 
   Widget _buildReaderBody(BuildContext context, MangaReadingMode mode) {
-    if (mode == MangaReadingMode.webtoon) {
+    if (mode.isWebtoon) {
       return GestureDetector(
         key: const Key('manga-reader-stage'),
         behavior: HitTestBehavior.translucent,
@@ -526,88 +633,128 @@ class _MangaReaderPageState extends ConsumerState<MangaReaderPage> {
     }
 
     final List<List<int>> spreads = buildMangaSpreads(_totalPages, mode);
-    return LayoutBuilder(
-      builder: (context, box) => GestureDetector(
-        key: const Key('manga-reader-stage'),
-        behavior: HitTestBehavior.opaque,
-        onTapUp: (TapUpDetails details) {
-          final double x = details.localPosition.dx;
-          if (x < box.maxWidth * 0.28) {
-            _stepPage(mode.isRtl ? 1 : -1, mode);
-          } else if (x > box.maxWidth * 0.72) {
-            _stepPage(mode.isRtl ? -1 : 1, mode);
-          } else {
-            setState(() => _hudVisible = !_hudVisible);
-          }
-        },
-        child: PageView.builder(
-          key: ValueKey<String>(
-            'manga-pager-${mode.name}-$_chapterIndex-$_totalPages',
-          ),
-          controller: _pageController,
-          reverse: mode.isRtl,
-          itemCount: spreads.length,
-          onPageChanged: (int spreadIdx) {
-            final int leadPage = spreads[spreadIdx].first;
-            if (leadPage != _currentPage) {
-              setState(() => _currentPage = leadPage);
-              _persistProgress();
+    return Listener(
+      onPointerSignal: (PointerSignalEvent event) {
+        if (event is! PointerScrollEvent) return;
+        final double dy = event.scrollDelta.dy;
+        if (dy.abs() < 4) return;
+        final DateTime now = DateTime.now();
+        if (now.difference(_lastWheelAt) < const Duration(milliseconds: 140)) {
+          return;
+        }
+        _lastWheelAt = now;
+        _stepPage(dy > 0 ? 1 : -1, mode);
+      },
+      child: LayoutBuilder(
+        builder: (context, box) => GestureDetector(
+          key: const Key('manga-reader-stage'),
+          behavior: HitTestBehavior.opaque,
+          onTapUp: (TapUpDetails details) {
+            final double x = details.localPosition.dx;
+            if (x < box.maxWidth * 0.30) {
+              _stepPage(mode.isRtl ? 1 : -1, mode);
+            } else if (x > box.maxWidth * 0.70) {
+              _stepPage(mode.isRtl ? -1 : 1, mode);
+            } else {
+              setState(() => _hudVisible = !_hudVisible);
             }
           },
-          itemBuilder: (context, spreadIdx) {
-            final List<int> pair = spreads[spreadIdx];
-            final List<int> ordered = mode.isRtl && pair.length == 2
-                ? <int>[pair[1], pair[0]]
-                : pair;
-            return InteractiveViewer(
-              minScale: 1.0,
-              maxScale: 3.5,
-              child: Center(
-                child: ordered.length == 2
-                    ? Row(
-                        mainAxisAlignment: MainAxisAlignment.center,
-                        children: [
-                          Expanded(child: _buildPageTile(ordered[0])),
-                          const SizedBox(width: 4),
-                          Expanded(child: _buildPageTile(ordered[1])),
-                        ],
-                      )
-                    : _buildPageTile(ordered.single),
+          child: ScrollConfiguration(
+            behavior: _scrollBehavior,
+            child: PageView.builder(
+              key: ValueKey<String>(
+                'manga-pager-${mode.name}-$_chapterIndex-$_totalPages',
               ),
-            );
-          },
+              controller: _pageController,
+              reverse: mode.isRtl,
+              itemCount: spreads.length,
+              onPageChanged: (int spreadIdx) {
+                final int leadPage = spreads[spreadIdx].first;
+                if (leadPage != _currentPage) {
+                  setState(() => _currentPage = leadPage);
+                  _persistProgress();
+                  _precacheAhead();
+                }
+              },
+              itemBuilder: (context, spreadIdx) {
+                final List<int> ordered = orderSpreadForDisplay(
+                  spreads[spreadIdx],
+                  mode,
+                );
+                return InteractiveViewer(
+                  minScale: 1.0,
+                  maxScale: 3.5,
+                  child: Center(
+                    child: ordered.length == 2
+                        ? Row(
+                            mainAxisAlignment: MainAxisAlignment.center,
+                            children: [
+                              Expanded(
+                                child: _buildPageTile(
+                                  ordered[0],
+                                  alignment: Alignment.centerRight,
+                                ),
+                              ),
+                              Expanded(
+                                child: _buildPageTile(
+                                  ordered[1],
+                                  alignment: Alignment.centerLeft,
+                                ),
+                              ),
+                            ],
+                          )
+                        : _buildPageTile(ordered.single),
+                  ),
+                );
+              },
+            ),
+          ),
         ),
       ),
     );
   }
 
-  Widget _buildPageTile(int index, {bool fitWidth = false}) {
+  Widget _buildPageTile(
+    int index, {
+    bool fitWidth = false,
+    Alignment alignment = Alignment.center,
+  }) {
     if (_isDemo) {
-      return Padding(
-        padding: EdgeInsets.symmetric(
-          vertical: fitWidth ? 4 : 16,
-          horizontal: fitWidth ? 8 : 4,
-        ),
-        child: AspectRatio(
-          aspectRatio: 0.71,
-          child: CustomPaint(
-            key: ValueKey<String>('demo-manga-page-$index'),
-            painter: _DemoComicPagePainter(index),
+      return Align(
+        alignment: alignment,
+        child: Padding(
+          padding: EdgeInsets.symmetric(
+            vertical: fitWidth ? 4 : 16,
+            horizontal: fitWidth ? 8 : 2,
+          ),
+          child: AspectRatio(
+            aspectRatio: 0.71,
+            child: CustomPaint(
+              key: ValueKey<String>('demo-manga-page-$index'),
+              painter: _DemoComicPagePainter(index),
+            ),
           ),
         ),
       );
     }
     final MangaPageImage page = _pages[index];
     final int seed = _retrySeeds[index] ?? 0;
-    final Dio dio = ref.watch(macCmsClientProvider).transport;
+    final PlayerAndNetworkPrefs prefs = ref.watch(playerPrefsProvider);
+    final Dio dio = page.useProxy
+        ? ref.watch(metadataDioProvider)
+        : ref.watch(macCmsClientProvider).transport;
+    final String proxyTag = page.useProxy && prefs.proxySplitEnabled
+        ? 'manga-proxy-${prefs.metadataProxyUrl}-$seed'
+        : 'manga-$seed';
     return Image(
       key: ValueKey<String>('manga-page-${page.url}-$seed'),
       image: DioNetworkImage(
         page.url,
         dio: dio,
-        proxyKey: 'manga-$seed',
+        proxyKey: proxyTag,
         headers: page.headers,
       ),
+      alignment: alignment,
       fit: fitWidth ? BoxFit.fitWidth : BoxFit.contain,
       loadingBuilder: (context, child, progress) {
         if (progress == null) return child;
@@ -650,39 +797,140 @@ class _MangaReaderPageState extends ConsumerState<MangaReaderPage> {
     );
   }
 
-  Future<void> _showModeSheet(
-    BuildContext context,
-    MangaReadingMode current,
-  ) => showModalBottomSheet<void>(
-    context: context,
-    useSafeArea: true,
-    showDragHandle: true,
-    builder: (context) => SafeArea(
-      child: SingleChildScrollView(
-        padding: const EdgeInsets.fromLTRB(20, 0, 20, 20),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Text('阅读模式', style: Theme.of(context).textTheme.titleLarge),
-            const SizedBox(height: 6),
-            const Text('桌面快捷键：←/→ 或空格翻页（日漫自动反转方向），M 切换模式。'),
-            const SizedBox(height: 8),
-            for (final MangaReadingMode m in MangaReadingMode.values)
-              ListTile(
-                selected: m == current,
-                title: Text(m.label),
-                trailing: m == current ? const Icon(Icons.check) : null,
-                onTap: () {
-                  _setMode(m);
-                  Navigator.pop(context);
-                },
+  Future<void> _showModeSheet(BuildContext context) =>
+      showModalBottomSheet<void>(
+        context: context,
+        useSafeArea: true,
+        isScrollControlled: true,
+        showDragHandle: true,
+        builder: (BuildContext sheetContext) => StatefulBuilder(
+          builder: (BuildContext sheetContext, StateSetter setSheetState) {
+            final MangaReadingMode active = ref
+                .read(playerPrefsProvider)
+                .mangaReadingMode;
+            void pick(MangaReadingMode next) {
+              _setMode(next);
+              setSheetState(() {});
+            }
+
+            final bool rtl = active.isWebtoon ? _preferredRtl : active.isRtl;
+            return SafeArea(
+              child: SingleChildScrollView(
+                padding: const EdgeInsets.fromLTRB(20, 0, 20, 20),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Row(
+                      children: [
+                        Expanded(
+                          child: Text(
+                            '阅读与翻页模式',
+                            style: Theme.of(sheetContext).textTheme.titleLarge,
+                          ),
+                        ),
+                        TextButton(
+                          onPressed: () => Navigator.pop(sheetContext),
+                          child: const Text('完成'),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 10),
+                    Text(
+                      '翻页方向',
+                      style: Theme.of(sheetContext).textTheme.titleSmall,
+                    ),
+                    const SizedBox(height: 8),
+                    Wrap(
+                      spacing: 8,
+                      runSpacing: 8,
+                      children: [
+                        ChoiceChip(
+                          label: const Text('右到左（日漫）'),
+                          selected: !active.isWebtoon && active.isRtl,
+                          onSelected: (_) {
+                            _preferredRtl = true;
+                            pick(
+                              active.isWebtoon
+                                  ? MangaReadingMode.singleRtl
+                                  : active.withRtl(true),
+                            );
+                          },
+                        ),
+                        ChoiceChip(
+                          label: const Text('左到右（国漫/美漫）'),
+                          selected: !active.isWebtoon && !active.isRtl,
+                          onSelected: (_) {
+                            _preferredRtl = false;
+                            pick(
+                              active.isWebtoon
+                                  ? MangaReadingMode.single
+                                  : active.withRtl(false),
+                            );
+                          },
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 14),
+                    Text(
+                      '页面布局',
+                      style: Theme.of(sheetContext).textTheme.titleSmall,
+                    ),
+                    const SizedBox(height: 8),
+                    Wrap(
+                      spacing: 8,
+                      runSpacing: 8,
+                      children: [
+                        ChoiceChip(
+                          label: const Text('单页翻页'),
+                          selected: active.isSingle,
+                          onSelected: (_) => pick(
+                            rtl
+                                ? MangaReadingMode.singleRtl
+                                : MangaReadingMode.single,
+                          ),
+                        ),
+                        ChoiceChip(
+                          label: const Text('双页对开'),
+                          selected: active.isDouble && !active.hasSingleCover,
+                          onSelected: (_) => pick(
+                            rtl
+                                ? MangaReadingMode.doubleRtl
+                                : MangaReadingMode.doubleLtr,
+                          ),
+                        ),
+                        ChoiceChip(
+                          label: const Text('双页 · 首页单排'),
+                          selected: active.hasSingleCover,
+                          onSelected: (_) => pick(
+                            rtl
+                                ? MangaReadingMode.doubleCoverRtl
+                                : MangaReadingMode.doubleCoverLtr,
+                          ),
+                        ),
+                        ChoiceChip(
+                          label: const Text('条漫长滑'),
+                          selected: active.isWebtoon,
+                          onSelected: (_) => pick(MangaReadingMode.webtoon),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 12),
+                    Text(
+                      active.isWebtoon
+                          ? '条漫模式：上下连续滑动，轻点中央显示或隐藏工具栏。'
+                          : rtl
+                          ? '日漫右到左：点左侧 / 按 ← / 滚轮下滚 / 向右拖拽 = 下一页；双页先看右页再看左页，底部滑块右→左递增。'
+                          : '左到右：点右侧 / 按 → / 滚轮下滚 / 向左拖拽 = 下一页；双页先看左页再看右页。',
+                      style: Theme.of(sheetContext).textTheme.bodySmall,
+                    ),
+                  ],
+                ),
               ),
-          ],
+            );
+          },
         ),
-      ),
-    ),
-  );
+      );
 
   Future<void> _showChaptersSheet(BuildContext context) {
     final List<MangaChapter> chapters = _args.detail!.chapters;

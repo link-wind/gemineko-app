@@ -12,9 +12,12 @@ import 'package:gemineko_app/data/db/app_database.dart';
 import 'package:gemineko_app/data/sync/webdav_sync.dart';
 import 'package:gemineko_app/features/manga/manga_reader_page.dart';
 import 'package:gemineko_app/protocols/maccms/base58_codec.dart';
+import 'package:gemineko_app/protocols/maccms/cinema_aggregator.dart';
+import 'package:gemineko_app/protocols/maccms/maccms_client.dart';
 import 'package:gemineko_app/protocols/maccms/subscription_parser.dart';
 import 'package:gemineko_app/protocols/manga/manga_client.dart';
 import 'package:gemineko_app/protocols/manga/manga_rule.dart';
+import 'mock_adapter.dart';
 
 Map<String, dynamic> sampleMangaRule([
   String base = 'https://manga.example.test',
@@ -220,9 +223,14 @@ void main() {
     expect(decoded.data.prefs.mangaReadingMode, MangaReadingMode.webtoon);
   });
 
-  test('buildMangaSpreads 准确生成条漫、单页与双页 LTR/RTL 对开分组', () {
+  test('buildMangaSpreads 与 orderSpreadForDisplay 准确生成单页、双页与首页单排 LTR/RTL 顺序', () {
     expect(buildMangaSpreads(0, MangaReadingMode.doubleRtl), isEmpty);
     expect(buildMangaSpreads(3, MangaReadingMode.single), [
+      [0],
+      [1],
+      [2],
+    ]);
+    expect(buildMangaSpreads(3, MangaReadingMode.singleRtl), [
       [0],
       [1],
       [2],
@@ -236,5 +244,276 @@ void main() {
       [2, 3],
       [4],
     ]);
+    // 首页单排：第 1 页（封面）独居中，第 2-3 页、第 4-5 页严格对齐跨页
+    expect(buildMangaSpreads(5, MangaReadingMode.doubleCoverRtl), [
+      [0],
+      [1, 2],
+      [3, 4],
+    ]);
+    expect(buildMangaSpreads(6, MangaReadingMode.doubleCoverLtr), [
+      [0],
+      [1, 2],
+      [3, 4],
+      [5],
+    ]);
+    // 日漫 RTL 双页排布：右页先读（index 1），左页后读（index 2）
+    expect(orderSpreadForDisplay([1, 2], MangaReadingMode.doubleCoverRtl), [2, 1]);
+    expect(orderSpreadForDisplay([1, 2], MangaReadingMode.doubleCoverLtr), [1, 2]);
+    expect(MangaReadingMode.singleRtl.isRtl, isTrue);
+    expect(MangaReadingMode.single.isRtl, isFalse);
+    expect(MangaReadingMode.single.withRtl(true), MangaReadingMode.singleRtl);
+    expect(
+      MangaReadingMode.doubleCoverRtl.withRtl(false),
+      MangaReadingMode.doubleCoverLtr,
+    );
+  });
+
+  test('声明式 JSON API 漫画源支持自定义头、热门流、分页章节、代理标记与安全校验', () async {
+    final HttpServer server = await HttpServer.bind(
+      InternetAddress.loopbackIPv4,
+      0,
+    );
+    addTearDown(() => server.close(force: true));
+    final String base = 'http://127.0.0.1:${server.port}/api/v3';
+    final List<String> seenAccept = <String>[];
+    final List<String> seenCustom = <String>[];
+
+    server.listen((HttpRequest req) async {
+      seenAccept.add(req.headers.value('accept') ?? '');
+      seenCustom.add(req.headers.value('x-client-ver') ?? '');
+      final HttpResponse res = req.response;
+      res.headers.contentType = ContentType.json;
+      switch (req.uri.path) {
+        case '/api/v3':
+          res.statusCode = HttpStatus.notFound;
+        case '/api/v3/popular':
+          res.write(
+            jsonEncode({
+              'code': 200,
+              'results': {
+                'list': [
+                  {
+                    'path_word': 'star_rail',
+                    'name': '星穹奇谭',
+                    'cover': 'http://127.0.0.1:${server.port}/img/c1.jpg',
+                    'author': [
+                      {'name': '作者甲'},
+                      {'name': '作者乙'},
+                    ],
+                  },
+                ],
+              },
+            }),
+          );
+        case '/api/v3/search':
+          res.write(
+            jsonEncode({
+              'code': 200,
+              'results': {
+                'list': [
+                  {
+                    'path_word': 'star_rail',
+                    'name': '星穹奇谭',
+                    'cover': 'http://127.0.0.1:${server.port}/img/c1.jpg',
+                    'author': [
+                      {'name': '作者甲'},
+                    ],
+                  },
+                ],
+              },
+            }),
+          );
+        case '/api/v3/comic/star_rail':
+          res.write(
+            jsonEncode({
+              'code': 200,
+              'results': {
+                'comic': {
+                  'name': '星穹奇谭',
+                  'cover': 'http://127.0.0.1:${server.port}/img/c1.jpg',
+                  'brief': '声明式 JSON API 漫画源简介。',
+                  'author': [
+                    {'name': '作者甲'},
+                    {'name': '作者乙'},
+                  ],
+                },
+              },
+            }),
+          );
+        case '/api/v3/comic/star_rail/chapters':
+          final int offset =
+              int.tryParse(req.uri.queryParameters['offset'] ?? '0') ?? 0;
+          final List<Map<String, dynamic>> batch = offset == 0
+              ? [
+                  {'uuid': 'ch-1', 'name': '第 1 话'},
+                  {'uuid': 'ch-2', 'name': '第 2 话'},
+                ]
+              : [
+                  {'uuid': 'ch-3', 'name': '第 3 话'},
+                ];
+          res.write(
+            jsonEncode({
+              'code': 200,
+              'results': {'total': 3, 'list': batch},
+            }),
+          );
+        case '/api/v3/comic/star_rail/chapter/ch-1':
+          res.write(
+            jsonEncode({
+              'code': 200,
+              'results': {
+                'chapter': {
+                  'contents': [
+                    {'url': 'http://127.0.0.1:${server.port}/img/p1.webp'},
+                    {'url': 'http://127.0.0.1:${server.port}/img/p2.webp'},
+                  ],
+                },
+              },
+            }),
+          );
+        default:
+          res.statusCode = HttpStatus.notFound;
+      }
+      await res.close();
+    });
+
+    final Map<String, dynamic> apiRuleMap = <String, dynamic>{
+      'type': 'manga',
+      'mode': 'api',
+      'name': 'JSON 接口漫画源',
+      'baseURL': base,
+      'rankURL': '$base/popular',
+      'searchURL': '$base/search?q=@keyword',
+      'searchList': 'results.list',
+      'searchTitle': 'name',
+      'searchUrl': 'path_word',
+      'searchCover': 'cover',
+      'searchAuthor': 'author[].name',
+      'detailURL': '$base/comic/{id}',
+      'detailTitle': 'results.comic.name',
+      'detailAuthor': 'results.comic.author[].name',
+      'detailCover': 'results.comic.cover',
+      'detailSummary': 'results.comic.brief',
+      'chaptersURL': '$base/comic/{id}/chapters?offset={offset}',
+      'chaptersTotalPath': 'results.total',
+      'chapterList': 'results.list',
+      'chapterTitle': 'name',
+      'chapterUrl': 'uuid',
+      'pagesURL': '$base/comic/{mangaId}/chapter/{chapterId}',
+      'pageList': 'results.chapter.contents',
+      'pageImage': 'url',
+      'userAgent': 'GemiNekoApi/1.0',
+      'headers': {
+        'Accept': 'application/json',
+        'X-Client-Ver': '3.0',
+      },
+      'useProxy': true,
+      'defaultReadingMode': 'doubleRtl',
+    };
+
+    final MangaSourceRule rule = MangaRuleParser.parseRule(apiRuleMap);
+    expect(rule.isApi, isTrue);
+    expect(rule.useProxy, isTrue);
+    expect(rule.headers['X-Client-Ver'], '3.0');
+    expect(rule.imageHeaders.containsKey('Accept'), isFalse);
+    expect(rule.imageHeaders['User-Agent'], 'GemiNekoApi/1.0');
+
+    // 规范化 JSON 往返无损保留全部扩展字段
+    final MangaSourceRule reparsed = MangaRuleParser.fromJson(
+      rule.toCanonicalJson(),
+    );
+    expect(reparsed.mode, MangaRuleMode.api);
+    expect(reparsed.rankURL, '$base/popular');
+    expect(reparsed.useProxy, isTrue);
+    expect(reparsed.customHeaders['X-Client-Ver'], '3.0');
+
+    // 非法模式与非法自定义头拦截
+    expect(
+      () => MangaRuleParser.parseRule({...apiRuleMap, 'mode': 'script'}),
+      throwsFormatException,
+    );
+    expect(
+      () => MangaRuleParser.parseRule({
+        ...apiRuleMap,
+        'headers': {'Bad Header': '1'},
+      }),
+      throwsFormatException,
+    );
+    expect(
+      () => MangaRuleParser.parseRule({
+        ...apiRuleMap,
+        'headers': {'X-Test': 'a\r\nb'},
+      }),
+      throwsFormatException,
+    );
+
+    final Dio dio = DioFactory.create();
+    addTearDown(() => dio.close(force: true));
+    final MangaClient client = MangaClient(dio: dio, sourceKey: 'manga_api');
+
+    // ping 命中 rankURL 而非返回 404 的 baseURL
+    expect(await client.ping(rule), greaterThanOrEqualTo(0));
+    expect(seenAccept.first, 'application/json');
+    expect(seenCustom.first, '3.0');
+
+    final List<MangaSummary> ranked = await client.fetchRank(rule);
+    expect(ranked, hasLength(1));
+    expect(ranked.single.title, '星穹奇谭');
+    expect(ranked.single.author, '作者甲 / 作者乙');
+    expect(ranked.single.useProxy, isTrue);
+
+    final List<MangaSummary> searched = await client.search(rule, '星穹');
+    expect(searched.single.mangaId, ranked.single.mangaId);
+
+    final MangaDetail detail = await client.fetchDetail(
+      rule,
+      searched.single.mangaId,
+    );
+    expect(detail.title, '星穹奇谭');
+    expect(detail.author, '作者甲 / 作者乙');
+    expect(detail.summary, '声明式 JSON API 漫画源简介。');
+    expect(detail.chapters.map((c) => c.title).toList(), [
+      '第 1 话',
+      '第 2 话',
+      '第 3 话',
+    ]);
+
+    final List<MangaPageImage> pages = await client.fetchChapterPages(
+      rule,
+      detail.chapters.first.url,
+    );
+    expect(pages, hasLength(2));
+    expect(pages.first.url, 'http://127.0.0.1:${server.port}/img/p1.webp');
+    expect(pages.first.useProxy, isTrue);
+    expect(pages.first.headers.containsKey('Accept'), isFalse);
+
+    // CinemaAggregator.checkSource 按 useProxy 自动分流至 proxyDio
+    bool directHit = false;
+    bool proxyHit = false;
+    final Dio mockDirect = Dio()
+      ..httpClientAdapter = MockAdapter((_) {
+        directHit = true;
+        return ResponseBody.fromString('err', 503);
+      });
+    final Dio mockProxy = Dio()
+      ..httpClientAdapter = MockAdapter((_) {
+        proxyHit = true;
+        return ResponseBody.fromString('{"code":200}', 200);
+      });
+    addTearDown(() {
+      mockDirect.close(force: true);
+      mockProxy.close(force: true);
+    });
+    final ParsedSourceSite apiSite = SubscriptionParser.parseRaw(
+      jsonEncode(apiRuleMap),
+    ).sites.single;
+    final CinemaAggregator agg = CinemaAggregator(
+      MacCmsClient(dio: mockDirect),
+      proxyDio: mockProxy,
+    );
+    final SourceCheckResult check = await agg.checkSource(apiSite);
+    expect(check.ok, isTrue);
+    expect(proxyHit, isTrue);
+    expect(directHit, isFalse);
   });
 }

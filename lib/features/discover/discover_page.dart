@@ -27,14 +27,19 @@ class _DiscoverPageState extends ConsumerState<DiscoverPage> {
 
   @override
   Widget build(BuildContext context) {
-    final List<ManagedSource> sites = ref.watch(importedSourcesProvider);
-    final List<ManagedSource> enabled = sites.where((s) => s.enabled).toList();
+    final List<ManagedSource> videoSites = ref
+        .watch(importedSourcesProvider)
+        .where((ManagedSource s) => !s.site.isManga)
+        .toList();
+    final List<ManagedSource> enabled = videoSites
+        .where((ManagedSource s) => s.enabled)
+        .toList();
     final ManagedSource? current =
         enabled.where((s) => s.site.sourceKey == selected).firstOrNull ??
         enabled.firstOrNull;
     final GemiNekoChannel channel = ref.watch(activeChannelProvider);
     final bool wide = MediaQuery.sizeOf(context).width >= 840;
-    final bool empty = sites.isEmpty;
+    final bool empty = videoSites.isEmpty;
     final bool hasTmdbKey =
         ref.watch(secretsProvider).value?.tmdbApiKey.trim().isNotEmpty == true;
     final bool showTmdb = channel == GemiNekoChannel.cinema && hasTmdbKey;
@@ -361,6 +366,10 @@ final _latestProvider = StreamProvider.autoDispose<_Feed>((ref) async* {
       return latency == 0 ? a.$1.compareTo(b.$1) : latency;
     });
   final sites = ranked.take(6).map((entry) => entry.$2.site).toList();
+  if (sites.isEmpty) {
+    yield (items: const <VodSummary>[], allFailed: false, pending: 0);
+    return;
+  }
   final client = ref.watch(macCmsClientProvider);
   final token = CancelToken();
   ref.onDispose(() => token.cancel());

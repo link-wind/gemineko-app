@@ -131,7 +131,10 @@ class _BrowsePageState extends ConsumerState<BrowsePage> {
 
   @override
   Widget build(BuildContext context) {
-    final List<ManagedSource> sites = ref.watch(importedSourcesProvider);
+    final List<ManagedSource> sites = ref
+        .watch(importedSourcesProvider)
+        .where((ManagedSource s) => !s.site.isManga)
+        .toList();
     final List<ManagedSource> enabled = sites.where((s) => s.enabled).toList();
     final String? current = enabled.any((s) => s.site.sourceKey == selected)
         ? selected

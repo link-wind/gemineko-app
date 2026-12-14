@@ -684,17 +684,56 @@ void main() {
     );
     await tester.pumpAndSettle();
 
-    // 切到漫画频道体验矢量演示阅读器并切换至日漫双页 RTL 模式
+    // 切到漫画频道体验矢量演示阅读器：验证单页日漫 RTL、首页单排双页 RTL 左右排布与一键切向
     await tap(tester, find.text('漫画'));
     expect(find.text('漫画阅读器'), findsOneWidget);
     await tap(tester, find.text('体验漫画阅读器'));
     expect(find.text('1 / 6'), findsOneWidget);
+
+    // 1. 切换至「单页 · 日漫右到左」：左键/左侧翻下一页，右键翻上一页
     await tap(tester, find.text('模式'));
-    await tap(tester, find.text(MangaReadingMode.doubleRtl.label));
-    // 日漫 RTL 模式下左方向键翻下一页（进入第 2 对开页，页码 3 / 6）
+    await tap(tester, find.text('右到左（日漫）'));
+    await tap(tester, find.text('单页翻页'));
+    await tap(tester, find.text('完成'));
     await tester.sendKeyEvent(LogicalKeyboardKey.arrowLeft);
     await tester.pumpAndSettle();
-    expect(find.text('3 / 6'), findsOneWidget);
+    expect(find.text('2 / 6'), findsOneWidget);
+    await tester.sendKeyEvent(LogicalKeyboardKey.arrowRight);
+    await tester.pumpAndSettle();
+    expect(find.text('1 / 6'), findsOneWidget);
+
+    // 2. 切换至「双页 · 首页单排（日漫右到左）」：第 1 页独排，翻页后第 2 页在右、第 3 页在左
+    await tap(tester, find.text('模式'));
+    await tap(tester, find.text('双页 · 首页单排'));
+    await tap(tester, find.text('完成'));
+    expect(find.text('1 / 6'), findsOneWidget);
+    await tester.sendKeyEvent(LogicalKeyboardKey.arrowLeft);
+    await tester.pumpAndSettle();
+    expect(find.text('2-3 / 6'), findsOneWidget);
+    final double page2RtlX = tester
+        .getCenter(find.byKey(const ValueKey<String>('demo-manga-page-1')))
+        .dx;
+    final double page3RtlX = tester
+        .getCenter(find.byKey(const ValueKey<String>('demo-manga-page-2')))
+        .dx;
+    expect(page3RtlX, lessThan(page2RtlX));
+
+    // 顶栏一键切换至「左→右」：第 2 页在左、第 3 页在右
+    await tap(tester, find.text('日漫 右→左'));
+    expect(find.text('左→右'), findsOneWidget);
+    final double page2LtrX = tester
+        .getCenter(find.byKey(const ValueKey<String>('demo-manga-page-1')))
+        .dx;
+    final double page3LtrX = tester
+        .getCenter(find.byKey(const ValueKey<String>('demo-manga-page-2')))
+        .dx;
+    expect(page2LtrX, lessThan(page3LtrX));
+
+    // 切回「双页 · 日漫右到左」并验证持久化
+    await tap(tester, find.text('左→右'));
+    await tap(tester, find.text('模式'));
+    await tap(tester, find.text('双页对开'));
+    await tap(tester, find.text('完成'));
     await tap(tester, find.byTooltip('返回'));
 
     // 导入声明式漫画规则源
@@ -734,7 +773,7 @@ void main() {
     expect(find.text('离线阅读器实测'), findsOneWidget);
     await tap(tester, find.byTooltip('收藏'));
     await tap(tester, find.text('第 1 话'));
-    expect(find.text('1 / 2'), findsOneWidget);
+    expect(find.text('1-2 / 2'), findsOneWidget);
     await tap(tester, find.byTooltip('返回'));
     await tap(tester, find.byTooltip('返回'));
 
@@ -750,6 +789,144 @@ void main() {
       (await LocalBackup.read(db)).prefs.mangaReadingMode,
       MangaReadingMode.doubleRtl,
     );
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('M3 JSON API 漫画源自动走代理加载热门漫画、进入阅读并在片架历史显示页码', (tester) async {
+    final Uint8List png1x1 = base64Decode(
+      'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=',
+    );
+    int directCalls = 0;
+    int proxyCalls = 0;
+    final c = await launchM2(
+      tester,
+      catalog: (RequestOptions r) {
+        directCalls++;
+        return ResponseBody.fromString('should not hit direct', 503);
+      },
+      metadata: (RequestOptions r) {
+        proxyCalls++;
+        switch (r.uri.path) {
+          case '/api/v3/popular':
+            return jsonBody({
+              'code': 200,
+              'results': {
+                'list': [
+                  {
+                    'path_word': 'moon_story',
+                    'name': '银月编年史',
+                    'cover': 'https://api-manga.example.test/img/cover.png',
+                    'author': [
+                      {'name': '星辰'},
+                    ],
+                  },
+                ],
+              },
+            });
+          case '/api/v3/comic/moon_story':
+            return jsonBody({
+              'code': 200,
+              'results': {
+                'comic': {
+                  'name': '银月编年史',
+                  'cover': 'https://api-manga.example.test/img/cover.png',
+                  'brief': '通过代理加载的声明式 JSON 漫画源。',
+                  'author': [
+                    {'name': '星辰'},
+                  ],
+                },
+              },
+            });
+          case '/api/v3/comic/moon_story/chapters':
+            return jsonBody({
+              'code': 200,
+              'results': {
+                'total': 1,
+                'list': [
+                  {'uuid': 'c-1', 'name': '第 1 话 · 序章'},
+                ],
+              },
+            });
+          case '/api/v3/comic/moon_story/chapter/c-1':
+            return jsonBody({
+              'code': 200,
+              'results': {
+                'chapter': {
+                  'contents': [
+                    {'url': 'https://api-manga.example.test/img/p1.png'},
+                    {'url': 'https://api-manga.example.test/img/p2.png'},
+                  ],
+                },
+              },
+            });
+          default:
+            return ResponseBody.fromBytes(
+              png1x1,
+              200,
+              headers: {
+                'content-type': ['image/png'],
+              },
+            );
+        }
+      },
+    );
+
+    final ParsedSourceSite apiMangaSite = SubscriptionParser.parseRaw(
+      jsonEncode({
+        'type': 'manga',
+        'mode': 'api',
+        'name': '代理 JSON 漫画源',
+        'baseURL': 'https://api-manga.example.test/api/v3',
+        'rankURL': 'https://api-manga.example.test/api/v3/popular',
+        'searchURL': 'https://api-manga.example.test/api/v3/search?q=@keyword',
+        'searchList': 'results.list',
+        'searchTitle': 'name',
+        'searchUrl': 'path_word',
+        'searchCover': 'cover',
+        'searchAuthor': 'author[].name',
+        'detailURL': 'https://api-manga.example.test/api/v3/comic/{id}',
+        'detailTitle': 'results.comic.name',
+        'detailAuthor': 'results.comic.author[].name',
+        'detailCover': 'results.comic.cover',
+        'detailSummary': 'results.comic.brief',
+        'chaptersURL':
+            'https://api-manga.example.test/api/v3/comic/{id}/chapters?offset={offset}',
+        'chaptersTotalPath': 'results.total',
+        'chapterList': 'results.list',
+        'chapterTitle': 'name',
+        'chapterUrl': 'uuid',
+        'pagesURL':
+            'https://api-manga.example.test/api/v3/comic/{mangaId}/chapter/{chapterId}',
+        'pageList': 'results.chapter.contents',
+        'pageImage': 'url',
+        'useProxy': true,
+      }),
+    ).sites.single;
+    c.read(importedSourcesProvider.notifier).importSites([apiMangaSite]);
+    await tester.pumpAndSettle();
+
+    // 切到漫画频道：自动通过代理 Dio 展示热门漫画（未触碰直连 Dio）
+    await tap(tester, find.text('漫画'));
+    expect(find.text('热门漫画'), findsOneWidget);
+    expect(find.text('银月编年史'), findsOneWidget);
+    expect(proxyCalls, greaterThan(0));
+    expect(directCalls, 0);
+
+    // 点热门漫画进入详情与阅读器
+    await tap(tester, find.text('银月编年史'));
+    expect(find.text('通过代理加载的声明式 JSON 漫画源。'), findsOneWidget);
+    await tap(tester, find.text('第 1 话 · 序章'));
+    expect(find.text('1 / 2'), findsOneWidget);
+    await tap(tester, find.byTooltip('返回'));
+    await tap(tester, find.byTooltip('返回'));
+
+    // 片架 → 历史正确显示页码，且点击可回到漫画详情页
+    await tap(tester, find.text('片架'));
+    await tap(tester, find.text('历史'));
+    expect(find.text('银月编年史'), findsOneWidget);
+    expect(find.textContaining('第 1 / 2 页'), findsOneWidget);
+    await tap(tester, find.text('银月编年史'));
+    expect(find.text('通过代理加载的声明式 JSON 漫画源。'), findsOneWidget);
     expect(tester.takeException(), isNull);
   });
 

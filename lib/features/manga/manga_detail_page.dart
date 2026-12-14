@@ -23,11 +23,14 @@ final _mangaDetailProvider = FutureProvider.autoDispose
     .family<MangaDetail, (ParsedSourceSite, String)>((ref, key) {
       final CancelToken token = CancelToken();
       ref.onDispose(token.cancel);
+      final MangaSourceRule rule = key.$1.mangaRule;
       final MangaClient client = MangaClient(
-        dio: ref.watch(macCmsClientProvider).transport,
+        dio: rule.useProxy
+            ? ref.watch(metadataDioProvider)
+            : ref.watch(macCmsClientProvider).transport,
         sourceKey: key.$1.sourceKey,
       );
-      return client.fetchDetail(key.$1.mangaRule, key.$2, cancelToken: token);
+      return client.fetchDetail(rule, key.$2, cancelToken: token);
     }, retry: (_, _) => null);
 
 class MangaDetailPage extends ConsumerStatefulWidget {
@@ -150,7 +153,13 @@ class _MangaDetailPageState extends ConsumerState<MangaDetailPage> {
     final List<MangaChapter> ordered = _reversed
         ? detail.chapters.reversed.toList()
         : detail.chapters;
-    final Dio dio = ref.watch(macCmsClientProvider).transport;
+    final PlayerAndNetworkPrefs prefs = ref.watch(playerPrefsProvider);
+    final Dio dio = detail.useProxy
+        ? ref.watch(metadataDioProvider)
+        : ref.watch(macCmsClientProvider).transport;
+    final String proxyTag = detail.useProxy && prefs.proxySplitEnabled
+        ? 'manga-cover-proxy-${prefs.metadataProxyUrl}'
+        : 'manga-cover';
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
@@ -173,7 +182,7 @@ class _MangaDetailPageState extends ConsumerState<MangaDetailPage> {
                           image: DioNetworkImage(
                             detail.coverUrl,
                             dio: dio,
-                            proxyKey: 'manga-cover',
+                            proxyKey: proxyTag,
                             headers: detail.headers,
                           ),
                           fit: BoxFit.cover,
