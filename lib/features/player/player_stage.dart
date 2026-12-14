@@ -1,9 +1,15 @@
 part of 'player_page.dart';
 
 class _PlayerStage extends StatefulWidget {
-  const _PlayerStage({super.key, required this.page, required this.skip});
+  const _PlayerStage({
+    super.key,
+    required this.page,
+    required this.config,
+    required this.skip,
+  });
   final _PlayerPageState page;
   final int skip;
+  final DanmakuConfig config;
   @override
   State<_PlayerStage> createState() => _PlayerStageState();
 }
@@ -21,7 +27,9 @@ class _PlayerStageState extends State<_PlayerStage> {
   int generation = -1;
 
   bool get _activelyPlaying =>
-      p.playing && !p.buffering && (p.args == null || p.session?.confirmed == true);
+      p.playing &&
+      !p.buffering &&
+      (p.args == null || p.session?.confirmed == true);
 
   @override
   void didUpdateWidget(_PlayerStage oldWidget) {
@@ -171,6 +179,14 @@ class _PlayerStageState extends State<_PlayerStage> {
                 color: Colors.black.withValues(alpha: 1 - brightness),
               ),
             ),
+            if (widget.config.enabled && p.danmaku.isNotEmpty && !p.failed)
+              DanmakuOverlay(
+                items: p.danmaku,
+                position: p.danmakuClock,
+                config: widget.config,
+                playing: p.playing && !p.buffering,
+                rate: p.rate,
+              ),
             if (hud)
               const IgnorePointer(
                 child: DecoratedBox(
@@ -277,6 +293,21 @@ class _PlayerStageState extends State<_PlayerStage> {
             ),
           ),
         ),
+        if (!p.failed) ...[
+          IconButton(
+            tooltip: widget.config.enabled ? '关闭弹幕' : '弹幕',
+            onPressed: p.toggleDanmaku,
+            icon: Icon(
+              widget.config.enabled ? Icons.subtitles : Icons.subtitles_off,
+              color: Colors.white,
+            ),
+          ),
+          IconButton(
+            tooltip: '弹幕设置',
+            onPressed: p.editDanmaku,
+            icon: const Icon(Icons.tune, color: Colors.white),
+          ),
+        ],
         if (!p.failed)
           IconButton(
             tooltip: '锁屏',
@@ -341,6 +372,25 @@ class _PlayerStageState extends State<_PlayerStage> {
                         style: const TextStyle(color: Colors.white),
                       ),
                     ),
+                  ),
+                ),
+                TextButton(
+                  style: TextButton.styleFrom(
+                    foregroundColor: Colors.white,
+                    minimumSize: const Size(44, 40),
+                    padding: const EdgeInsets.symmetric(horizontal: 6),
+                  ),
+                  onPressed: () => showAnime4kSheet(
+                    context,
+                    preview: p.args == null,
+                    appliedPreset: p.args == null ? null : p.appliedAnime4k,
+                    warning: p.anime4kWarning,
+                  ),
+                  child: Text(
+                    '超清',
+                    style: p.anime4kWarning != null
+                        ? const TextStyle(color: Color(0xFFFFB74D))
+                        : null,
                   ),
                 ),
                 IconButton(

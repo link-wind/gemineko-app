@@ -23,8 +23,16 @@ class PlaybackUrlResolver {
     required bool forceDirect,
     required HlsLocalProxy proxy,
     String? requestId,
+    Map<String, String> headers = const {},
   }) async {
-    if (episode.kind != 'hls' && episode.kind != 'mp4') {
+    if (!const {
+      'hls',
+      'mp4',
+      'mov',
+      'webm',
+      'mkv',
+      'm4v',
+    }.contains(episode.kind)) {
       return const PlaybackTarget(
         null,
         'Embed · 网页线路',
@@ -37,14 +45,16 @@ class PlaybackUrlResolver {
         !['http', 'https'].contains(uri.scheme)) {
       return const PlaybackTarget(null, '地址无效', message: '播放地址无效，请切换线路');
     }
-    if (episode.kind == 'mp4') return PlaybackTarget(uri, 'MP4 · 直连播放');
+    if (episode.kind != 'hls') {
+      return PlaybackTarget(uri, '${episode.kind.toUpperCase()} · 直连播放');
+    }
     const String direct = 'HLS · 原流直连';
     if (forceDirect || !hlsAdCleanEnabled) return PlaybackTarget(uri, direct);
     try {
       await proxy.start();
       final String? reqId = requestId;
       final Uri proxyUri = Uri.parse(
-        proxy.buildProxyUrl(episode.url, requestId: reqId),
+        proxy.buildProxyUrl(episode.url, requestId: reqId, headers: headers),
       );
       return PlaybackTarget(
         proxyUri,

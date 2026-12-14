@@ -19,7 +19,7 @@ final _detailProvider = FutureProvider.autoDispose
       final token = CancelToken();
       ref.onDispose(() => token.cancel());
       return ref
-          .watch(macCmsClientProvider)
+          .watch(cinemaAggregatorProvider)
           .fetchDetail(key.$1, key.$2, cancelToken: token);
     }, retry: (_, _) => null);
 

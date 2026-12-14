@@ -1,6 +1,12 @@
 import 'dart:async';
 import 'dart:convert';
 
+import 'package:gemineko_app/features/player/danmaku_overlay.dart';
+import 'package:gemineko_app/core/anime4k_preset.dart';
+import 'package:gemineko_app/core/danmaku/danmaku_model.dart';
+
+import 'kazumi_fixture.dart';
+
 import 'package:dio/dio.dart' show RequestOptions, ResponseBody, ResponseType;
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -173,6 +179,342 @@ void main() {
     await tester.drag(find.byType(ListView).first, const Offset(0, -1600));
     await tester.pumpAndSettle();
   }
+
+  testWidgets('M2-B Canvas 超过 200 项逐出、拒绝直接构造的超长文本、卸载释放', (tester) async {
+    final clock = ValueNotifier(Duration.zero);
+    addTearDown(clock.dispose);
+    final items = [
+      for (int i = 0; i < 220; i++)
+        DanmakuItem(
+          timeSec: i * 8.0,
+          text: '字幕$i',
+          type: DanmakuType.scroll,
+          colorValue: 1,
+        ),
+      DanmakuItem(
+        timeSec: 1760,
+        text: '星' * 10000,
+        type: DanmakuType.top,
+        colorValue: 1,
+      ),
+    ];
+    await tester.pumpWidget(
+      DanmakuOverlay(
+        position: clock,
+        items: items,
+        config: const DanmakuConfig.defaults(),
+        playing: false,
+        rate: 1,
+      ),
+    );
+    final state = tester.state<DanmakuOverlayState>(
+      find.byType(DanmakuOverlay),
+    );
+    expect(state.cachedPainters, 200);
+    expect(state.releasedPainters, 22);
+    clock.value = const Duration(seconds: 1760);
+    await tester.pump();
+    expect(state.releasedPainters, 22);
+    await tester.pumpWidget(const SizedBox());
+    expect(state.cachedPainters, 0);
+    expect(state.releasedPainters, 222);
+  });
+
+  testWidgets('M2-B 窄屏 XML 导入、Canvas、D 键与锁屏、演示和偏好持久化', (tester) async {
+    await launch(tester, const Size(360, 640));
+    final container = ProviderScope.containerOf(
+      tester.element(find.byType(GemiNekoApp)),
+      listen: false,
+    );
+    await tester.ensureVisible(find.text('体验播放器交互'));
+    await tap(tester, find.text('体验播放器交互'));
+    await tap(tester, find.byTooltip('弹幕设置'));
+    await tester.enterText(
+      find.byType(TextField).first,
+      '<i><d p="431,1,25,16777215">实时弹幕</d></i>',
+    );
+    await tester.sendKeyEvent(LogicalKeyboardKey.keyD);
+    await tester.pump();
+    expect(container.read(playerPrefsProvider).danmaku.enabled, isTrue);
+    await tap(tester, find.text('载入弹幕'));
+    final overlay = find.byType(DanmakuOverlay);
+    expect(tester.widget<DanmakuOverlay>(overlay).items.single.text, '实时弹幕');
+    expect(
+      find.descendant(of: overlay, matching: find.byType(CustomPaint)),
+      findsOneWidget,
+    );
+    await tap(tester, find.byTooltip('关闭弹幕'));
+    expect(overlay, findsNothing);
+    await tester.sendKeyEvent(LogicalKeyboardKey.keyD);
+    await tester.pumpAndSettle();
+    expect(overlay, findsOneWidget);
+    await tap(tester, find.byTooltip('锁屏'));
+    await tester.sendKeyEvent(LogicalKeyboardKey.keyD);
+    await tester.pumpAndSettle();
+    expect(overlay, findsOneWidget);
+    await tap(tester, find.byTooltip('解锁'));
+    await tap(tester, find.byTooltip('弹幕设置'));
+    await tester.ensureVisible(find.text('75%'));
+    await tap(tester, find.text('75%'));
+    await tester.ensureVisible(find.text('载入演示弹幕'));
+    await tester.tap(find.text('载入演示弹幕'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 600));
+    expect(tester.widget<DanmakuOverlay>(overlay).items.first.text, '前方高能');
+    await tap(tester, find.byTooltip('暂停'));
+    await tap(tester, find.byTooltip('弹幕设置'));
+    await tap(tester, find.text('清空当前弹幕'));
+    expect(overlay, findsNothing);
+    await tap(tester, find.text('超清'));
+    expect(find.textContaining('离线预览'), findsOneWidget);
+    await tap(tester, find.text(Anime4kPreset.modeA.label));
+    final db = container.read(appDatabaseProvider);
+    await db.flush();
+    final prefs = (await LocalBackup.read(db)).prefs;
+    expect(prefs.danmaku.areaRatio, .75);
+    expect(prefs.anime4kPreset, Anime4kPreset.modeA);
+    expect(tester.takeException(), isNull);
+  });
+  testWidgets('M2-B 设置超清、混合源导入搜索聚类、选集解析、播放中热切换', (tester) async {
+    tester.view.physicalSize = const Size(360, 640);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    final engines = <FakePlaybackEngine>[];
+    final requests = <Uri>[];
+    bool dynamicPage = false;
+    await tester.pumpWidget(
+      offlineApp((r) {
+        if (r.uri.host != 'rules.example.test') return catalogResponse(r);
+        requests.add(r.uri);
+        return ResponseBody.fromString(switch (r.uri.path) {
+          '/search' => searchPage,
+          '/detail' => detailPage,
+          '/play' =>
+            dynamicPage
+                ? '<script></script>'
+                : '<video src="https://media.example.test/v.m3u8"></video>',
+          _ => '',
+        }, 200);
+      }, engines),
+    );
+    await tester.pumpAndSettle();
+    final container = ProviderScope.containerOf(
+      tester.element(find.byType(GemiNekoApp)),
+      listen: false,
+    );
+    await tap(tester, find.text('设置'));
+    await tester.scrollUntilVisible(
+      find.text('Anime4K 超清'),
+      180,
+      scrollable: find.byType(Scrollable).first,
+    );
+    await Scrollable.ensureVisible(
+      tester.element(find.text('Anime4K 超清')),
+      alignment: 0.4,
+    );
+    await tester.pumpAndSettle();
+    await tap(tester, find.text('Anime4K 超清'));
+    await tap(tester, find.text(Anime4kPreset.modeB.label));
+    await tap(tester, find.text('发现'));
+    await tap(tester, find.text('导入外部片源'));
+    await tester.enterText(
+      find.byType(TextField),
+      jsonEncode([
+        sampleRule(),
+        {'name': '甲站', 'api': 'https://a.example.test/vod'},
+      ]),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('MacCMS'), findsOneWidget);
+    await tester.ensureVisible(find.text('解析并载入'));
+    await tap(tester, find.text('解析并载入'));
+    await tap(tester, find.text('片库'));
+    await tap(tester, find.widgetWithText(FilterChip, '规则甲'));
+    expect(find.textContaining('该源为 Kazumi'), findsOneWidget);
+    expect(requests, isEmpty);
+    await tap(tester, find.byTooltip('搜索'));
+    await tester.enterText(find.byType(TextField), '星河');
+    await tester.pump();
+    await tap(tester, find.text('全源并发搜片'));
+    await tap(tester, find.text('2 源'));
+    await tap(tester, find.widgetWithText(ChoiceChip, '规则甲'));
+    await tap(tester, find.byTooltip('收藏'));
+    await tester.ensureVisible(find.text('第一话'));
+    await tap(tester, find.text('第一话'));
+    expect(requests.map((u) => u.path), ['/search', '/detail', '/play']);
+    final proxy = container.read(hlsLocalProxyProvider) as WidgetProxy;
+    expect(
+      proxy.upstreamFor(engines.single.url),
+      'https://media.example.test/v.m3u8',
+    );
+    expect(engines.single.presets, [Anime4kPreset.modeB]);
+    await tap(tester, find.text('超清'));
+    await tap(tester, find.text(Anime4kPreset.modeC.label));
+    expect(engines.single.presets, [Anime4kPreset.modeB, Anime4kPreset.modeC]);
+    expect(engines.single.calls.where((c) => c == 'open'), hasLength(1));
+    final db = container.read(appDatabaseProvider);
+    await db.flush();
+    final backup = await LocalBackup.read(db);
+    expect(backup.prefs.anime4kPreset, Anime4kPreset.modeC);
+    expect(backup.favorites.single.itemKey, backup.history.single.itemKey);
+    dynamicPage = true;
+    await tap(tester, find.widgetWithText(ChoiceChip, '线路1'));
+    expect(find.textContaining('需要浏览器动态嗅探'), findsOneWidget);
+    expect(find.text('切换其他片源'), findsOneWidget);
+    await tap(tester, find.text('切换下一线路'));
+    expect(engines.last.url?.path, '/direct.mp4');
+    expect(engines.last.presets.single, Anime4kPreset.modeC);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('M2-B MacCMS 切入首条动态次条直链 Kazumi 自动选直链，超清失败与异步竞态准确降级', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(390, 844);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    final engines = <FakePlaybackEngine>[];
+    bool failModeC = true;
+    Completer<void>? delayModeA;
+    final db = AppDatabase.memory();
+    final client = MacCmsClient(
+      dio: mockDio((r) {
+        if (r.uri.host == 'rules.example.test') {
+          return ResponseBody.fromString(switch (r.uri.path) {
+            '/search' => searchPage,
+            '/detail' => detailPage,
+            '/play' => '<script></script>', // 线路 1 为动态网页
+            _ => '',
+          }, 200);
+        }
+        return catalogResponse(r);
+      }),
+    );
+    addTearDown(() async {
+      client.close();
+      await db.close();
+    });
+    final metadata = mockDio((_) => ResponseBody.fromString('', 503));
+    addTearDown(() => metadata.close(force: true));
+
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          appDatabaseProvider.overrideWithValue(db),
+          macCmsClientProvider.overrideWithValue(client),
+          metadataDioProvider.overrideWithValue(metadata),
+          hlsLocalProxyProvider.overrideWith((ref) {
+            final proxy = WidgetProxy();
+            ref.onDispose(() => unawaited(proxy.close()));
+            return proxy;
+          }),
+          playbackEngineFactoryProvider.overrideWithValue(() {
+            final engine = FakePlaybackEngine(
+              autoFirstFrame: true,
+              onSetAnime4kPreset: (preset) async {
+                if (preset == Anime4kPreset.modeA && delayModeA != null) {
+                  final pending = delayModeA!;
+                  delayModeA = null;
+                  await pending.future;
+                }
+                if (preset == Anime4kPreset.modeC && failModeC) {
+                  throw const FormatException('超清滤镜未能生效，已回退原生画面');
+                }
+              },
+            );
+            engines.add(engine);
+            return engine;
+          }),
+        ],
+        child: const GemiNekoApp(),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    // 导入 MacCMS 甲站 + Kazumi 规则甲（线路 1 动态网页、线路 2 MP4 直链）
+    await tap(tester, find.text('导入外部片源'));
+    await tester.enterText(
+      find.byType(TextField),
+      jsonEncode([
+        {'name': '甲站', 'api': 'https://a.example.test/vod'},
+        sampleRule(),
+      ]),
+    );
+    await tester.pumpAndSettle();
+    await tester.ensureVisible(find.text('解析并载入'));
+    await tap(tester, find.text('解析并载入'));
+
+    // 搜索进入甲站播放并确认播放
+    await tap(tester, find.byTooltip('搜索'));
+    await tester.enterText(find.byType(TextField), '星河');
+    await tester.pump();
+    await tap(tester, find.text('全源并发搜片'));
+    await tap(tester, find.text('2 源'));
+    await tap(tester, find.text('第1集'));
+    final first = engines.single;
+    first.positions.add(const Duration(seconds: 5));
+    await tester.pump();
+    expect(first.openedHeaders, isEmpty);
+
+    // 切源至规则甲：自动跳过动态线路 1，直接选中直链 MP4 线路 2 播放成功
+    await tap(tester, find.widgetWithText(ChoiceChip, '规则甲'));
+    final switched = engines.last;
+    expect(switched.url?.path, '/direct.mp4');
+    expect(switched.openedHeaders?['Referer'], 'https://rules.example.test/');
+    switched.positions.add(const Duration(seconds: 6));
+    await tester.pump();
+
+    // 超清异步竞态（modeA 延迟返回不覆盖后发 modeB）
+    final container = ProviderScope.containerOf(
+      tester.element(find.byType(GemiNekoApp)),
+      listen: false,
+    );
+    final modeAGate = Completer<void>();
+    delayModeA = modeAGate;
+    container
+        .read(playerPrefsProvider.notifier)
+        .setAnime4kPreset(Anime4kPreset.modeA);
+    await tester.pump();
+    container
+        .read(playerPrefsProvider.notifier)
+        .setAnime4kPreset(Anime4kPreset.modeB);
+    await tester.pump();
+    modeAGate.complete();
+    await tester.pump();
+    await tester.pump();
+    if (find.text('超清').evaluate().isEmpty) {
+      await tester.tap(find.byKey(const Key('player-screen')));
+      await tester.pump();
+    }
+    await tap(tester, find.text('超清'));
+    expect(
+      find.textContaining('当前实际生效：${Anime4kPreset.modeB.label}'),
+      findsOneWidget,
+    );
+
+    // 切至 modeC 模拟失败：UI 降级为原生画面，并在抽屉提供降级至模式 A 恢复入口
+    await tap(tester, find.text(Anime4kPreset.modeC.label));
+    expect(switched.presets.last, Anime4kPreset.off);
+    if (find.text('超清').evaluate().isEmpty) {
+      await tester.tap(find.byKey(const Key('player-screen')));
+      await tester.pump();
+    }
+    await tap(tester, find.text('超清'));
+    expect(
+      find.textContaining('当前实际生效：${Anime4kPreset.off.label}'),
+      findsOneWidget,
+    );
+    expect(find.text('降级至模式 A'), findsOneWidget);
+    await tap(tester, find.text('降级至模式 A'));
+    expect(switched.presets.last, Anime4kPreset.modeA);
+
+    // 模拟运行时 shader 编译错误事件：自动降级卸载
+    switched.shaderErrors.add('超清着色器编译失败，已自动回退原生画面');
+    await tester.pump();
+    await tester.pump();
+    expect(switched.presets.last, Anime4kPreset.off);
+    expect(tester.takeException(), isNull);
+  });
 
   testWidgets('M2 番剧按星期切换、刷新失败回退缓存，空源引导与导入后自动搜片', (tester) async {
     int calls = 0, searches = 0;
@@ -1749,7 +2091,16 @@ void main() {
 
         await tap(tester, find.text('设置'));
         final Finder settingsList = find.byType(ListView).first;
-        for (int step = 0; step < 5; step++) {
+        final scroll = tester.state<ScrollableState>(
+          find
+              .descendant(of: settingsList, matching: find.byType(Scrollable))
+              .first,
+        );
+        for (
+          int step = 0;
+          step < 12 && scroll.position.extentAfter > 0;
+          step++
+        ) {
           await tester.drag(settingsList, const Offset(0, -300));
           await tester.pumpAndSettle();
         }

@@ -9,12 +9,19 @@ void main() {
   late HttpServer upstream;
   late HttpClient client;
   late String base;
+  final forwarded = <(String?, String?, String?)>[];
   setUp(() async {
     proxy = HlsLocalProxy(maxPlaylistBytes: 512);
     client = HttpClient();
     upstream = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
     base = 'http://127.0.0.1:${upstream.port}';
+    forwarded.clear();
     upstream.listen((r) async {
+      forwarded.add((
+        r.headers.value('User-Agent'),
+        r.headers.value('Referer'),
+        r.headers.value('Cookie'),
+      ));
       final res = r.response;
       switch (r.uri.path) {
         case '/master.m3u8':
@@ -97,6 +104,24 @@ last.ts
     expect(newUrl, isNot(oldUrl));
   });
 
+  test('规则源请求头白名单仅在内存传递至主清单和子清单', () async {
+    await proxy.start();
+    final url = proxy.buildProxyUrl(
+      '$base/master.m3u8',
+      headers: {
+        'User-Agent': 'LocalTest',
+        'Referer': '$base/',
+        'Cookie': 'ignored',
+      },
+    );
+    final (_, master) = await get(url);
+    await get(master.trim().split('\n').last);
+    expect(forwarded, [
+      ('LocalTest', '$base/', null),
+      ('LocalTest', '$base/', null),
+    ]);
+    expect(url, isNot(contains('LocalTest')));
+  });
   test('主清单转发不透明子清单并透传 requestId，输出广告移除区间并补齐隐式 IV', () async {
     await proxy.start();
     final root = '$base/master.m3u8';
@@ -135,7 +160,9 @@ last.ts
 
     final next = proxy.statsStream.first;
     final guard = '$base/guard.m3u8';
-    final (_, body) = await get(proxy.buildProxyUrl(guard, requestId: 'req-43'));
+    final (_, body) = await get(
+      proxy.buildProxyUrl(guard, requestId: 'req-43'),
+    );
     expect(body, contains('$base/ads/one.ts'));
     final guardStats = await next;
     expect(guardStats.guardAborted, isTrue);

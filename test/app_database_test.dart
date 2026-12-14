@@ -1,5 +1,10 @@
 import 'dart:convert';
 
+import 'package:gemineko_app/core/anime4k_preset.dart';
+import 'package:gemineko_app/core/danmaku/danmaku_model.dart';
+
+import 'kazumi_fixture.dart';
+
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:gemineko_app/app/app_state.dart';
@@ -49,6 +54,54 @@ void main() {
   });
   ProviderContainer scope() =>
       ProviderContainer(overrides: [appDatabaseProvider.overrideWithValue(db)]);
+  test('两种协议同地址独立存储，规则、弹幕及超清经 Drift 与 v1 备份往返', () async {
+    final scope1 = scope();
+    addTearDown(scope1.dispose);
+    await scope1.read(localDataProvider.future);
+    final rule = SubscriptionParser.parseRaw(
+      jsonEncode(sampleRule(site.apiUrl)),
+    ).sites.single;
+    scope1.read(importedSourcesProvider.notifier)
+      ..importSites([site, rule])
+      ..importSites([rule]);
+    final config = DanmakuConfig(
+      showTop: false,
+      fontSize: 24,
+      blockKeywords: ['剧透'],
+    );
+    scope1.read(playerPrefsProvider.notifier)
+      ..setDanmaku(config)
+      ..setAnime4kPreset(Anime4kPreset.modeC);
+    await db.flush();
+    final original = await LocalBackup.read(db);
+    expect(original.sources, hasLength(2));
+    final raw = LocalBackupCodec.exportJson(original);
+    final data = LocalBackupCodec.importJson(raw);
+    await data.restore(db);
+    final restored = await LocalBackup.read(db);
+    expect(ManagedSource.fromRow(restored.sources.last).site, rule);
+    expect(restored.prefs.danmaku.toJson(), config.toJson());
+    expect(restored.prefs.anime4kPreset, Anime4kPreset.modeC);
+    final legacy = jsonDecode(raw);
+    legacy['sources'].last['rulesJson'] = '{}';
+    expect(
+      () => LocalBackupCodec.importJson(jsonEncode(legacy)),
+      throwsFormatException,
+    );
+    legacy['sources'].removeLast();
+    legacy['sources'].first
+      ..remove('protocol')
+      ..remove('rulesJson');
+    legacy['player']
+      ..remove('danmaku')
+      ..remove('anime4kPreset');
+    final old = LocalBackupCodec.importJson(jsonEncode(legacy));
+    expect(old.sources.single.protocol, 'maccms');
+    expect(old.sources.single.rulesJson, isEmpty);
+    expect(old.prefs.anime4kPreset, Anime4kPreset.off);
+    expect(old.prefs.danmaku.toJson(), DanmakuConfig().toJson());
+  });
+
   test('首次迁移创建五张空表，读写更新与删除', () async {
     expect(
       (await db.customSelect('PRAGMA user_version').getSingle()).read<int>(
@@ -223,14 +276,19 @@ void main() {
       '{"apis":[{"name":"旧站","api":"https://old.example.test/api.php/provide/vod"}]}',
     ).sites;
     container.read(importedSourcesProvider.notifier).importSites(firstSite);
-    final String oldKey =
-        container.read(importedSourcesProvider).single.site.sourceKey;
+    final String oldKey = container
+        .read(importedSourcesProvider)
+        .single
+        .site
+        .sourceKey;
     expect(oldKey, 's1');
 
     // 为旧站写入收藏与观看历史
-    container.read(watchHistoryProvider.notifier).save(
-      row.copyWith(itemKey: '$oldKey:42', sourceKey: oldKey, vodId: '42'),
-    );
+    container
+        .read(watchHistoryProvider.notifier)
+        .save(
+          row.copyWith(itemKey: '$oldKey:42', sourceKey: oldKey, vodId: '42'),
+        );
     container.read(importedSourcesProvider.notifier).removeSource(oldKey);
     expect(container.read(importedSourcesProvider), isEmpty);
 
@@ -239,8 +297,9 @@ void main() {
       '{"apis":[{"name":"新站","api":"https://new.example.test/api.php/provide/vod"}]}',
     ).sites;
     container.read(importedSourcesProvider.notifier).importSites(secondSite);
-    final ManagedSource importedNew =
-        container.read(importedSourcesProvider).single;
+    final ManagedSource importedNew = container
+        .read(importedSourcesProvider)
+        .single;
     expect(importedNew.site.sourceKey, isNot(oldKey));
     expect(importedNew.site.name, '新站');
   });
@@ -266,16 +325,36 @@ void main() {
           name: '备用MP4',
           m3u8: false,
           episodes: const [
-            PlayEpisode(ordinal: 1, title: '第1集', url: 'https://v.example.test/1.mp4', kind: 'mp4'),
+            PlayEpisode(
+              ordinal: 1,
+              title: '第1集',
+              url: 'https://v.example.test/1.mp4',
+              kind: 'mp4',
+            ),
           ],
         ),
         PlayLine(
           name: '蓝光M3U8',
           m3u8: true,
           episodes: const [
-            PlayEpisode(ordinal: 1, title: 'SP特别篇', url: 'https://v.example.test/sp.m3u8', kind: 'hls'),
-            PlayEpisode(ordinal: 2, title: '第1集', url: 'https://v.example.test/1.m3u8', kind: 'hls'),
-            PlayEpisode(ordinal: 3, title: '第2集', url: 'https://v.example.test/2.m3u8', kind: 'hls'),
+            PlayEpisode(
+              ordinal: 1,
+              title: 'SP特别篇',
+              url: 'https://v.example.test/sp.m3u8',
+              kind: 'hls',
+            ),
+            PlayEpisode(
+              ordinal: 2,
+              title: '第1集',
+              url: 'https://v.example.test/1.m3u8',
+              kind: 'hls',
+            ),
+            PlayEpisode(
+              ordinal: 3,
+              title: '第2集',
+              url: 'https://v.example.test/2.m3u8',
+              kind: 'hls',
+            ),
           ],
         ),
       ],

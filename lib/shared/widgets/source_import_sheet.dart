@@ -63,8 +63,9 @@ class _SourceSheetState extends ConsumerState<_SourceSheet>
       error = null;
       result = null;
       try {
-        final SubscriptionParseResult parsed =
-            SubscriptionParser.parseRaw(value);
+        final SubscriptionParseResult parsed = SubscriptionParser.parseRaw(
+          value,
+        );
         result = parsed;
         if (parsed.sites.isEmpty) {
           error = parsed.rejected.isEmpty
@@ -129,7 +130,7 @@ class _SourceSheetState extends ConsumerState<_SourceSheet>
               ],
             ),
             const Text(
-              '支持 MoonTV、TVBox、LibreTV 和 Base58。\n相同地址会更新并保留启停状态，重名标识自动区分，退出应用后清空。',
+              '支持 MoonTV、TVBox、LibreTV、Kazumi 规则及 Base58 / Base64。\n相同地址会更新并保留启停状态，重名标识自动区分，保存在本机。',
             ),
             const SizedBox(height: 16),
             TextField(
@@ -156,9 +157,7 @@ class _SourceSheetState extends ConsumerState<_SourceSheet>
                           liveRegion: true,
                           child: Text(
                             error ??
-                                (result == null
-                                    ? '仅在本机解析，不发送网络请求。'
-                                    : report),
+                                (result == null ? '仅在本机解析，不发送网络请求。' : report),
                             style: TextStyle(
                               color: error == null
                                   ? null
@@ -178,6 +177,35 @@ class _SourceSheetState extends ConsumerState<_SourceSheet>
                         ),
                     ],
                   ),
+                  if (result != null && result!.sites.isNotEmpty)
+                    ConstrainedBox(
+                      constraints: const BoxConstraints(maxHeight: 108),
+                      child: ListView.builder(
+                        shrinkWrap: true,
+                        itemCount: result!.sites.length,
+                        itemBuilder: (_, i) {
+                          final site = result!.sites[i];
+                          return Row(
+                            children: [
+                              Chip(
+                                visualDensity: VisualDensity.compact,
+                                label: Text(
+                                  site.isKazumi ? 'Kazumi' : 'MacCMS',
+                                ),
+                              ),
+                              const SizedBox(width: 8),
+                              Expanded(
+                                child: Text(
+                                  site.name,
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                ),
+                              ),
+                            ],
+                          );
+                        },
+                      ),
+                    ),
                   if (showRejectedDetails &&
                       result != null &&
                       result!.rejected.isNotEmpty)
@@ -187,9 +215,8 @@ class _SourceSheetState extends ConsumerState<_SourceSheet>
                       constraints: const BoxConstraints(maxHeight: 120),
                       decoration: BoxDecoration(
                         borderRadius: BorderRadius.circular(12),
-                        color: Theme.of(
-                          context,
-                        ).colorScheme.errorContainer.withValues(alpha: 0.35),
+                        color: Theme.of(context).colorScheme.errorContainer
+                            .withValues(alpha: 0.35),
                       ),
                       child: SingleChildScrollView(
                         child: Column(

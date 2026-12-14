@@ -5,6 +5,8 @@ import 'package:dio/dio.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
+import '../core/danmaku/danmaku_model.dart';
+import '../core/anime4k_preset.dart';
 import '../core/hls/hls_local_proxy.dart';
 import '../core/network/dio_factory.dart';
 import '../data/backup/local_backup.dart';
@@ -55,6 +57,8 @@ class ManagedSource {
       sourceKey: row.sourceKey,
       name: row.name,
       apiUrl: row.apiUrl,
+      protocol: row.protocol,
+      rulesJson: row.rulesJson,
       detailUrl: row.detailUrl,
       isAdult: row.isAdult,
     ),
@@ -70,8 +74,8 @@ class ManagedSource {
     apiUrl: site.apiUrl,
     detailUrl: site.detailUrl,
     isAdult: site.isAdult,
-    protocol: 'maccms',
-    rulesJson: '',
+    protocol: site.protocol,
+    rulesJson: site.rulesJson,
     priority: priority,
     enabled: enabled,
     lastStatus: lastStatus,
@@ -218,7 +222,7 @@ class ImportedSourcesController extends Notifier<List<ManagedSource>> {
     final current = ref.read(sourceCheckProgressProvider);
     if (current.done < current.total || state.isEmpty) return;
     final sites = state.map((s) => s.site).toList();
-    final client = ref.read(macCmsClientProvider);
+    final client = ref.read(cinemaAggregatorProvider);
     final token = _checks = CancelToken();
     int done = 0;
     progress.update(0, sites.length);
@@ -260,12 +264,12 @@ class ImportedSourcesController extends Notifier<List<ManagedSource>> {
   }
 
   /// 合并导入解析出的外部片源：
-  /// 1. 同一规范化 apiUrl 视为同一站点，更新元数据并保留用户原有的启停与测活状态；
-  /// 2. 不同 apiUrl 若碰巧生成了同名 sourceKey（如多批次无 key 的 LibreTV 站点均生成 `s1`），
+  /// 1. 同协议且规范化 URL 相同 视为同一站点，更新元数据并保留用户原有的启停与测活状态；
+  /// 2. 不同身份若碰巧生成了同名 sourceKey（如多批次无 key 的 LibreTV 站点均生成 `s1`），
   ///    自动追加递增后缀区分，避免覆盖无关片源。
   void importSites(List<ParsedSourceSite> sites) {
     final List<ManagedSource> merged = List<ManagedSource>.of(state);
-    final Map<String, int> indexByUrl = <String, int>{};
+    final Map<String, int> indexByIdentity = <String, int>{};
     // 保护当前片源以及仍被收藏和观看历史引用的 sourceKey，防止删源后新站点复用旧标识造成串源。
     final Set<String> usedKeys = <String>{
       for (final Favorite fav in ref.read(favoritesProvider)) fav.sourceKey,
@@ -274,13 +278,13 @@ class ImportedSourcesController extends Notifier<List<ManagedSource>> {
     };
 
     for (int i = 0; i < merged.length; i++) {
-      indexByUrl[_normalizeApiUrl(merged[i].site.apiUrl)] = i;
+      indexByIdentity[merged[i].site.identity] = i;
       usedKeys.add(merged[i].site.sourceKey);
     }
 
     for (final ParsedSourceSite incoming in sites) {
-      final String normUrl = _normalizeApiUrl(incoming.apiUrl);
-      final int? existingIdx = indexByUrl[normUrl];
+      final String identity = incoming.identity;
+      final int? existingIdx = indexByIdentity[identity];
       if (existingIdx != null) {
         final ManagedSource prev = merged[existingIdx];
         merged[existingIdx] = prev.copyWith(
@@ -288,6 +292,8 @@ class ImportedSourcesController extends Notifier<List<ManagedSource>> {
             sourceKey: prev.site.sourceKey,
             name: incoming.name,
             apiUrl: incoming.apiUrl,
+            protocol: incoming.protocol,
+            rulesJson: incoming.rulesJson,
             detailUrl: incoming.detailUrl,
             isAdult: incoming.isAdult,
           ),
@@ -308,19 +314,16 @@ class ImportedSourcesController extends Notifier<List<ManagedSource>> {
               sourceKey: uniqueKey,
               name: incoming.name,
               apiUrl: incoming.apiUrl,
+              protocol: incoming.protocol,
+              rulesJson: incoming.rulesJson,
               detailUrl: incoming.detailUrl,
               isAdult: incoming.isAdult,
             );
-      indexByUrl[normUrl] = merged.length;
+      indexByIdentity[identity] = merged.length;
       merged.add(ManagedSource(site: storedSite));
     }
 
     _save(List<ManagedSource>.unmodifiable(merged));
-  }
-
-  static String _normalizeApiUrl(String apiUrl) {
-    final String norm = SubscriptionParser.normalizeSourceApiUrl(apiUrl);
-    return norm.isEmpty ? apiUrl.trim() : norm;
   }
 
   void toggleEnabled(String sourceKey) {
@@ -363,6 +366,11 @@ class PlayerPrefsController extends Notifier<PlayerAndNetworkPrefs> {
       ),
     );
   }
+
+  void setAnime4kPreset(Anime4kPreset preset) =>
+      _save(state.copyWith(anime4kPreset: preset));
+  void setDanmaku(DanmakuConfig config) =>
+      _save(state.copyWith(danmaku: config));
 
   void setSkipIntroSeconds(int seconds) {
     if (seconds < 0) throw ArgumentError.value(seconds);

@@ -2,6 +2,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 import 'package:material_ui/material_ui.dart';
 
+import '../player/player_effects_sheet.dart';
 import '../../core/network/bounded_http.dart';
 import '../../data/sync/webdav_sync.dart';
 import '../../protocols/metadata/tmdb_client.dart';
@@ -70,7 +71,7 @@ class SettingsPage extends ConsumerWidget {
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     Text(
-                      source.site.sourceKey,
+                      '${source.site.isKazumi ? 'Kazumi' : 'MacCMS'} · ${source.site.sourceKey}',
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
                     ),
@@ -137,6 +138,24 @@ class SettingsPage extends ConsumerWidget {
               ),
             ),
             const _Heading('播放与网络分流'),
+            ListTile(
+              contentPadding: EdgeInsets.zero,
+              title: const Text('Anime4K 超清'),
+              subtitle: Text(prefs.anime4kPreset.label),
+              trailing: const Icon(Icons.chevron_right),
+              onTap: () => showAnime4kSheet(context),
+            ),
+            ListTile(
+              contentPadding: EdgeInsets.zero,
+              title: const Text('弹幕默认偏好'),
+              subtitle: Text(
+                prefs.danmaku.enabled
+                    ? '开启 · 字号 ${prefs.danmaku.fontSize.round()} · 透明度 ${(prefs.danmaku.opacity * 100).round()}%'
+                    : '关闭',
+              ),
+              trailing: const Icon(Icons.chevron_right),
+              onTap: () => showDanmakuSheet(context),
+            ),
             const Wrap(
               spacing: 14,
               crossAxisAlignment: WrapCrossAlignment.center,

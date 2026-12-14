@@ -109,7 +109,12 @@ class _DiscoverPageState extends ConsumerState<DiscoverPage> {
                       padding: EdgeInsets.fromLTRB(16, 0, 16, 20),
                       sliver: _TmdbCatalog(),
                     ),
-                  if (current != null)
+                  if (current != null && enabled.every((s) => s.site.isKazumi))
+                    const SliverPadding(
+                      padding: EdgeInsets.all(16),
+                      sliver: SliverToBoxAdapter(child: Text('请使用右上角搜索查找番剧')),
+                    )
+                  else if (current != null)
                     ..._buildLatestSlivers(
                       context,
                       ref,
@@ -183,6 +188,8 @@ class _DiscoverPageState extends ConsumerState<DiscoverPage> {
                     'TVBox',
                     'LibreTV',
                     'Base58',
+                    'Base64',
+                    'Kazumi',
                   ])
                     Container(
                       padding: const EdgeInsets.symmetric(
@@ -320,7 +327,7 @@ final _latestProvider = StreamProvider.autoDispose<_Feed>((ref) async* {
   );
   final enabled = ref
       .read(importedSourcesProvider)
-      .where((s) => s.enabled)
+      .where((s) => s.enabled && !s.site.isKazumi)
       .toList();
   // 同等测活结果保留导入顺序，未测活排在已知可用源之后。
   final ranked = enabled.indexed.toList()

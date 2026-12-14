@@ -1,6 +1,12 @@
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:gemineko_app/protocols/maccms/subscription_parser.dart';
+import 'package:gemineko_app/core/anime4k_preset.dart';
+import 'package:gemineko_app/core/danmaku/danmaku_model.dart';
+
+import 'kazumi_fixture.dart';
+
 import 'package:drift/drift.dart' show driftRuntimeOptions;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:gemineko_app/app/app_state.dart';
@@ -128,6 +134,59 @@ void main() {
         ),
       );
     }
+  });
+
+  test('双端同步同址异协议片源和播放偏好，旧快照回落默认值', () async {
+    final rule = SubscriptionParser.parseRaw(
+      jsonEncode(sampleRule(site.apiUrl)),
+    ).sites.single;
+    final kazumi = ManagedSource(site: rule).toRow(1);
+    final older = jsonDecode(SyncSnapshot(data()).encode());
+    older['player']
+      ..remove('danmaku')
+      ..remove('anime4kPreset');
+    older['sources'].single
+      ..remove('protocol')
+      ..remove('rulesJson');
+    remote = jsonEncode(older);
+    await client.sync(a);
+    final legacy = await LocalBackup.read(a);
+    expect(legacy.sources.single.protocol, 'maccms');
+    expect(legacy.prefs.anime4kPreset, Anime4kPreset.off);
+    expect(legacy.prefs.danmaku.enabled, isTrue);
+    await b.replaceAllSources([kazumi.toCompanion(false)]);
+    Future<void> change(AppDatabase db, int at, Anime4kPreset preset) async {
+      await db.putSetting(
+        'player',
+        jsonEncode(
+          LocalBackupCodec.playerJson(
+            PlayerAndNetworkPrefs(
+              anime4kPreset: preset,
+              danmaku: DanmakuConfig(blockKeywords: [preset.name]),
+            ),
+          ),
+        ),
+        updatedAt: at,
+      );
+      await client.sync(db);
+    }
+
+    await change(b, 100, Anime4kPreset.modeA);
+    await client.sync(a);
+    final result = await LocalBackup.read(a);
+    expect(result.sources, hasLength(2));
+    expect(
+      result.sources.singleWhere((s) => s.protocol == 'kazumi').rulesJson,
+      rule.rulesJson,
+    );
+    expect(result.prefs.anime4kPreset, Anime4kPreset.modeA);
+    expect(result.prefs.danmaku.blockKeywords, ['modeA']);
+    await change(a, 200, Anime4kPreset.modeB);
+    await client.sync(b);
+    final back = await LocalBackup.read(b);
+    expect(back.prefs.anime4kPreset, Anime4kPreset.modeB);
+    expect(back.prefs.danmaku.blockKeywords, ['modeB']);
+    expect(back.sources, hasLength(2));
   });
 
   test('首次 404 逐级建目录，重入串行化，备份与远端文件均隔离凭据', () async {
@@ -328,10 +387,10 @@ void main() {
       );
     }
     // 中文/Unicode 目录路径被正确解析并支持同步
-    expect(
-      const WebDavSettings(remoteDir: '/个人文件/影音备份').directories,
-      ['个人文件', '影音备份'],
-    );
+    expect(const WebDavSettings(remoteDir: '/个人文件/影音备份').directories, [
+      '个人文件',
+      '影音备份',
+    ]);
   });
 
   test('同标识不同 API 冲突对称拆分且不丢失收藏历史；路径大小写语义不误合并', () {
@@ -353,10 +412,21 @@ void main() {
         prefs: data().prefs,
         sources: [sA],
         favorites: [
-          fav.copyWith(sourceKey: 's1', itemKey: 's1:1', title: '作品甲', updatedAt: 100),
+          fav.copyWith(
+            sourceKey: 's1',
+            itemKey: 's1:1',
+            title: '作品甲',
+            updatedAt: 100,
+          ),
         ],
         history: [
-          row.copyWith(sourceKey: 's1', itemKey: 's1:1', title: '作品甲', positionMs: 11, updatedAt: 100),
+          row.copyWith(
+            sourceKey: 's1',
+            itemKey: 's1:1',
+            title: '作品甲',
+            positionMs: 11,
+            updatedAt: 100,
+          ),
         ],
       ),
     );
@@ -366,10 +436,21 @@ void main() {
         prefs: data().prefs,
         sources: [sB],
         favorites: [
-          fav.copyWith(sourceKey: 's1', itemKey: 's1:1', title: '作品乙', updatedAt: 200),
+          fav.copyWith(
+            sourceKey: 's1',
+            itemKey: 's1:1',
+            title: '作品乙',
+            updatedAt: 200,
+          ),
         ],
         history: [
-          row.copyWith(sourceKey: 's1', itemKey: 's1:1', title: '作品乙', positionMs: 22, updatedAt: 200),
+          row.copyWith(
+            sourceKey: 's1',
+            itemKey: 's1:1',
+            title: '作品乙',
+            positionMs: 22,
+            updatedAt: 200,
+          ),
         ],
       ),
     );
@@ -379,17 +460,18 @@ void main() {
     expect(mergedAB.data.sources, hasLength(2));
     expect(mergedAB.data.favorites, hasLength(2));
     expect(mergedAB.data.history, hasLength(2));
-    expect(
-      mergedAB.data.favorites.map((f) => f.title).toSet(),
-      {'作品甲', '作品乙'},
-    );
+    expect(mergedAB.data.favorites.map((f) => f.title).toSet(), {'作品甲', '作品乙'});
     // 路径大小写不同的同一主机接口不被误判为同一 URL
     final caseA = SyncSnapshot(
       LocalBackup(
         theme: data().theme,
         prefs: data().prefs,
         sources: [
-          source.copyWith(sourceKey: 'k1', apiUrl: 'https://same.example.test/API/Vod', updatedAt: 10),
+          source.copyWith(
+            sourceKey: 'k1',
+            apiUrl: 'https://same.example.test/API/Vod',
+            updatedAt: 10,
+          ),
         ],
         favorites: const [],
         history: const [],
@@ -400,13 +482,119 @@ void main() {
         theme: data().theme,
         prefs: data().prefs,
         sources: [
-          source.copyWith(sourceKey: 'k2', apiUrl: 'https://same.example.test/api/vod', updatedAt: 20),
+          source.copyWith(
+            sourceKey: 'k2',
+            apiUrl: 'https://same.example.test/api/vod',
+            updatedAt: 20,
+          ),
         ],
         favorites: const [],
         history: const [],
       ),
     );
     expect(SyncMerger.merge(caseA, caseB).data.sources, hasLength(2));
+  });
+
+  Future<void> seed(
+    AppDatabase db,
+    String key, {
+    required bool kazumi,
+    int time = 10,
+  }) async {
+    final base = kazumi
+        ? ManagedSource(
+            site: SubscriptionParser.parseRaw(
+              jsonEncode(sampleRule(site.apiUrl)),
+            ).sites.single,
+          ).toRow(1)
+        : source;
+    final title = kazumi ? '规则作品' : '接口作品';
+    await SyncSnapshot(
+      LocalBackup(
+        theme: data().theme,
+        prefs: data().prefs,
+        sources: [base.copyWith(sourceKey: key, updatedAt: time)],
+        favorites: [
+          fav.copyWith(
+            sourceKey: key,
+            itemKey: '$key:1',
+            title: title,
+            updatedAt: time,
+          ),
+        ],
+        history: [
+          row.copyWith(
+            sourceKey: key,
+            itemKey: '$key:1',
+            title: title,
+            updatedAt: time,
+          ),
+        ],
+      ),
+    ).apply(db);
+  }
+
+  AppDatabase thirdDevice() {
+    final previous = driftRuntimeOptions.dontWarnAboutMultipleDatabases;
+    driftRuntimeOptions.dontWarnAboutMultipleDatabases = true;
+    final c = AppDatabase.memory();
+    driftRuntimeOptions.dontWarnAboutMultipleDatabases = previous;
+    addTearDown(c.close);
+    return c;
+  }
+
+  Future<void> verifyMac(AppDatabase db, String key) async {
+    final result = await LocalBackup.read(db);
+    expect(result.sources.single.protocol, 'maccms');
+    expect(result.sources.single.sourceKey, key);
+    expect(
+      result.favorites.singleWhere((f) => f.itemKey == '$key:1').title,
+      '接口作品',
+    );
+    expect(
+      result.history.singleWhere((h) => h.itemKey == '$key:1').title,
+      '接口作品',
+    );
+    expect((await db.loadTombstones())['sources'], isNot(contains(key)));
+  }
+
+  test('三端同址别名被其他协议复用，删除规范源不误删新源及关联记录', () async {
+    final c = thirdDevice();
+    await seed(a, 'a', kazumi: true);
+    await seed(b, 'b', kazumi: true, time: 20);
+    await client.sync(a);
+    await client.sync(b);
+    expect((await b.loadSourceAliases())['a']!.target, 'b');
+    await seed(c, 'a', kazumi: false);
+    await b.replaceAllSources([]);
+    await client.sync(b);
+    await client.sync(c);
+    await client.sync(b);
+    await client.sync(c);
+    await verifyMac(c, 'a');
+    await client.sync(a);
+    await verifyMac(a, 'a');
+  });
+  test('三端同键异协议拆分，离线旧键经身份匹配后不能复活已删除的规则源', () async {
+    final c = thirdDevice();
+    await seed(a, 's1', kazumi: false);
+    await seed(b, 's1', kazumi: true);
+    await seed(c, 's1', kazumi: true);
+    await client.sync(a);
+    await client.sync(b);
+    final sources = await b.loadAllSources();
+    final target = sources.singleWhere((s) => s.protocol == 'kazumi').sourceKey;
+    expect(target, isNot('s1'));
+    expect((await b.loadSourceAliases())['s1']!.target, target);
+    await b.replaceAllSources([
+      sources.singleWhere((s) => s.protocol == 'maccms').toCompanion(false),
+    ]);
+    await client.sync(b);
+    await client.sync(c);
+    await client.sync(a);
+    await client.sync(c);
+    await verifyMac(c, 's1');
+    expect((await c.loadTombstones())['sources'], contains(target));
   });
 
   test('跨轮持久化别名防止离线设备复活已删片源，且测活不刷新 updatedAt', () async {
@@ -417,7 +605,9 @@ void main() {
         theme: data().theme,
         prefs: data().prefs,
         sources: [sA],
-        favorites: [fav.copyWith(sourceKey: 'a', itemKey: 'a:1', updatedAt: 10)],
+        favorites: [
+          fav.copyWith(sourceKey: 'a', itemKey: 'a:1', updatedAt: 10),
+        ],
         history: const [],
       ),
     ).apply(a);

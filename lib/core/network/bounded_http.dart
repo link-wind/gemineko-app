@@ -32,6 +32,7 @@ Future<BoundedResponse> boundedRequest(
   Map<String, String>? query,
   String? data,
   CancelToken? cancelToken,
+  void Function(String? location)? onRedirect,
   Set<int> accepted = const {200},
 }) async {
   final token = CancelToken();
@@ -61,6 +62,9 @@ Future<BoundedResponse> boundedRequest(
     if (!accepted.contains(status)) {
       token.cancel();
       unawaited(stream.listen(null, onError: (_) {}).cancel());
+      if (const {301, 302, 303, 307, 308}.contains(status)) {
+        onRedirect?.call(response.headers['location']?.firstOrNull);
+      }
       return (status: status, body: '', etag: null);
     }
     final bytes = BytesBuilder(copy: false);

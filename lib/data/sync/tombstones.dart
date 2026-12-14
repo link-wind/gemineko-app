@@ -11,7 +11,7 @@ const tombstoneLifetime = Duration(days: 90);
 
 final RegExp _sourceKeyRe = RegExp(r'^[a-zA-Z0-9_-]+$');
 
-/// 持久化片源别名记录：记录旧标识合并到目标规范标识时的对应关系及规范化 URL，
+/// 持久化片源别名记录：记录旧标识合并到目标规范标识时的对应关系及含协议的规范化身份，
 /// 保证离线设备跨轮上线后仍可识别已合并/已删除的旧标识，防止删除复活或误伤同名不同源。
 class SourceAlias {
   const SourceAlias({
@@ -63,9 +63,10 @@ SourceAliases parseSourceAliases(String raw, int now) {
     }
     final map = entry.value as Map<String, dynamic>;
     final String target = map['target'] as String;
-    final String url = SubscriptionParser.normalizeSourceApiUrl(
-      map['url'] as String,
-    );
+    final rawUrl = map['url'] as String;
+    final String url = rawUrl.startsWith('kazumi:')
+        ? SubscriptionParser.sourceIdentity(rawUrl.substring(7), 'kazumi')
+        : SubscriptionParser.sourceIdentity(rawUrl, 'maccms');
     final int updatedAt = map['updatedAt'] as int;
     if (!_sourceKeyRe.hasMatch(target) ||
         target == entry.key ||

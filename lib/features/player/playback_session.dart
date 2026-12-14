@@ -63,9 +63,8 @@ class PlaybackSession {
     if (policyRejected) return;
     // 原始 mpv 日志可能带完整 URL 和鉴权信息，只输出预定义原因。
     final String raw = error.toString().toLowerCase();
-    final RegExpMatch? code = RegExp(
-      r'http(?: error)?[ :]+([45]\d\d)\b',
-    ).firstMatch(raw);
+    final RegExpMatch? code = RegExp(r'http(?: error)?[ :]+([45]\d\d)\b')
+        .firstMatch(raw);
     if (code?[1] == '422') {
       _rejectPolicy('清单包含不安全或非 HTTP(S) 引用，已拦截播放');
       return;
@@ -159,26 +158,24 @@ class PlaybackSession {
     PlayEpisode episode,
     HlsLocalProxy proxy,
     ValueChanged<HlsAdCleanStats> onStats,
-    Duration start,
-  ) async {
+    Duration start, {
+    Map<String, String>? headers,
+  }) async {
     _startPosition = start;
     if (target.proxied) {
       final String? reqId = target.requestId;
       listen(proxy.statsStream, (HlsAdCleanStats s) {
-        final bool sameRequest =
-            reqId != null && s.requestId.isNotEmpty
-                ? s.requestId == reqId
-                : (s.rootUrl.isEmpty ? s.upstreamUrl : s.rootUrl) ==
-                    episode.url;
+        final bool sameRequest = reqId != null && s.requestId.isNotEmpty
+            ? s.requestId == reqId
+            : (s.rootUrl.isEmpty ? s.upstreamUrl : s.rootUrl) == episode.url;
         if (sameRequest) {
           onStats(s);
         }
       });
       listen(proxy.rejectionStream, (HlsProxyRejection r) {
-        final bool sameRequest =
-            reqId != null && r.requestId.isNotEmpty
-                ? r.requestId == reqId
-                : r.rootUrl == episode.url;
+        final bool sameRequest = reqId != null && r.requestId.isNotEmpty
+            ? r.requestId == reqId
+            : r.rootUrl == episode.url;
         if (sameRequest) {
           _rejectPolicy(r.reason);
         }
@@ -191,7 +188,12 @@ class PlaybackSession {
     );
     await run((PlaybackEngine e) async {
       // 始终以暂停态打开，先注入最新音量和倍速，再复核最新播放意图，消除短暂误播窗口。
-      await e.open(target.uri!, startPosition: start, play: false);
+      await e.open(
+        target.uri!,
+        headers: headers,
+        startPosition: start,
+        play: false,
+      );
       if (_closed) return;
       final double targetVolume = getVolume().clamp(0, 100);
       if (targetVolume != 100) {

@@ -9,6 +9,7 @@ library;
 
 import 'dart:convert';
 
+import '../kazumi/kazumi_rule.dart';
 import 'base58_codec.dart';
 
 class ParsedSourceSite {
@@ -18,6 +19,8 @@ class ParsedSourceSite {
     required this.apiUrl,
     this.detailUrl = '',
     this.isAdult = false,
+    this.protocol = 'maccms',
+    this.rulesJson = '',
   });
 
   final String sourceKey;
@@ -25,6 +28,30 @@ class ParsedSourceSite {
   final String apiUrl;
   final String detailUrl;
   final bool isAdult;
+  final String protocol, rulesJson;
+  bool get isKazumi => protocol == 'kazumi';
+  KazumiRule get rule => KazumiRuleParser.fromJson(rulesJson);
+  String get identity => SubscriptionParser.sourceIdentity(apiUrl, protocol);
+  @override
+  bool operator ==(Object other) =>
+      other is ParsedSourceSite &&
+      sourceKey == other.sourceKey &&
+      name == other.name &&
+      apiUrl == other.apiUrl &&
+      detailUrl == other.detailUrl &&
+      isAdult == other.isAdult &&
+      protocol == other.protocol &&
+      rulesJson == other.rulesJson;
+  @override
+  int get hashCode => Object.hash(
+    sourceKey,
+    name,
+    apiUrl,
+    detailUrl,
+    isAdult,
+    protocol,
+    rulesJson,
+  );
 }
 
 class RejectedSourceSite {
@@ -50,8 +77,10 @@ class SubscriptionParser {
   SubscriptionParser._();
 
   static final RegExp _keyCleanRe = RegExp(r'[^a-zA-Z0-9_-]+');
-  static final RegExp _maccmsHintRe =
-      RegExp(r'provide/vod|api\.php', caseSensitive: false);
+  static final RegExp _maccmsHintRe = RegExp(
+    r'provide/vod|api\.php',
+    caseSensitive: false,
+  );
   static final RegExp _badUrlCharRe = RegExp(r'[\s\\]');
 
   /// 统一规范化片源地址：仅折叠 scheme 与 host 大小写并去掉默认端口，
@@ -78,7 +107,12 @@ class SubscriptionParser {
     return normalized.toString();
   }
 
-  /// 解析用户粘贴的 JSON 或 Base58 订阅文本。
+  static String sourceIdentity(String url, String protocol) {
+    final norm = normalizeSourceApiUrl(url);
+    return protocol == 'kazumi' && norm.isNotEmpty ? 'kazumi:$norm' : norm;
+  }
+
+  /// 解析用户粘贴的 JSON、Base58 或 Base64 订阅文本。
   static SubscriptionParseResult parseRaw(String rawInput) {
     final String trimmed = rawInput.trim();
     if (trimmed.isEmpty) {
@@ -89,10 +123,18 @@ class SubscriptionParser {
     String format = 'json';
     if (!trimmed.startsWith('{') && !trimmed.startsWith('[')) {
       try {
-        jsonText = Base58Codec.decodeUtf8(trimmed).trim();
-        format = 'base58';
-      } on FormatException catch (e) {
-        throw FormatException('既不是有效 JSON，也不是合法 Base58 订阅文本：${e.message}');
+        jsonText = utf8.decode(base64.decode(trimmed)).trim();
+        if (!jsonText.startsWith('{') && !jsonText.startsWith('[')) {
+          throw const FormatException();
+        }
+        format = 'base64';
+      } on FormatException {
+        try {
+          jsonText = Base58Codec.decodeUtf8(trimmed).trim();
+          format = 'base58';
+        } on FormatException {
+          throw const FormatException('订阅内容不是有效的 JSON、Base58 或 Base64 文本');
+        }
       }
     }
 
@@ -113,8 +155,9 @@ class SubscriptionParser {
       String rawName,
       String rawApi,
       String rawDetail,
-      bool isAdult,
-    ) {
+      bool isAdult, [
+      KazumiRule? rule,
+    ]) {
       final String name = rawName.trim();
       final String api = rawApi.trim();
       final String detail = rawDetail.trim();
@@ -124,9 +167,14 @@ class SubscriptionParser {
         rejected.add(RejectedSourceSite(key: key, reason: '缺少 api 地址'));
         return;
       }
-      final String normUrl = normalizeSourceApiUrl(api);
+      final String normUrl = sourceIdentity(
+        api,
+        rule == null ? 'maccms' : 'kazumi',
+      );
       if (normUrl.isEmpty) {
-        rejected.add(RejectedSourceSite(key: key, reason: '仅支持不含空白或非法端口的标准 http/https 地址'));
+        rejected.add(
+          RejectedSourceSite(key: key, reason: '仅支持不含空白或非法端口的标准 http/https 地址'),
+        );
         return;
       }
       if (!seenUrls.add(normUrl)) {
@@ -148,11 +196,68 @@ class SubscriptionParser {
           apiUrl: api,
           detailUrl: _isHttpUrl(detail) ? detail : '',
           isAdult: isAdult,
+          protocol: rule == null ? 'maccms' : 'kazumi',
+          rulesJson: rule?.toCanonicalJson() ?? '',
         ),
       );
     }
 
+    bool hasRules = false;
+    bool isRule(Map<String, dynamic> item) => const [
+      'baseURL',
+      'searchURL',
+      'searchList',
+      'chapterRoads',
+    ].any(item.containsKey);
+    void addRule(Object? item) {
+      hasRules = true;
+      try {
+        if (item is! Map<String, dynamic>) {
+          throw const FormatException('Kazumi 规则必须为对象');
+        }
+        final rule = KazumiRuleParser.parseRule(item);
+        accept(
+          'kazumi_${Uri.parse(rule.baseURL).host}',
+          rule.name,
+          rule.baseURL,
+          '',
+          false,
+          rule,
+        );
+      } on FormatException catch (e) {
+        rejected.add(
+          RejectedSourceSite(
+            key: item is Map ? '${item['name'] ?? 'Kazumi'}' : 'Kazumi',
+            reason: e.message,
+          ),
+        );
+      }
+    }
+
+    void addList(List list) {
+      for (final (i, item) in list.indexed) {
+        if (item is! Map<String, dynamic>) continue;
+        if (isRule(item)) {
+          addRule(item);
+          continue;
+        }
+        accept(
+          '${item['key'] ?? item['id'] ?? 's${i + 1}'}',
+          '${item['name'] ?? item['title'] ?? '片源 ${i + 1}'}',
+          '${item['api'] ?? item['url'] ?? ''}',
+          '${item['detail'] ?? ''}',
+          _asBool(item['is_adult'] ?? item['isAdult']),
+        );
+      }
+    }
+
     if (decoded is Map<String, dynamic>) {
+      if (decoded['rules'] is List) {
+        hasRules = true;
+        for (final item in decoded['rules']) {
+          addRule(item);
+        }
+      }
       if (decoded['api_site'] is Map) {
         final Map<dynamic, dynamic> apiSite =
             decoded['api_site'] as Map<dynamic, dynamic>;
@@ -172,9 +277,14 @@ class SubscriptionParser {
         for (int i = 0; i < list.length; i++) {
           final Object? item = list[i];
           if (item is! Map) continue;
+          if (item is Map<String, dynamic> && isRule(item)) {
+            addRule(item);
+            continue;
+          }
           final String api = '${item['api'] ?? ''}'.trim();
           final Object? typeVal = item['type'];
-          final bool isJsonMacCms = typeVal == 1 ||
+          final bool isJsonMacCms =
+              typeVal == 1 ||
               typeVal == '1' ||
               (typeVal == null && _maccmsHintRe.hasMatch(api));
           if (!isJsonMacCms) {
@@ -195,45 +305,32 @@ class SubscriptionParser {
           );
         }
       } else if (decoded['apis'] is List) {
-        _parseSiteList(decoded['apis'] as List<dynamic>, accept);
-      } else {
-        throw const FormatException(
-          '未识别的片源结构：期望包含 api_site（MoonTV）、sites（TVBox）或 apis 字段。',
-        );
+        addList(decoded['apis'] as List);
+      } else if (isRule(decoded)) {
+        addRule(decoded);
+      } else if (!hasRules) {
+        throw const FormatException('未识别的片源结构：请粘贴订阅或 Kazumi 规则 JSON');
       }
     } else if (decoded is List) {
-      _parseSiteList(decoded, accept);
+      addList(decoded);
     } else {
       throw const FormatException('订阅内容必须为 JSON 对象或数组。');
     }
 
     return SubscriptionParseResult(
-      format: format,
+      format: hasRules
+          ? (format == 'json' ? 'kazumi' : 'kazumi-$format')
+          : format,
       sites: List<ParsedSourceSite>.unmodifiable(valid),
       rejected: List<RejectedSourceSite>.unmodifiable(rejected),
     );
   }
 
-  static void _parseSiteList(
-    List<dynamic> list,
-    void Function(String, String, String, String, bool) accept,
-  ) {
-    for (int i = 0; i < list.length; i++) {
-      final Object? item = list[i];
-      if (item is! Map) continue;
-      accept(
-        '${item['key'] ?? item['id'] ?? 's${i + 1}'}',
-        '${item['name'] ?? item['title'] ?? '片源 ${i + 1}'}',
-        '${item['api'] ?? item['url'] ?? ''}',
-        '${item['detail'] ?? ''}',
-        _asBool(item['is_adult'] ?? item['isAdult']),
-      );
-    }
-  }
-
   static String _normalizeKey(String raw, int fallbackIndex) {
-    final String cleaned =
-        raw.trim().replaceAll(_keyCleanRe, '_').replaceAll(RegExp(r'^_+|_+$'), '');
+    final String cleaned = raw
+        .trim()
+        .replaceAll(_keyCleanRe, '_')
+        .replaceAll(RegExp(r'^_+|_+$'), '');
     if (cleaned.isEmpty) return 's$fallbackIndex';
     return cleaned.length > 48 ? cleaned.substring(0, 48) : cleaned;
   }

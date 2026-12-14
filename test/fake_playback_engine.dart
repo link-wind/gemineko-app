@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:gemineko_app/core/hls/hls_ad_filter.dart';
 import 'package:gemineko_app/core/hls/hls_local_proxy.dart';
 import 'package:gemineko_app/features/player/playback_engine.dart';
+import 'package:gemineko_app/core/anime4k_preset.dart';
 import 'package:material_ui/material_ui.dart';
 
 class WidgetProxy extends HlsLocalProxy {
@@ -34,7 +35,11 @@ class WidgetProxy extends HlsLocalProxy {
   Future<void> start() async {}
 
   @override
-  String buildProxyUrl(String upstreamM3u8Url, {String? requestId}) {
+  String buildProxyUrl(
+    String upstreamM3u8Url, {
+    String? requestId,
+    Map<String, String> headers = const {},
+  }) {
     final String id = (++_seq).toRadixString(16).padLeft(32, '0');
     final String reqId = requestId ?? 'req-$_seq';
     registered[id] = (upstreamUrl: upstreamM3u8Url, requestId: reqId);
@@ -43,16 +48,16 @@ class WidgetProxy extends HlsLocalProxy {
 
   String? upstreamFor(Uri? proxyUri) {
     if (proxyUri == null) return null;
-    final RegExpMatch? m =
-        RegExp(r'^/p/([0-9a-f]{32})\.m3u8$').firstMatch(proxyUri.path);
+    final RegExpMatch? m = RegExp(r'^/p/([0-9a-f]{32})\.m3u8$')
+        .firstMatch(proxyUri.path);
     if (m == null) return null;
     return registered[m.group(1)!]?.upstreamUrl;
   }
 
   String? requestIdFor(Uri? proxyUri) {
     if (proxyUri == null) return null;
-    final RegExpMatch? m =
-        RegExp(r'^/p/([0-9a-f]{32})\.m3u8$').firstMatch(proxyUri.path);
+    final RegExpMatch? m = RegExp(r'^/p/([0-9a-f]{32})\.m3u8$')
+        .firstMatch(proxyUri.path);
     if (m == null) return null;
     return registered[m.group(1)!]?.requestId;
   }
@@ -70,12 +75,14 @@ class FakePlaybackEngine implements PlaybackEngine {
     this.blockOpen,
     this.blockStop,
     this.blockDispose,
+    this.onSetAnime4kPreset,
     this.autoFirstFrame = false,
   });
 
   final Completer<void>? blockOpen;
   final Completer<void>? blockStop;
   final Completer<void>? blockDispose;
+  final Future<void> Function(Anime4kPreset preset)? onSetAnime4kPreset;
   final bool autoFirstFrame;
 
   final Completer<void> firstFrameCompleter = Completer<void>();
@@ -87,7 +94,17 @@ class FakePlaybackEngine implements PlaybackEngine {
   final rates = StreamController<double>(onCancel: () async {});
   final volumes = StreamController<double>(onCancel: () async {});
   final errors = StreamController<String>(onCancel: () async {});
+  final shaderErrors = StreamController<String>(onCancel: () async {});
   final calls = <String>[];
+  final presets = <Anime4kPreset>[];
+  @override
+  Future<void> setAnime4kPreset(Anime4kPreset preset) async {
+    presets.add(preset);
+    if (onSetAnime4kPreset != null) {
+      await onSetAnime4kPreset!(preset);
+    }
+  }
+
   Uri? url;
   Duration? start;
   bool? openedWithPlay;
@@ -117,6 +134,10 @@ class FakePlaybackEngine implements PlaybackEngine {
   Stream<double> get volume => volumes.stream;
   @override
   Stream<String> get error => errors.stream;
+  @override
+  Stream<String> get shaderError => shaderErrors.stream;
+
+  Map<String, String>? openedHeaders;
 
   @override
   Future<void> open(
@@ -126,6 +147,7 @@ class FakePlaybackEngine implements PlaybackEngine {
     bool play = false,
   }) async {
     url = uri;
+    openedHeaders = headers;
     start = startPosition;
     openedWithPlay = play;
     calls.add('open');
@@ -191,6 +213,7 @@ class FakePlaybackEngine implements PlaybackEngine {
       rates,
       volumes,
       errors,
+      shaderErrors,
     ]) {
       unawaited(c.close());
     }

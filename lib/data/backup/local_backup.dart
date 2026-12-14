@@ -1,6 +1,9 @@
 import 'dart:convert';
 
 import '../../app/theme.dart';
+import '../../core/anime4k_preset.dart';
+import '../../core/danmaku/danmaku_model.dart';
+import '../../protocols/kazumi/kazumi_rule.dart';
 import '../../core/network/dio_factory.dart';
 import '../../protocols/maccms/maccms_client.dart';
 import '../../protocols/maccms/subscription_parser.dart';
@@ -13,8 +16,12 @@ class PlayerAndNetworkPrefs {
     this.proxySplitEnabled = true,
     this.skipIntroSeconds = 90,
     this.metadataProxyUrl = '',
+    this.danmaku = const DanmakuConfig.defaults(),
+    this.anime4kPreset = Anime4kPreset.off,
   });
 
+  final DanmakuConfig danmaku;
+  final Anime4kPreset anime4kPreset;
   final bool hlsAdCleanEnabled;
   final bool proxySplitEnabled;
   final int skipIntroSeconds;
@@ -24,9 +31,13 @@ class PlayerAndNetworkPrefs {
     bool? hlsAdCleanEnabled,
     bool? proxySplitEnabled,
     int? skipIntroSeconds,
+    DanmakuConfig? danmaku,
+    Anime4kPreset? anime4kPreset,
     String? metadataProxyUrl,
   }) {
     return PlayerAndNetworkPrefs(
+      danmaku: danmaku ?? this.danmaku,
+      anime4kPreset: anime4kPreset ?? this.anime4kPreset,
       metadataProxyUrl: metadataProxyUrl ?? this.metadataProxyUrl,
       hlsAdCleanEnabled: hlsAdCleanEnabled ?? this.hlsAdCleanEnabled,
       proxySplitEnabled: proxySplitEnabled ?? this.proxySplitEnabled,
@@ -151,6 +162,8 @@ abstract final class LocalBackupCodec {
     'proxySplitEnabled': p.proxySplitEnabled,
     'metadataProxyUrl': p.metadataProxyUrl,
     'skipIntroSeconds': p.skipIntroSeconds,
+    'danmaku': p.danmaku.toJson(),
+    'anime4kPreset': p.anime4kPreset.name,
   };
 
   static String exportJson(LocalBackup data) => jsonEncode(toMap(data));
@@ -203,6 +216,8 @@ abstract final class LocalBackupCodec {
       throw const FormatException('跳过片头时间无效');
     }
     return PlayerAndNetworkPrefs(
+      danmaku: DanmakuConfig.fromJson(m['danmaku'] ?? <String, dynamic>{}),
+      anime4kPreset: Anime4kPreset.values.byName(m['anime4kPreset'] ?? 'off'),
       hlsAdCleanEnabled: m['hlsAdCleanEnabled'],
       proxySplitEnabled: m['proxySplitEnabled'],
       metadataProxyUrl: m['metadataProxyUrl'],
@@ -250,20 +265,42 @@ abstract final class LocalBackupCodec {
 
       final keys = RegExp(r'^[a-zA-Z0-9_-]+$');
       final urls = <String>{};
-      final sources = rows<Source>('sources', Source.fromJson, (s) {
-        final String normApi = SubscriptionParser.normalizeSourceApiUrl(s.apiUrl);
-        if (!keys.hasMatch(s.sourceKey) ||
-            s.name.trim().isEmpty ||
-            s.protocol != 'maccms' ||
-            MacCmsClient.sanitizeHttpUrl(s.apiUrl).isEmpty ||
-            normApi.isEmpty ||
-            !urls.add(normApi) ||
-            s.detailUrl.isNotEmpty &&
-                MacCmsClient.sanitizeHttpUrl(s.detailUrl).isEmpty) {
-          throw FormatException('$field 片源标识、名称或地址无效或重复');
-        }
-        return s.sourceKey;
-      });
+      final sources = rows<Source>(
+        'sources',
+        (map) {
+          final source = Source.fromJson({
+            'protocol': 'maccms',
+            'rulesJson': '',
+            ...map,
+          });
+          if (source.protocol != 'kazumi') {
+            return source.copyWith(rulesJson: '');
+          }
+          final rule = KazumiRuleParser.fromJson(source.rulesJson);
+          if (SubscriptionParser.normalizeSourceApiUrl(rule.baseURL) !=
+              SubscriptionParser.normalizeSourceApiUrl(source.apiUrl)) {
+            throw FormatException('$field 规则与片源地址不匹配');
+          }
+          return source.copyWith(rulesJson: rule.toCanonicalJson());
+        },
+        (s) {
+          final String normApi = SubscriptionParser.sourceIdentity(
+            s.apiUrl,
+            s.protocol,
+          );
+          if (!keys.hasMatch(s.sourceKey) ||
+              s.name.trim().isEmpty ||
+              !const {'maccms', 'kazumi'}.contains(s.protocol) ||
+              MacCmsClient.sanitizeHttpUrl(s.apiUrl).isEmpty ||
+              normApi.isEmpty ||
+              !urls.add(normApi) ||
+              s.detailUrl.isNotEmpty &&
+                  MacCmsClient.sanitizeHttpUrl(s.detailUrl).isEmpty) {
+            throw FormatException('$field 片源标识、名称或地址无效或重复');
+          }
+          return s.sourceKey;
+        },
+      );
       String itemKey(String key, String source, String id, String title) {
         if (!keys.hasMatch(source) ||
             id.trim().isEmpty ||

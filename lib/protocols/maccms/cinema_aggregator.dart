@@ -3,6 +3,7 @@ import 'dart:math';
 
 import 'package:dio/dio.dart';
 
+import '../kazumi/kazumi_client.dart';
 import 'maccms_client.dart';
 import 'subscription_parser.dart';
 
@@ -108,6 +109,52 @@ class CinemaAggregator {
   const CinemaAggregator(this.client);
   final MacCmsClient client;
 
+  KazumiClient _kazumi(ParsedSourceSite site, [Duration? timeout]) =>
+      KazumiClient(
+        dio: client.transport,
+        sourceKey: site.sourceKey,
+        timeout: timeout ?? client.timeout,
+      );
+  Future<VodDetail> fetchDetail(
+    ParsedSourceSite site,
+    String id, {
+    CancelToken? cancelToken,
+  }) => site.isKazumi
+      ? _kazumi(site).fetchDetail(site.rule, id, cancelToken: cancelToken)
+      : client.fetchDetail(site, id, cancelToken: cancelToken);
+  Future<String> resolveStream(
+    ParsedSourceSite site,
+    String url,
+    CancelToken token,
+  ) => _kazumi(site).resolveEpisodeStream(site.rule, url, cancelToken: token);
+  Future<SourceCheckResult> checkSource(
+    ParsedSourceSite site, {
+    CancelToken? cancelToken,
+  }) async {
+    if (!site.isKazumi) {
+      return client.checkSource(site, cancelToken: cancelToken);
+    }
+    final watch = Stopwatch()..start();
+    try {
+      final ms = await _kazumi(site).ping(site.rule, cancelToken: cancelToken);
+      return SourceCheckResult(
+        ok: true,
+        latencyMs: ms,
+        totalCount: 0,
+        categoryCount: 0,
+        error: '',
+      );
+    } catch (e) {
+      return SourceCheckResult(
+        ok: false,
+        latencyMs: watch.elapsedMilliseconds,
+        totalCount: 0,
+        categoryCount: 0,
+        error: MacCmsClient.safeErrorSummary(e),
+      );
+    }
+  }
+
   static final _punctuation = RegExp(
     r'[\s\p{P}\x21-\x2F\x3A-\x40\x5B-\x60\x7B-\x7E]+',
     unicode: true,
@@ -135,12 +182,17 @@ class CinemaAggregator {
       (site, token) async {
         final watch = Stopwatch()..start();
         try {
-          final items = await client.search(
-            site,
-            keyword,
-            timeout: perSourceTimeout,
-            cancelToken: token,
-          );
+          final items = site.isKazumi
+              ? await _kazumi(
+                  site,
+                  perSourceTimeout,
+                ).search(site.rule, keyword, cancelToken: token)
+              : await client.search(
+                  site,
+                  keyword,
+                  timeout: perSourceTimeout,
+                  cancelToken: token,
+                );
           final ms = watch.elapsedMilliseconds;
           return SourceSearchEvent(
             SourceSearchStatus(

@@ -6,6 +6,7 @@ import 'dart:typed_data';
 import 'package:dio/dio.dart';
 
 import '../../core/network/dio_factory.dart';
+import '../../core/network/bounded_http.dart';
 import 'subscription_parser.dart';
 
 class MacCmsCategory {
@@ -149,6 +150,7 @@ class MacCmsClient {
   MacCmsClient({Dio? dio, this.timeout = const Duration(seconds: 10)})
     : _dio = dio ?? DioFactory.create(timeout: timeout);
   final Dio _dio;
+  Dio get transport => _dio;
   final Duration timeout;
   void close() => _dio.close(force: true);
 
@@ -195,6 +197,7 @@ class MacCmsClient {
             DioExceptionType.sendTimeout,
           ].contains(error.type);
   static String safeErrorSummary(Object? error) {
+    if (error is NetworkFailure) return error.message;
     if (error == null) return '未知错误';
     if (isTimeout(error)) return '片源请求超时';
     if (error is DioException) {
@@ -492,11 +495,14 @@ class MacCmsClient {
     );
     if (items.isEmpty) throw const FormatException('片源中未找到该作品');
     final List<_Json> itemList = items.toList();
-    final _Json? matched = itemList.where((v) => _text(v['vod_id']) == id).firstOrNull;
+    final _Json? matched = itemList
+        .where((v) => _text(v['vod_id']) == id)
+        .firstOrNull;
     final _Json v;
     if (matched != null) {
       v = matched;
-    } else if (itemList.length == 1 && _text(itemList.first['vod_id']).isEmpty) {
+    } else if (itemList.length == 1 &&
+        _text(itemList.first['vod_id']).isEmpty) {
       // 仅对单条且缺失 vod_id 的兼容老接口放行，避免错误返回其他作品。
       v = itemList.first;
     } else {

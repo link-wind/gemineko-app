@@ -104,13 +104,22 @@ class HlsLocalProxy {
   }
 
   /// 为上游 `.m3u8` 注册一次性内存不透明标识并返回本机回环清洗地址 `/p/<id>.m3u8`。
-  String buildProxyUrl(String upstreamM3u8Url, {String? requestId}) {
-    final String effectiveRequestId =
-        (requestId == null || requestId.isEmpty) ? _generateToken() : requestId;
+  String buildProxyUrl(
+    String upstreamM3u8Url, {
+    String? requestId,
+    Map<String, String> headers = const {},
+  }) {
+    final String effectiveRequestId = (requestId == null || requestId.isEmpty)
+        ? _generateToken()
+        : requestId;
     return _registerEntry(
       upstreamUrl: upstreamM3u8Url,
       rootUrl: upstreamM3u8Url,
       requestId: effectiveRequestId,
+      headers: Map.unmodifiable({
+        for (final key in ['User-Agent', 'Referer'])
+          if (headers.containsKey(key)) key: headers[key]!,
+      }),
     );
   }
 
@@ -118,6 +127,7 @@ class HlsLocalProxy {
     required String upstreamUrl,
     required String rootUrl,
     required String requestId,
+    required Map<String, String> headers,
   }) {
     final HttpServer? server = _server;
     if (server == null) {
@@ -131,6 +141,7 @@ class HlsLocalProxy {
       upstreamUrl: upstreamUrl,
       rootUrl: rootUrl,
       requestId: requestId,
+      headers: headers,
     );
     return Uri(
       scheme: 'http',
@@ -206,8 +217,8 @@ class HlsLocalProxy {
         await request.response.close();
         return;
       }
-      final RegExpMatch? match =
-          RegExp(r'^/p/([0-9a-f]{32})\.m3u8$').firstMatch(request.uri.path);
+      final RegExpMatch? match = RegExp(r'^/p/([0-9a-f]{32})\.m3u8$')
+          .firstMatch(request.uri.path);
       if (match == null) {
         request.response.statusCode = request.uri.path.startsWith('/p/')
             ? HttpStatus.forbidden
@@ -233,7 +244,10 @@ class HlsLocalProxy {
         return;
       }
 
-      final _FetchedPlaylist fetched = await _fetchUpstream(upstreamUri);
+      final _FetchedPlaylist fetched = await _fetchUpstream(
+        upstreamUri,
+        entry.headers,
+      );
       if (!identical(owner, _server)) return;
 
       final _ProxyEntry resolvedEntry = entry;
@@ -244,6 +258,7 @@ class HlsLocalProxy {
         subPlaylistRewriter: (String subUrl) => _registerEntry(
           upstreamUrl: subUrl,
           rootUrl: resolvedEntry.rootUrl,
+          headers: resolvedEntry.headers,
           requestId: resolvedEntry.requestId,
         ),
       );
@@ -298,7 +313,10 @@ class HlsLocalProxy {
 
   /// 手动逐跳重定向并严格限制总超时与单响应大小：
   /// 遇到 3xx 跳转时直接关闭该跳连接而不读取其响应体，防止超大 3xx 绕过上限。
-  Future<_FetchedPlaylist> _fetchUpstream(Uri initialUri) async {
+  Future<_FetchedPlaylist> _fetchUpstream(
+    Uri initialUri,
+    Map<String, String> headers,
+  ) async {
     final DateTime deadline = DateTime.now().add(upstreamTimeout);
     Uri current = initialUri;
 
@@ -320,6 +338,7 @@ class HlsLocalProxy {
           HttpHeaders.userAgentHeader,
           'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
         );
+        headers.forEach(req.headers.set);
         final HttpClientResponse resp = await req.close().timeout(remaining);
         final int code = resp.statusCode;
 
@@ -331,7 +350,9 @@ class HlsLocalProxy {
           if (hop >= maxRedirects) {
             throw HttpException('Too many redirects', uri: current);
           }
-          final String? location = resp.headers.value(HttpHeaders.locationHeader);
+          final String? location = resp.headers.value(
+            HttpHeaders.locationHeader,
+          );
           if (location == null || location.trim().isEmpty) {
             throw HttpException('Redirect missing location', uri: current);
           }
@@ -403,7 +424,9 @@ class HlsLocalProxy {
 }
 
 class _ProxyEntry {
+  final Map<String, String> headers;
   const _ProxyEntry({
+    required this.headers,
     required this.upstreamUrl,
     required this.rootUrl,
     required this.requestId,

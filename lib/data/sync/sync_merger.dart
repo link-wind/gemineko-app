@@ -88,8 +88,8 @@ class SyncSnapshot {
 }
 
 abstract final class SyncMerger {
-  static String _normUrl(String apiUrl) =>
-      SubscriptionParser.normalizeSourceApiUrl(apiUrl);
+  static String _normUrl(Source source) =>
+      SubscriptionParser.sourceIdentity(source.apiUrl, source.protocol);
 
   /// 稳定 32-bit FNV-1a 哈希（8 位十六进制），用于在双端同标识不同 API 冲突时生成跨端一致新标识。
   static String _shortUrlHash(String normUrl) {
@@ -104,17 +104,19 @@ abstract final class SyncMerger {
   static String _disambiguateKey(
     String baseKey,
     String normUrl,
-    Set<String> occupied,
+    Map<String, String?> occupied,
   ) {
     final String digest = _shortUrlHash(normUrl);
-    final String prefix =
-        baseKey.length > 35 ? baseKey.substring(0, 35) : baseKey;
+    final String prefix = baseKey.length > 35
+        ? baseKey.substring(0, 35)
+        : baseKey;
     String candidate = '${prefix}_$digest';
     int seq = 2;
-    while (!occupied.add(candidate)) {
+    while (occupied.containsKey(candidate) && occupied[candidate] != normUrl) {
       candidate = '${prefix}_${digest}_$seq';
       seq++;
     }
+    occupied[candidate] = normUrl;
     return candidate;
   }
 
@@ -179,8 +181,9 @@ abstract final class SyncMerger {
           final int colon = item.key.indexOf(':');
           final String sk = colon > 0 ? item.key.substring(0, colon) : '';
           final String? target = remap[sk];
-          final String k =
-              target == null ? item.key : '$target${item.key.substring(colon)}';
+          final String k = target == null
+              ? item.key
+              : '$target${item.key.substring(colon)}';
           dest[k] = max(dest[k] ?? 0, item.value);
         }
       }
@@ -227,7 +230,7 @@ abstract final class SyncMerger {
       for (final Source s in side.sources) {
         final SourceAlias? alias = resolvedPersisted[s.sourceKey];
         if (alias != null &&
-            alias.url == _normUrl(s.apiUrl) &&
+            alias.url == _normUrl(s) &&
             !occupied.contains(alias.target)) {
           remap[s.sourceKey] = alias.target;
         }
@@ -259,15 +262,17 @@ abstract final class SyncMerger {
     final Map<String, Source> mapB = <String, Source>{
       for (final Source s in sideB.sources) s.sourceKey: s,
     };
-    final Set<String> allOccupiedKeys = <String>{
-      ...mapA.keys,
-      ...mapB.keys,
-      for (final Favorite f in [...sideA.favorites, ...sideB.favorites])
-        f.sourceKey,
-      for (final WatchProgressData h in [...sideA.history, ...sideB.history])
-        h.sourceKey,
-      ...?sideA.tombstones['sources']?.keys,
-      ...?sideB.tombstones['sources']?.keys,
+    final updatedAliases = SourceAliases.of(resolvedPersisted);
+    // 无片源的孤立记录和墓碑无法证明身份，保留其键。相同身份的活片源可复用。
+    final allOccupiedKeys = <String, String?>{
+      for (final f in [...sideA.favorites, ...sideB.favorites])
+        f.sourceKey: null,
+      for (final h in [...sideA.history, ...sideB.history]) h.sourceKey: null,
+      for (final side in [sideA, sideB])
+        for (final key in side.tombstones['sources']?.keys ?? const <String>[])
+          key: null,
+      for (final s in [...sideA.sources, ...sideB.sources])
+        s.sourceKey: _normUrl(s),
     };
     final Map<String, String> conflictRemapA = <String, String>{};
     final Map<String, String> conflictRemapB = <String, String>{};
@@ -275,16 +280,20 @@ abstract final class SyncMerger {
       final Source? sb = mapB[key];
       if (sb == null) continue;
       final Source sa = mapA[key]!;
-      final String urlA = _normUrl(sa.apiUrl);
-      final String urlB = _normUrl(sb.apiUrl);
+      final String urlA = _normUrl(sa);
+      final String urlB = _normUrl(sb);
       if (urlA == urlB) continue;
       // 规范化 URL 字典序较小的一方保留原 key，另一方分配确定性不冲突新 key，
       // 同步迁移该方的收藏、历史与墓碑，既不丢片源也不串源。
-      if (urlA.compareTo(urlB) < 0) {
-        conflictRemapB[key] = _disambiguateKey(key, urlB, allOccupiedKeys);
-      } else {
-        conflictRemapA[key] = _disambiguateKey(key, urlA, allOccupiedKeys);
-      }
+      final keepA = urlA.compareTo(urlB) < 0;
+      final identity = keepA ? urlB : urlA;
+      final target = _disambiguateKey(key, identity, allOccupiedKeys);
+      (keepA ? conflictRemapB : conflictRemapA)[key] = target;
+      updatedAliases[key] = SourceAlias(
+        target: target,
+        url: identity,
+        updatedAt: max(nowMs ?? 0, max(sa.updatedAt, sb.updatedAt)),
+      );
     }
     sideA = _remapSide(sideA, conflictRemapA);
     sideB = _remapSide(sideB, conflictRemapB);
@@ -339,9 +348,8 @@ abstract final class SyncMerger {
     );
     final Map<String, Source> byUrl = <String, Source>{};
     final Map<String, String> roundAliases = <String, String>{};
-    final SourceAliases updatedAliases = SourceAliases.of(resolvedPersisted);
     for (final Source s in mergedByKey) {
-      final String normUrl = _normUrl(s.apiUrl);
+      final String normUrl = _normUrl(s);
       final Source kept = byUrl.putIfAbsent(normUrl, () => s);
       if (kept != s) {
         roundAliases[s.sourceKey] = kept.sourceKey;
@@ -360,18 +368,19 @@ abstract final class SyncMerger {
             : x.priority.compareTo(y.priority),
       );
 
-    // 将同一 API 别名对应的收藏、历史与删除墓碑迁移至规范标识；
-    // 若规范标识已被删除（墓碑存在），同时为指向它的持久化别名保留可传播删除墓碑。
-    final Map<String, int>? deletedSources = marks['sources'];
-    if (deletedSources != null) {
-      for (final MapEntry<String, SourceAlias> alias in finalAliases.entries) {
-        final int? targetDeletedAt = deletedSources[alias.value.target];
-        if (targetDeletedAt != null) {
-          deletedSources[alias.key] = max(
-            deletedSources[alias.key] ?? 0,
-            targetDeletedAt,
-          );
-        }
+    // 删除只保留在规范键上，离线副本由第一步按（旧键、身份）精确映射。
+    // 即使本轮没有占用者，也不能给裸旧键写墓碑，另一台离线设备可能已复用它。
+    // 目标删除时延长对应别名有效期，使两者同时过期。
+    final deletedSources = marks['sources'];
+    for (final entry in finalAliases.entries.toList()) {
+      final alias = entry.value;
+      final deletedAt = deletedSources?[alias.target];
+      if (deletedAt != null && deletedAt > alias.updatedAt) {
+        finalAliases[entry.key] = SourceAlias(
+          target: alias.target,
+          url: alias.url,
+          updatedAt: deletedAt,
+        );
       }
     }
 

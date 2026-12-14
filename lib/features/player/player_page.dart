@@ -16,6 +16,11 @@ import '../../shared/widgets/floating_glass_dock.dart';
 import '../../shared/widgets/moon_scene.dart';
 import '../../shared/widgets/source_import_sheet.dart';
 import '../../shared/widgets/wavy_progress_bar.dart';
+import '../../core/danmaku/danmaku_model.dart';
+import '../../protocols/kazumi/kazumi_client.dart';
+import 'anime4k_shaders.dart';
+import 'danmaku_overlay.dart';
+import 'player_effects_sheet.dart';
 import 'playback_engine.dart';
 import 'playback_session.dart';
 import 'playback_url_resolver.dart';
@@ -44,6 +49,7 @@ class _PlayerPageState extends ConsumerState<PlayerPage>
     position: args?.initialPosition ?? const Duration(minutes: 7, seconds: 12),
     duration: args?.duration ?? const Duration(minutes: 24),
   ));
+  late final danmakuClock = ValueNotifier(position);
   Duration get position => clock.value.position;
   Duration get duration => clock.value.duration;
   late final WatchHistoryController history;
@@ -62,7 +68,81 @@ class _PlayerPageState extends ConsumerState<PlayerPage>
   HlsAdCleanStats? stats;
   HlsAdCleanStats? _episodeStats;
   String? _episodeStatsUrl;
-  CancelToken? switching;
+  CancelToken? switching, resolving;
+  PlayEpisode? resolvedEpisode;
+  List<DanmakuItem> danmaku = const [];
+  Anime4kPreset appliedAnime4k = Anime4kPreset.off;
+  String? anime4kWarning;
+  int _presetSeq = 0;
+  List<int> _pendingSwitchLines = const <int>[];
+  void toggleDanmaku() {
+    final config = ref.read(playerPrefsProvider).danmaku;
+    ref
+        .read(playerPrefsProvider.notifier)
+        .setDanmaku(config.copyWith(enabled: !config.enabled));
+  }
+
+  Future<void> applyPreset(PlaybackEngine engine, Anime4kPreset preset) async {
+    final int seq = ++_presetSeq;
+    try {
+      await engine.setAnime4kPreset(preset);
+      if (mounted && !leaving && session?.engine == engine && seq == _presetSeq) {
+        setState(() {
+          appliedAnime4k = preset;
+          anime4kWarning = null;
+        });
+      }
+    } catch (e) {
+      if (!mounted || leaving || session?.engine != engine || seq != _presetSeq) {
+        return;
+      }
+      final String message = e is FormatException
+          ? e.message
+          : '无法应用超清预设，已回退原生画面';
+      setState(() {
+        appliedAnime4k = Anime4kPreset.off;
+        anime4kWarning = message;
+      });
+      if (preset != Anime4kPreset.off) {
+        unawaited(
+          engine.setAnime4kPreset(Anime4kPreset.off).catchError((Object _) {}),
+        );
+      }
+      ScaffoldMessenger.of(context)
+        ..hideCurrentSnackBar()
+        ..showSnackBar(
+          SnackBar(
+            content: Text(message),
+            action: SnackBarAction(
+              label: preset != Anime4kPreset.modeA &&
+                      preset != Anime4kPreset.off
+                  ? '降级模式 A'
+                  : '关闭超清',
+              onPressed: () {
+                if (!mounted || leaving) return;
+                ref.read(playerPrefsProvider.notifier).setAnime4kPreset(
+                  preset != Anime4kPreset.modeA && preset != Anime4kPreset.off
+                      ? Anime4kPreset.modeA
+                      : Anime4kPreset.off,
+                );
+              },
+            ),
+          ),
+        );
+    }
+  }
+
+  void editDanmaku() => showDanmakuSheet(
+    context,
+    position: () => position,
+    preview: args == null,
+    onLoad: (items, demo) {
+      if (!mounted || leaving) return;
+      setState(() => danmaku = items);
+      if (demo) play(true);
+      notice(items.isEmpty ? '已清空当前弹幕' : '已载入 ${items.length} 条弹幕');
+    },
+  );
   // 目标片源确认成功播放前不覆盖它原有的历史，解码失败还能按原进度恢复。
   ({PlayerLaunchArgs args, bool direct, bool paused})? previousSource;
   int generation = 0;
@@ -71,6 +151,7 @@ class _PlayerPageState extends ConsumerState<PlayerPage>
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
+    clock.addListener(() => danmakuClock.value = position);
     final initial = args;
     if (initial == null) return;
     history = ref.read(watchHistoryProvider.notifier);
@@ -130,7 +211,16 @@ class _PlayerPageState extends ConsumerState<PlayerPage>
   Future<void> open({bool direct = false, bool keepPaused = false}) async {
     if (leaving) return;
     final int id = ++generation;
-    final PlayEpisode ep = current!;
+    resolving?.cancel();
+    resolvedEpisode = null;
+    PlayEpisode ep = current!;
+    final original = ep;
+    final site = ref
+        .read(importedSourcesProvider)
+        .where((s) => s.site.sourceKey == args!.detail.sourceKey)
+        .firstOrNull
+        ?.site;
+    Map<String, String> headers = const {};
     final proxy = ref.read(hlsLocalProxyProvider);
     final bool clean = ref.read(playerPrefsProvider).hlsAdCleanEnabled;
     final factory = ref.read(playbackEngineFactoryProvider);
@@ -147,6 +237,28 @@ class _PlayerPageState extends ConsumerState<PlayerPage>
     });
     await release();
     if (id != generation || leaving) return;
+    if (site != null && site.isKazumi) {
+      final token = resolving = CancelToken();
+      try {
+        headers = site.rule.headers;
+        final url = await ref
+            .read(cinemaAggregatorProvider)
+            .resolveStream(site, ep.url, token);
+        if (id != generation || leaving) return;
+        ep = PlayEpisode(
+          ordinal: ep.ordinal,
+          title: ep.title,
+          url: url,
+          kind: KazumiClient.kind(url),
+        );
+      } catch (e) {
+        if (id == generation && !leaving) {
+          fail(MacCmsClient.safeErrorSummary(e));
+        }
+        return;
+      }
+    }
+    resolvedEpisode = ep;
     final String reqId = 'req-$id';
     final PlaybackTarget result = await PlaybackUrlResolver.resolve(
       ep,
@@ -154,6 +266,7 @@ class _PlayerPageState extends ConsumerState<PlayerPage>
       forceDirect: direct,
       proxy: proxy,
       requestId: reqId,
+      headers: headers,
     );
     if (id != generation || leaving) return;
     target = result;
@@ -187,10 +300,22 @@ class _PlayerPageState extends ConsumerState<PlayerPage>
         if (id != generation || leaving) return;
         if (previousSource != null) {
           previousSource = null;
+          _pendingSwitchLines = const <int>[];
           save();
         }
       };
       final PlaybackEngine e = s.engine;
+      s.listen(e.shaderError, (String reason) {
+        if (id != generation || leaving || session?.engine != e) return;
+        setState(() {
+          appliedAnime4k = Anime4kPreset.off;
+          anime4kWarning = reason;
+        });
+        unawaited(
+          e.setAnime4kPreset(Anime4kPreset.off).catchError((Object _) {}),
+        );
+        notice(reason);
+      });
       s.listen(e.playing, (bool v) {
         s.observeState(playing: v);
         if (playing == v) return;
@@ -230,18 +355,24 @@ class _PlayerPageState extends ConsumerState<PlayerPage>
       s.listen(e.rate, (double v) {
         if (!holding && v > 0 && v != speed) setState(() => speed = v);
       });
-      s.listen(e.volume, (double v) => setState(() => volume = v.clamp(0, 100)));
+      s.listen(
+        e.volume,
+        (double v) => setState(() => volume = v.clamp(0, 100)),
+      );
       setState(() => buffering = false);
+      await applyPreset(e, ref.read(playerPrefsProvider).anime4kPreset);
+      if (id != generation || leaving) return;
       await s.open(
         result,
         ep,
         proxy,
         (HlsAdCleanStats v) {
           _episodeStats = v;
-          _episodeStatsUrl = ep.url;
+          _episodeStatsUrl = original.url;
           setState(() => stats = v);
         },
         position,
+        headers: headers,
       );
       if (id == generation && !leaving && (paused || background) && playing) {
         play(false);
@@ -256,7 +387,15 @@ class _PlayerPageState extends ConsumerState<PlayerPage>
   void fail(String reason, {bool blockedByPolicy = false}) {
     final restore = previousSource;
     if (restore != null) {
+      if (_pendingSwitchLines.isNotEmpty) {
+        final int nextLine = _pendingSwitchLines.first;
+        _pendingSwitchLines = _pendingSwitchLines.sublist(1);
+        line = nextLine;
+        open(keepPaused: true);
+        return;
+      }
       previousSource = null;
+      _pendingSwitchLines = const <int>[];
       args = restore.args;
       paused = restore.paused;
       line = restore.args.lineIndex + 1;
@@ -279,7 +418,11 @@ class _PlayerPageState extends ConsumerState<PlayerPage>
     });
   }
 
-  void changeLine(int number, {VodDetail? detail}) {
+  void changeLine(
+    int number, {
+    VodDetail? detail,
+    List<int> switchCandidates = const <int>[],
+  }) {
     save();
     switching?.cancel();
     switching = null;
@@ -287,22 +430,29 @@ class _PlayerPageState extends ConsumerState<PlayerPage>
     _episodeStatsUrl = null;
     if (detail == null) {
       previousSource = null;
-    } else if (!failed && session != null) {
-      previousSource ??= (
-        args: PlayerLaunchArgs(
-          args!.detail,
-          lineIndex: line - 1,
-          episodeOrdinal: episode,
-          initialPosition: position,
-          duration: duration,
-        ),
-        direct: target?.proxied == false,
-        paused: paused,
-      );
+      _pendingSwitchLines = const <int>[];
+    } else {
+      _pendingSwitchLines = List<int>.unmodifiable(switchCandidates);
+      if (!failed && session != null) {
+        previousSource ??= (
+          args: PlayerLaunchArgs(
+            args!.detail,
+            lineIndex: line - 1,
+            episodeOrdinal: episode,
+            initialPosition: position,
+            duration: duration,
+          ),
+          direct: target?.proxied == false,
+          paused: paused,
+        );
+      }
     }
     final d = detail ?? args!.detail;
     final reset = episode > d.playLines[number - 1].episodes.length;
-    if (reset) episode = 1;
+    if (reset) {
+      episode = 1;
+      danmaku = const [];
+    }
     line = number;
     args = PlayerLaunchArgs(d, duration: reset ? Duration.zero : duration);
     if (reset) clock.value = (position: Duration.zero, duration: Duration.zero);
@@ -322,19 +472,30 @@ class _PlayerPageState extends ConsumerState<PlayerPage>
     setState(() => switching = token);
     try {
       final detail = await ref
-          .read(macCmsClientProvider)
+          .read(cinemaAggregatorProvider)
           .fetchDetail(site, source.vodId, cancelToken: token);
       if (token.isCancelled) return;
-      final index = detail.playLines.indexWhere(
-        (l) =>
-            l.episodes.length >= episode &&
-            l.episodes[episode - 1].kind != 'embed',
-      );
-      if (index < 0) {
+      final List<int> directLines = <int>[];
+      final List<int> staticPageLines = <int>[];
+      for (int i = 0; i < detail.playLines.length; i++) {
+        final l = detail.playLines[i];
+        if (l.episodes.length < episode) continue;
+        if (l.episodes[episode - 1].kind != 'embed') {
+          directLines.add(i + 1);
+        } else if (site.isKazumi) {
+          staticPageLines.add(i + 1);
+        }
+      }
+      final List<int> candidates = <int>[...directLines, ...staticPageLines];
+      if (candidates.isEmpty) {
         notice('该片源没有本集的可直接播放的线路，已保留当前播放');
         return;
       }
-      changeLine(index + 1, detail: detail);
+      changeLine(
+        candidates.first,
+        detail: detail,
+        switchCandidates: candidates.skip(1).toList(),
+      );
     } catch (e) {
       if (!token.isCancelled) {
         notice('切源失败，${MacCmsClient.safeErrorSummary(e)}');
@@ -349,8 +510,10 @@ class _PlayerPageState extends ConsumerState<PlayerPage>
     switching?.cancel();
     switching = null;
     previousSource = null;
+    _pendingSwitchLines = const <int>[];
     _episodeStats = null;
     _episodeStatsUrl = null;
+    if (number != episode) danmaku = const [];
     episode = number;
     error = null;
     policyBlocked = false;
@@ -377,6 +540,7 @@ class _PlayerPageState extends ConsumerState<PlayerPage>
   void shutdown() {
     if (leaving) return;
     leaving = true;
+    resolving?.cancel();
     generation++;
     switching?.cancel();
     timer?.cancel();
@@ -399,6 +563,7 @@ class _PlayerPageState extends ConsumerState<PlayerPage>
     }
     shutdown();
     clock.dispose();
+    danmakuClock.dispose();
     super.dispose();
   }
 
@@ -545,14 +710,19 @@ class _PlayerPageState extends ConsumerState<PlayerPage>
   Widget build(BuildContext context) {
     if (args != null) {
       ref.watch(hlsLocalProxyProvider);
+      ref.listen(playerPrefsProvider.select((p) => p.anime4kPreset), (_, next) {
+        final engine = session?.engine;
+        if (engine != null) unawaited(applyPreset(engine, next));
+      });
       ref.listen(playerPrefsProvider.select((p) => p.hlsAdCleanEnabled), (
         bool? previous,
         bool next,
       ) {
         final PlayEpisode? ep = current;
-        if (ep?.kind == 'hls') {
-          final HlsAdCleanStats? known =
-              _episodeStatsUrl == ep!.url ? _episodeStats : null;
+        if ((resolvedEpisode ?? ep)?.kind == 'hls') {
+          final HlsAdCleanStats? known = _episodeStatsUrl == ep!.url
+              ? _episodeStats
+              : null;
           if (known != null && known.removedIntervals.isNotEmpty) {
             if (target?.proxied == true && !next) {
               final Duration mapped = known.cleanedToRaw(position);
@@ -581,14 +751,12 @@ class _PlayerPageState extends ConsumerState<PlayerPage>
     final video = _PlayerStage(
       key: stageKey,
       page: this,
+      config: ref.watch(playerPrefsProvider).danmaku,
       skip: args == null ? 0 : ref.watch(playerPrefsProvider).skipIntroSeconds,
     );
     final controls = ExcludeFocus(
       excluding: locked,
-      child: IgnorePointer(
-        ignoring: locked,
-        child: panel(enabled, source),
-      ),
+      child: IgnorePointer(ignoring: locked, child: panel(enabled, source)),
     );
     final wide = MediaQuery.sizeOf(context).width >= 840;
     return PopScope(
@@ -607,6 +775,9 @@ class _PlayerPageState extends ConsumerState<PlayerPage>
             () => fullscreen ? toggleFullscreen() : exit(),
           ),
           if (!locked) ...{
+            const SingleActivator(LogicalKeyboardKey.keyD): _shortcut(
+              toggleDanmaku,
+            ),
             const SingleActivator(LogicalKeyboardKey.keyF): _shortcut(
               toggleFullscreen,
             ),
@@ -691,12 +862,13 @@ class _PlayerPageState extends ConsumerState<PlayerPage>
             Text(args?.lines[line - 1].name ?? '线路 $line', style: heading),
             Builder(
               builder: (BuildContext context) {
-                final bool prefOn =
-                    ref.watch(playerPrefsProvider).hlsAdCleanEnabled;
+                final bool prefOn = ref
+                    .watch(playerPrefsProvider)
+                    .hlsAdCleanEnabled;
                 String? labelOverride;
                 bool? activeOverride;
                 if (args != null) {
-                  if (current?.kind == 'mp4') {
+                  if ((resolvedEpisode ?? current)?.kind == 'mp4') {
                     labelOverride = 'MP4 直连';
                     activeOverride = false;
                   } else if (prefOn && target != null && !target!.proxied) {

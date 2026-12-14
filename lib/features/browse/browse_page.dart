@@ -53,7 +53,10 @@ class _BrowsePageState extends ConsumerState<BrowsePage> {
   }
 
   void _syncPagination(ParsedSourceSite site, int? targetType, int cat) {
-    if (_loadedSite == site && _loadedCategory == cat && _loadedType != null && targetType != null) {
+    if (_loadedSite == site &&
+        _loadedCategory == cat &&
+        _loadedType != null &&
+        targetType != null) {
       return;
     }
     if (_loadedSite == site && _loadedCategory == cat) {
@@ -139,7 +142,7 @@ class _BrowsePageState extends ConsumerState<BrowsePage> {
         ? null
         : enabled.firstWhere((s) => s.site.sourceKey == current).site;
 
-    if (currentSite == null && _loadedSite != null) {
+    if ((currentSite == null || currentSite.isKazumi) && _loadedSite != null) {
       _token?.cancel();
       _loadedSite = null;
       _loadedCategory = -1;
@@ -161,6 +164,15 @@ class _BrowsePageState extends ConsumerState<BrowsePage> {
 
     final List<Widget> catalogSlivers = currentSite == null
         ? const <Widget>[]
+        : currentSite.isKazumi
+        ? const [
+            SliverPadding(
+              padding: EdgeInsets.all(20),
+              sliver: SliverToBoxAdapter(
+                child: Text('该源为 Kazumi 规则源，请使用右上角搜索查找番剧'),
+              ),
+            ),
+          ]
         : _buildCatalogSlivers(currentSite, switchSource);
 
     return Align(
@@ -214,7 +226,8 @@ class _BrowsePageState extends ConsumerState<BrowsePage> {
                               ),
                               selected: s.site.sourceKey == current,
                               onSelected: (bool active) => setState(
-                                () => selected = active ? s.site.sourceKey : null,
+                                () =>
+                                    selected = active ? s.site.sourceKey : null,
                               ),
                             ),
                         ],
@@ -274,8 +287,9 @@ class _BrowsePageState extends ConsumerState<BrowsePage> {
                       !(category == 2 && c.name.contains('番剧')),
                 )
                 .toList();
-            final int? initialType =
-                category == 0 ? null : matches.firstOrNull?.typeId;
+            final int? initialType = category == 0
+                ? null
+                : matches.firstOrNull?.typeId;
             if (_loadedSite != site || _loadedCategory != category) {
               WidgetsBinding.instance.addPostFrameCallback((_) {
                 if (mounted) _syncPagination(site, initialType, category);
@@ -322,19 +336,19 @@ class _BrowsePageState extends ConsumerState<BrowsePage> {
                   child: _loading
                       ? const LinearProgressIndicator()
                       : _error != null
-                          ? Recovery(
-                              _error!,
-                              retry: _fetchNext,
-                              switchSource: switchSource,
-                            )
-                          : _more
-                              ? OutlinedButton(
-                                  onPressed: _fetchNext,
-                                  child: const Text('加载更多'),
-                                )
-                              : _items.isEmpty
-                                  ? const Text('当前分类暂无作品')
-                                  : const SizedBox.shrink(),
+                      ? Recovery(
+                          _error!,
+                          retry: _fetchNext,
+                          switchSource: switchSource,
+                        )
+                      : _more
+                      ? OutlinedButton(
+                          onPressed: _fetchNext,
+                          child: const Text('加载更多'),
+                        )
+                      : _items.isEmpty
+                      ? const Text('当前分类暂无作品')
+                      : const SizedBox.shrink(),
                 ),
               ),
             ];
