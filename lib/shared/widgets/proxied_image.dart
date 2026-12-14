@@ -22,10 +22,16 @@ bool shouldProxyMetadataImage(String url) {
 }
 
 class DioNetworkImage extends ImageProvider<DioNetworkImage> {
-  const DioNetworkImage(this.url, {required this.dio, required this.proxyKey});
+  const DioNetworkImage(
+    this.url, {
+    required this.dio,
+    required this.proxyKey,
+    this.headers = const <String, String>{},
+  });
 
   final String url, proxyKey;
   final Dio dio;
+  final Map<String, String> headers;
   static const _limit = 5 * 1024 * 1024;
 
   @override
@@ -45,6 +51,7 @@ class DioNetworkImage extends ImageProvider<DioNetworkImage> {
         url,
         cancelToken: token,
         options: Options(
+          headers: headers.isEmpty ? null : headers,
           responseType: ResponseType.stream,
           followRedirects: false,
           validateStatus: (_) => true,
@@ -81,8 +88,10 @@ class DioNetworkImage extends ImageProvider<DioNetworkImage> {
   bool operator ==(Object other) =>
       other is DioNetworkImage &&
       other.url == url &&
-      other.proxyKey == proxyKey;
+      other.proxyKey == proxyKey &&
+      mapEquals(other.headers, headers);
 
   @override
-  int get hashCode => Object.hash(url, proxyKey);
+  int get hashCode =>
+      Object.hash(url, proxyKey, Object.hashAllUnordered(headers.entries));
 }

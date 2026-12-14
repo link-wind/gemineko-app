@@ -190,7 +190,11 @@ class _SourceSheetState extends ConsumerState<_SourceSheet>
                               Chip(
                                 visualDensity: VisualDensity.compact,
                                 label: Text(
-                                  site.isKazumi ? 'Kazumi' : 'MacCMS',
+                                  site.isManga
+                                      ? '漫画源'
+                                      : site.isKazumi
+                                      ? 'Kazumi'
+                                      : 'MacCMS',
                                 ),
                               ),
                               const SizedBox(width: 8),

@@ -3,10 +3,12 @@ import 'dart:convert';
 import '../../app/theme.dart';
 import '../../core/anime4k_preset.dart';
 import '../../core/danmaku/danmaku_model.dart';
-import '../../protocols/kazumi/kazumi_rule.dart';
+import '../../core/manga_reading_mode.dart';
 import '../../core/network/dio_factory.dart';
+import '../../protocols/kazumi/kazumi_rule.dart';
 import '../../protocols/maccms/maccms_client.dart';
 import '../../protocols/maccms/subscription_parser.dart';
+import '../../protocols/manga/manga_rule.dart';
 import '../db/app_database.dart';
 import '../sync/tombstones.dart';
 
@@ -18,10 +20,12 @@ class PlayerAndNetworkPrefs {
     this.metadataProxyUrl = '',
     this.danmaku = const DanmakuConfig.defaults(),
     this.anime4kPreset = Anime4kPreset.off,
+    this.mangaReadingMode = MangaReadingMode.webtoon,
   });
 
   final DanmakuConfig danmaku;
   final Anime4kPreset anime4kPreset;
+  final MangaReadingMode mangaReadingMode;
   final bool hlsAdCleanEnabled;
   final bool proxySplitEnabled;
   final int skipIntroSeconds;
@@ -33,11 +37,13 @@ class PlayerAndNetworkPrefs {
     int? skipIntroSeconds,
     DanmakuConfig? danmaku,
     Anime4kPreset? anime4kPreset,
+    MangaReadingMode? mangaReadingMode,
     String? metadataProxyUrl,
   }) {
     return PlayerAndNetworkPrefs(
       danmaku: danmaku ?? this.danmaku,
       anime4kPreset: anime4kPreset ?? this.anime4kPreset,
+      mangaReadingMode: mangaReadingMode ?? this.mangaReadingMode,
       metadataProxyUrl: metadataProxyUrl ?? this.metadataProxyUrl,
       hlsAdCleanEnabled: hlsAdCleanEnabled ?? this.hlsAdCleanEnabled,
       proxySplitEnabled: proxySplitEnabled ?? this.proxySplitEnabled,
@@ -164,6 +170,7 @@ abstract final class LocalBackupCodec {
     'skipIntroSeconds': p.skipIntroSeconds,
     'danmaku': p.danmaku.toJson(),
     'anime4kPreset': p.anime4kPreset.name,
+    'mangaReadingMode': p.mangaReadingMode.name,
   };
 
   static String exportJson(LocalBackup data) => jsonEncode(toMap(data));
@@ -218,6 +225,9 @@ abstract final class LocalBackupCodec {
     return PlayerAndNetworkPrefs(
       danmaku: DanmakuConfig.fromJson(m['danmaku'] ?? <String, dynamic>{}),
       anime4kPreset: Anime4kPreset.values.byName(m['anime4kPreset'] ?? 'off'),
+      mangaReadingMode: MangaReadingMode.values.byName(
+        m['mangaReadingMode'] ?? 'webtoon',
+      ),
       hlsAdCleanEnabled: m['hlsAdCleanEnabled'],
       proxySplitEnabled: m['proxySplitEnabled'],
       metadataProxyUrl: m['metadataProxyUrl'],
@@ -273,15 +283,23 @@ abstract final class LocalBackupCodec {
             'rulesJson': '',
             ...map,
           });
-          if (source.protocol != 'kazumi') {
-            return source.copyWith(rulesJson: '');
+          if (source.protocol == 'kazumi') {
+            final rule = KazumiRuleParser.fromJson(source.rulesJson);
+            if (SubscriptionParser.normalizeSourceApiUrl(rule.baseURL) !=
+                SubscriptionParser.normalizeSourceApiUrl(source.apiUrl)) {
+              throw FormatException('$field 规则与片源地址不匹配');
+            }
+            return source.copyWith(rulesJson: rule.toCanonicalJson());
           }
-          final rule = KazumiRuleParser.fromJson(source.rulesJson);
-          if (SubscriptionParser.normalizeSourceApiUrl(rule.baseURL) !=
-              SubscriptionParser.normalizeSourceApiUrl(source.apiUrl)) {
-            throw FormatException('$field 规则与片源地址不匹配');
+          if (source.protocol == 'manga') {
+            final rule = MangaRuleParser.fromJson(source.rulesJson);
+            if (SubscriptionParser.normalizeSourceApiUrl(rule.baseURL) !=
+                SubscriptionParser.normalizeSourceApiUrl(source.apiUrl)) {
+              throw FormatException('$field 漫画规则与源地址不匹配');
+            }
+            return source.copyWith(rulesJson: rule.toCanonicalJson());
           }
-          return source.copyWith(rulesJson: rule.toCanonicalJson());
+          return source.copyWith(rulesJson: '');
         },
         (s) {
           final String normApi = SubscriptionParser.sourceIdentity(
@@ -290,7 +308,7 @@ abstract final class LocalBackupCodec {
           );
           if (!keys.hasMatch(s.sourceKey) ||
               s.name.trim().isEmpty ||
-              !const {'maccms', 'kazumi'}.contains(s.protocol) ||
+              !const {'maccms', 'kazumi', 'manga'}.contains(s.protocol) ||
               MacCmsClient.sanitizeHttpUrl(s.apiUrl).isEmpty ||
               normApi.isEmpty ||
               !urls.add(normApi) ||

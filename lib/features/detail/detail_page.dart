@@ -5,6 +5,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../../app/app_state.dart';
 import '../../app/motion.dart';
+import '../../app/offline_state.dart';
 import '../../app/theme.dart';
 import '../../core/network/bounded_http.dart';
 import '../../data/db/app_database.dart';
@@ -199,6 +200,14 @@ class _DetailPageState extends ConsumerState<DetailPage> {
     final saved = ref
         .watch(favoritesProvider)
         .any((f) => f.itemKey == d.itemKey);
+    final List<OfflineEpisodeTask> offlineTasks = ref.watch(
+      offlineDownloadsProvider,
+    );
+    final ParsedSourceSite? activeSite = ref
+        .watch(importedSourcesProvider)
+        .where((s) => s.site.sourceKey == d.sourceKey)
+        .firstOrNull
+        ?.site;
     final previous = ref
         .watch(watchHistoryProvider)
         .where((h) => h.itemKey == d.itemKey)
@@ -308,6 +317,17 @@ class _DetailPageState extends ConsumerState<DetailPage> {
               tooltip: saved ? '取消收藏' : '收藏',
               onPressed: () => ref.read(favoritesProvider.notifier).toggle(d),
             ),
+            if (episodes.isNotEmpty)
+              OutlinedButton.icon(
+                onPressed: () => _showOfflineCacheSheet(
+                  context,
+                  d,
+                  index,
+                  activeSite,
+                ),
+                icon: const Icon(Icons.download_for_offline_outlined),
+                label: const Text('离线缓存'),
+              ),
           ],
         ),
         if (d.summary.isNotEmpty)
@@ -345,31 +365,62 @@ class _DetailPageState extends ConsumerState<DetailPage> {
             runSpacing: 8,
             children: [
               for (final ep in episodes)
-                InkWell(
-                  onTap: () =>
-                      play(d, index, ep.ordinal, alternatives: alternatives),
-                  borderRadius: BorderRadius.circular(16),
-                  child: AnimatedContainer(
-                    duration: GemiNekoMotion.fast,
-                    curve: GemiNekoMotion.springOvershoot,
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 18,
-                      vertical: 14,
-                    ),
-                    decoration: BoxDecoration(
-                      color:
-                          canResume &&
-                              resolvedResume.episodeOrdinal == ep.ordinal
-                          ? context.gemiColors.accentSoft
-                          : context.gemiColors.subtleSurface,
-                      borderRadius: BorderRadius.circular(
-                        canResume && resolvedResume.episodeOrdinal == ep.ordinal
-                            ? 12
-                            : 22,
+                Builder(
+                  builder: (context) {
+                    final String taskId = OfflineEpisodeTask.buildTaskId(
+                      sourceKey: d.sourceKey,
+                      vodId: d.vodId,
+                      lineName: lines[index].name,
+                      episodeOrdinal: ep.ordinal,
+                    );
+                    final OfflineEpisodeTask? cached = offlineTasks
+                        .where((t) => t.taskId == taskId)
+                        .firstOrNull;
+                    return InkWell(
+                      onTap: () => play(
+                        d,
+                        index,
+                        ep.ordinal,
+                        alternatives: alternatives,
                       ),
-                    ),
-                    child: Text(ep.title),
-                  ),
+                      borderRadius: BorderRadius.circular(16),
+                      child: AnimatedContainer(
+                        duration: GemiNekoMotion.fast,
+                        curve: GemiNekoMotion.springOvershoot,
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 18,
+                          vertical: 14,
+                        ),
+                        decoration: BoxDecoration(
+                          color:
+                              canResume &&
+                                  resolvedResume.episodeOrdinal == ep.ordinal
+                              ? context.gemiColors.accentSoft
+                              : context.gemiColors.subtleSurface,
+                          borderRadius: BorderRadius.circular(
+                            canResume &&
+                                    resolvedResume.episodeOrdinal == ep.ordinal
+                                ? 12
+                                : 22,
+                          ),
+                        ),
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Text(ep.title),
+                            if (cached != null && cached.isCompleted) ...[
+                              const SizedBox(width: 6),
+                              Icon(
+                                Icons.download_done_rounded,
+                                size: 16,
+                                color: context.gemiColors.readableAccent,
+                              ),
+                            ],
+                          ],
+                        ),
+                      ),
+                    );
+                  },
                 ),
             ],
           ),
@@ -377,4 +428,130 @@ class _DetailPageState extends ConsumerState<DetailPage> {
       ],
     );
   }
+
+  Future<void> _showOfflineCacheSheet(
+    BuildContext context,
+    VodDetail detail,
+    int lineIndex,
+    ParsedSourceSite? site,
+  ) => showModalBottomSheet<void>(
+    context: context,
+    useSafeArea: true,
+    isScrollControlled: true,
+    showDragHandle: true,
+    builder: (context) => Consumer(
+      builder: (context, ref, _) {
+        final PlayLine line = detail.playLines[lineIndex];
+        final List<OfflineEpisodeTask> tasks = ref.watch(
+          offlineDownloadsProvider,
+        );
+        final OfflineDownloadsController controller = ref.read(
+          offlineDownloadsProvider.notifier,
+        );
+        return SafeArea(
+          child: ConstrainedBox(
+            constraints: BoxConstraints(
+              maxHeight: MediaQuery.sizeOf(context).height * 0.72,
+            ),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(20, 0, 12, 8),
+                  child: Row(
+                    children: [
+                      Expanded(
+                        child: Text(
+                          '离线缓存 · ${line.name}',
+                          style: Theme.of(context).textTheme.titleLarge,
+                        ),
+                      ),
+                      TextButton(
+                        onPressed: () => Navigator.pop(context),
+                        child: const Text('完成'),
+                      ),
+                    ],
+                  ),
+                ),
+                Flexible(
+                  child: ListView.builder(
+                    shrinkWrap: true,
+                    itemCount: line.episodes.length,
+                    itemBuilder: (context, i) {
+                      final PlayEpisode ep = line.episodes[i];
+                      final String id = OfflineEpisodeTask.buildTaskId(
+                        sourceKey: detail.sourceKey,
+                        vodId: detail.vodId,
+                        lineName: line.name,
+                        episodeOrdinal: ep.ordinal,
+                      );
+                      final OfflineEpisodeTask? task = tasks
+                          .where((t) => t.taskId == id)
+                          .firstOrNull;
+                      final String subtitle = switch (task?.status) {
+                        null => ep.kind.toUpperCase(),
+                        OfflineDownloadStatus.completed =>
+                          '已缓存 · ${OfflineEpisodeTask.formatBytes(task!.downloadedBytes)}',
+                        OfflineDownloadStatus.downloading =>
+                          task!.totalSegments > 0
+                              ? '下载中 ${task.completedSegments}/${task.totalSegments} 片'
+                              : '下载中 ${OfflineEpisodeTask.formatBytes(task.downloadedBytes)}',
+                        OfflineDownloadStatus.failed =>
+                          '失败：${task!.errorMessage}',
+                        _ => task!.status.label,
+                      };
+                      return ListTile(
+                        title: Text(ep.title),
+                        subtitle: Text(
+                          subtitle,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                        trailing: task == null
+                            ? IconButton(
+                                tooltip: '缓存本集',
+                                icon: const Icon(Icons.download_rounded),
+                                onPressed: () async {
+                                  final String msg = await controller
+                                      .enqueueEpisode(
+                                        detail: detail,
+                                        lineIndex: lineIndex,
+                                        episode: ep,
+                                        site: site,
+                                      );
+                                  if (!context.mounted) return;
+                                  ScaffoldMessenger.of(context)
+                                    ..hideCurrentSnackBar()
+                                    ..showSnackBar(
+                                      SnackBar(content: Text(msg)),
+                                    );
+                                },
+                              )
+                            : task.isCompleted
+                            ? Icon(
+                                Icons.download_done_rounded,
+                                color: context.gemiColors.readableAccent,
+                              )
+                            : task.isActive
+                            ? IconButton(
+                                tooltip: '暂停缓存',
+                                icon: const Icon(Icons.pause_rounded),
+                                onPressed: () => controller.pause(task.taskId),
+                              )
+                            : IconButton(
+                                tooltip: '继续缓存',
+                                icon: const Icon(Icons.play_arrow_rounded),
+                                onPressed: () => controller.resume(task.taskId),
+                              ),
+                      );
+                    },
+                  ),
+                ),
+              ],
+            ),
+          ),
+        );
+      },
+    ),
+  );
 }

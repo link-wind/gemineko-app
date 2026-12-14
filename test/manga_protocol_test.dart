@@ -1,0 +1,240 @@
+import 'dart:convert';
+import 'dart:io';
+import 'dart:typed_data';
+
+import 'package:dio/dio.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:gemineko_app/app/app_state.dart';
+import 'package:gemineko_app/core/manga_reading_mode.dart';
+import 'package:gemineko_app/core/network/dio_factory.dart';
+import 'package:gemineko_app/data/backup/local_backup.dart';
+import 'package:gemineko_app/data/db/app_database.dart';
+import 'package:gemineko_app/data/sync/webdav_sync.dart';
+import 'package:gemineko_app/features/manga/manga_reader_page.dart';
+import 'package:gemineko_app/protocols/maccms/base58_codec.dart';
+import 'package:gemineko_app/protocols/maccms/subscription_parser.dart';
+import 'package:gemineko_app/protocols/manga/manga_client.dart';
+import 'package:gemineko_app/protocols/manga/manga_rule.dart';
+
+Map<String, dynamic> sampleMangaRule([
+  String base = 'https://manga.example.test',
+]) => <String, dynamic>{
+  'type': 'manga',
+  'name': '月下漫画源',
+  'baseURL': base,
+  'searchURL': '$base/search?q=@keyword',
+  'searchList': '//li[@class="book"]',
+  'searchTitle': './/a[@class="title"]',
+  'searchUrl': './/a[@class="title"]/@href',
+  'searchCover': './/img/@data-src',
+  'searchAuthor': './/span[@class="author"]',
+  'chapterList': '//ul[@class="chapters"]/li/a',
+  'chapterTitle': '.',
+  'chapterUrl': './@href',
+  'pageList': '//div[@class="pages"]/img',
+  'pageImage': './@data-src',
+  'detailSummary': '//p[@class="desc"]',
+  'defaultReadingMode': 'doubleRtl',
+  'referer': '$base/',
+  'userAgent': 'GemiNekoManga/1.0',
+};
+
+void main() {
+  test('MangaRuleParser 与 SubscriptionParser 支持单条、包装、Base58/Base64、混合协议与安全拦截', () {
+    final Map<String, dynamic> ruleMap = sampleMangaRule();
+    final SubscriptionParseResult single = SubscriptionParser.parseRaw(
+      jsonEncode(ruleMap),
+    );
+    expect(single.format, 'manga');
+    expect(single.sites.single.isManga, isTrue);
+    expect(single.sites.single.protocol, 'manga');
+    expect(single.sites.single.mangaRule.defaultReadingMode, MangaReadingMode.doubleRtl);
+
+    // Base58 & Base64 编码导入
+    final String b58 = Base58Codec.encode(
+      Uint8List.fromList(utf8.encode(jsonEncode({'manga_rules': [ruleMap]}))),
+    );
+    final String b64 = base64.encode(utf8.encode(jsonEncode(ruleMap)));
+    expect(SubscriptionParser.parseRaw(b58).sites.single.isManga, isTrue);
+    expect(SubscriptionParser.parseRaw(b64).sites.single.isManga, isTrue);
+
+    // 同一 URL 下 MacCMS、Kazumi、Manga 三种协议各自独立身份不互相误去重
+    final SubscriptionParseResult mixed = SubscriptionParser.parseRaw(
+      jsonEncode([
+        {'name': '同址影视', 'api': 'https://same.example.test'},
+        {
+          'name': '同址规则',
+          'baseURL': 'https://same.example.test',
+          'searchURL': 'https://same.example.test/s?q=@keyword',
+          'searchList': '//li',
+          'searchName': './/a',
+          'searchResult': './/a/@href',
+          'chapterRoads': '//ul',
+          'chapterResult': './/a',
+        },
+        sampleMangaRule('https://same.example.test'),
+      ]),
+    );
+    expect(mixed.sites, hasLength(3));
+    expect(mixed.sites.map((s) => s.protocol).toSet(), {'maccms', 'kazumi', 'manga'});
+
+    // 非法输入拦截：非 HTTP(S)、缺失 @keyword、CRLF 注入、非有限数、超 64 KiB
+    expect(
+      () => MangaRuleParser.parseRule(sampleMangaRule()..['baseURL'] = 'file:///etc/passwd'),
+      throwsFormatException,
+    );
+    expect(
+      () => MangaRuleParser.parseRule(sampleMangaRule()..['searchURL'] = 'https://manga.example.test/search'),
+      throwsFormatException,
+    );
+    expect(
+      () => MangaRuleParser.parseRule(sampleMangaRule()..['userAgent'] = 'bad\r\nX-Injected: 1'),
+      throwsFormatException,
+    );
+    expect(
+      () => MangaRuleParser.parseRule(sampleMangaRule()..['version'] = double.nan),
+      throwsFormatException,
+    );
+    expect(
+      () => MangaRuleParser.parseRule(sampleMangaRule()..['name'] = '超' * 30000),
+      throwsFormatException,
+    );
+  });
+
+  test('MangaClient 回环 HTTP 验证重定向最终 URI 相对解析、搜索、详情、章节图与测活', () async {
+    final HttpServer server = await HttpServer.bind(
+      InternetAddress.loopbackIPv4,
+      0,
+    );
+    addTearDown(() => server.close(force: true));
+    final String base = 'http://127.0.0.1:${server.port}';
+    String? receivedUa;
+
+    server.listen((HttpRequest req) async {
+      receivedUa = req.headers.value(HttpHeaders.userAgentHeader);
+      final HttpResponse res = req.response;
+      res.headers.contentType = ContentType.html;
+      switch (req.uri.path) {
+        case '/':
+          res.write('<html><body>OK</body></html>');
+        case '/search':
+          res.statusCode = HttpStatus.found;
+          res.headers.set('location', '/catalog/v2/search?q=moon');
+        case '/catalog/v2/search':
+          res.write('''
+<ul>
+  <li class="book">
+    <img data-src="../covers/moon.jpg" />
+    <a class="title" href="../book/101">月下物语</a>
+    <span class="author">星野</span>
+  </li>
+</ul>
+''');
+        case '/catalog/book/101':
+          res.write('''
+<h1>月下物语</h1>
+<p class="desc">一部静谧的月夜漫画。</p>
+<ul class="chapters">
+  <li><a href="../read/101/ch1">第 1 话 · 初遇</a></li>
+  <li><a href="../read/101/ch2">第 2 话 · 启程</a></li>
+</ul>
+''');
+        case '/catalog/read/101/ch1':
+          res.write('''
+<div class="pages">
+  <img data-src="../../img/p1.webp" />
+  <img data-src="../../img/p2.webp" />
+  <img data-src="../../img/p3.webp" />
+</div>
+''');
+        default:
+          res.statusCode = HttpStatus.notFound;
+      }
+      await res.close();
+    });
+
+    final Dio dio = DioFactory.create();
+    addTearDown(() => dio.close(force: true));
+    final MangaSourceRule rule = MangaRuleParser.parseRule(sampleMangaRule(base));
+    final MangaClient client = MangaClient(dio: dio, sourceKey: 'manga_local');
+
+    expect(await client.ping(rule), greaterThanOrEqualTo(0));
+    expect(receivedUa, 'GemiNekoManga/1.0');
+
+    final List<MangaSummary> found = await client.search(rule, '月下');
+    expect(found, hasLength(1));
+    expect(found.single.title, '月下物语');
+    expect(found.single.author, '星野');
+    expect(found.single.detailUrl, '$base/catalog/book/101');
+    expect(found.single.coverUrl, '$base/catalog/covers/moon.jpg');
+
+    final MangaDetail detail = await client.fetchDetail(rule, found.single.mangaId);
+    expect(detail.title, '月下物语');
+    expect(detail.summary, '一部静谧的月夜漫画。');
+    expect(detail.chapters, hasLength(2));
+    expect(detail.chapters.first.url, '$base/catalog/read/101/ch1');
+
+    final List<MangaPageImage> pages = await client.fetchChapterPages(
+      rule,
+      detail.chapters.first.url,
+    );
+    expect(pages, hasLength(3));
+    expect(pages.first.url, '$base/catalog/img/p1.webp');
+    expect(pages.first.headers['Referer'], '$base/');
+  });
+
+  test('漫画源规则与默认阅读模式经 Drift、JSON 备份与 WebDAV 同步往返且兼容旧 v1 快照', () async {
+    final AppDatabase db = AppDatabase.memory();
+    addTearDown(db.close);
+    final ParsedSourceSite parsed = SubscriptionParser.parseRaw(
+      jsonEncode(sampleMangaRule()),
+    ).sites.single;
+    await db.replaceAllSources([
+      ManagedSource(site: parsed).toRow(1).toCompanion(false),
+    ]);
+    await db.putSetting(
+      'player',
+      jsonEncode(
+        LocalBackupCodec.playerJson(
+          const PlayerAndNetworkPrefs(
+            mangaReadingMode: MangaReadingMode.doubleRtl,
+          ),
+        ),
+      ),
+    );
+
+    final LocalBackup read = await LocalBackup.read(db);
+    expect(read.sources.single.protocol, 'manga');
+    expect(read.prefs.mangaReadingMode, MangaReadingMode.doubleRtl);
+
+    final String jsonText = LocalBackupCodec.exportJson(read);
+    final LocalBackup imported = LocalBackupCodec.importJson(jsonText);
+    expect(imported.sources.single.protocol, 'manga');
+    expect(imported.prefs.mangaReadingMode, MangaReadingMode.doubleRtl);
+
+    // 兼容旧 v1 快照缺少 mangaReadingMode 字段时默认回落条漫
+    final Map<String, dynamic> legacyMap =
+        jsonDecode(jsonText) as Map<String, dynamic>;
+    (legacyMap['player'] as Map<String, dynamic>).remove('mangaReadingMode');
+    final SyncSnapshot decoded = SyncSnapshot.decode(jsonEncode(legacyMap));
+    expect(decoded.data.prefs.mangaReadingMode, MangaReadingMode.webtoon);
+  });
+
+  test('buildMangaSpreads 准确生成条漫、单页与双页 LTR/RTL 对开分组', () {
+    expect(buildMangaSpreads(0, MangaReadingMode.doubleRtl), isEmpty);
+    expect(buildMangaSpreads(3, MangaReadingMode.single), [
+      [0],
+      [1],
+      [2],
+    ]);
+    expect(buildMangaSpreads(4, MangaReadingMode.doubleLtr), [
+      [0, 1],
+      [2, 3],
+    ]);
+    expect(buildMangaSpreads(5, MangaReadingMode.doubleRtl), [
+      [0, 1],
+      [2, 3],
+      [4],
+    ]);
+  });
+}

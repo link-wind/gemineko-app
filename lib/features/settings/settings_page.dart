@@ -3,6 +3,7 @@ import 'package:go_router/go_router.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../player/player_effects_sheet.dart';
+import '../../core/manga_reading_mode.dart';
 import '../../core/network/bounded_http.dart';
 import '../../data/sync/webdav_sync.dart';
 import '../../protocols/metadata/tmdb_client.dart';
@@ -71,7 +72,7 @@ class SettingsPage extends ConsumerWidget {
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     Text(
-                      '${source.site.isKazumi ? 'Kazumi' : 'MacCMS'} · ${source.site.sourceKey}',
+                      '${source.site.isManga ? '漫画源' : source.site.isKazumi ? 'Kazumi' : 'MacCMS'} · ${source.site.sourceKey}',
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
                     ),
@@ -155,6 +156,25 @@ class SettingsPage extends ConsumerWidget {
               ),
               trailing: const Icon(Icons.chevron_right),
               onTap: () => showDanmakuSheet(context),
+            ),
+            ListTile(
+              contentPadding: EdgeInsets.zero,
+              title: const Text('默认漫画阅读模式'),
+              subtitle: Text(prefs.mangaReadingMode.label),
+              trailing: DropdownButton<MangaReadingMode>(
+                value: prefs.mangaReadingMode,
+                items: [
+                  for (final MangaReadingMode m in MangaReadingMode.values)
+                    DropdownMenuItem(value: m, child: Text(m.label)),
+                ],
+                onChanged: (MangaReadingMode? next) {
+                  if (next != null) {
+                    ref
+                        .read(playerPrefsProvider.notifier)
+                        .setMangaReadingMode(next);
+                  }
+                },
+              ),
             ),
             const Wrap(
               spacing: 14,

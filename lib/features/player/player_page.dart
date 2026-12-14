@@ -8,6 +8,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../../app/app_state.dart';
 import '../../app/motion.dart';
+import '../../app/offline_state.dart';
 import '../../app/theme.dart';
 import '../../core/hls/hls_ad_filter.dart';
 import '../../protocols/maccms/maccms_client.dart';
@@ -237,7 +238,37 @@ class _PlayerPageState extends ConsumerState<PlayerPage>
     });
     await release();
     if (id != generation || leaving) return;
-    if (site != null && site.isKazumi) {
+
+    // 优先检测显式离线启动或本机已完成的沙盒缓存（断网无源均可直接通过 127.0.0.1 回环播放）。
+    final OfflineDownloadsController offlineController = ref.read(
+      offlineDownloadsProvider.notifier,
+    );
+    final OfflineEpisodeTask? matchedOffline =
+        args?.offlineTask ??
+        offlineController.findCompleted(
+          sourceKey: args!.detail.sourceKey,
+          vodId: args!.detail.vodId,
+          lineName: args!.lines[line - 1].name,
+          episodeOrdinal: episode,
+        );
+    PlaybackTarget? offlineTarget;
+    if (matchedOffline != null && !direct) {
+      final Uri? localUri = await offlineController.resolveLocalPlaybackUri(
+        matchedOffline,
+      );
+      if (id != generation || leaving) return;
+      if (localUri != null) {
+        offlineTarget = PlaybackTarget(
+          localUri,
+          '离线缓存 · 本地播放',
+        );
+      } else if (args?.offlineTask != null) {
+        fail('本地离线缓存文件已丢失，请重新缓存或在线播放');
+        return;
+      }
+    }
+
+    if (offlineTarget == null && site != null && site.isKazumi) {
       final token = resolving = CancelToken();
       try {
         headers = site.rule.headers;
@@ -260,14 +291,16 @@ class _PlayerPageState extends ConsumerState<PlayerPage>
     }
     resolvedEpisode = ep;
     final String reqId = 'req-$id';
-    final PlaybackTarget result = await PlaybackUrlResolver.resolve(
-      ep,
-      hlsAdCleanEnabled: clean,
-      forceDirect: direct,
-      proxy: proxy,
-      requestId: reqId,
-      headers: headers,
-    );
+    final PlaybackTarget result =
+        offlineTarget ??
+        await PlaybackUrlResolver.resolve(
+          ep,
+          hlsAdCleanEnabled: clean,
+          forceDirect: direct,
+          proxy: proxy,
+          requestId: reqId,
+          headers: headers,
+        );
     if (id != generation || leaving) return;
     target = result;
     if (result.uri == null) {

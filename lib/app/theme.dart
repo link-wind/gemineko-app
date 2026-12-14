@@ -3,7 +3,8 @@ import 'package:material_ui/material_ui.dart';
 /// 应用内容频道枚举（保留三频道识别色体系，支持按需与全局主题联动）。
 enum GemiNekoChannel {
   cinema('影视', Color(0xFFF43F5E)),
-  anime('番剧', Color(0xFF00B4F0));
+  anime('番剧', Color(0xFF00B4F0)),
+  manga('漫画', Color(0xFFE11D48));
 
   const GemiNekoChannel(this.label, this.accentColor);
 

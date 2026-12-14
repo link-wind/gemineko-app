@@ -1,3 +1,4 @@
+import '../../core/offline/offline_models.dart';
 import '../../data/db/app_database.dart';
 import '../../protocols/maccms/maccms_client.dart';
 
@@ -9,9 +10,56 @@ class PlayerLaunchArgs {
     this.initialPosition = Duration.zero,
     this.duration = Duration.zero,
     this.alternatives = const [],
+    this.offlineTask,
   });
+
+  factory PlayerLaunchArgs.fromOfflineTask(
+    OfflineEpisodeTask task, {
+    Duration initialPosition = Duration.zero,
+    Duration duration = Duration.zero,
+  }) => PlayerLaunchArgs(
+    VodDetail(
+      sourceKey: task.sourceKey,
+      sourceName: task.sourceName.isEmpty ? '离线缓存' : task.sourceName,
+      vodId: task.vodId,
+      title: task.title,
+      subTitle: '',
+      cover: task.coverUrl,
+      remarks: '离线缓存',
+      year: '',
+      area: '',
+      typeName: '',
+      actors: '',
+      director: '',
+      summary: '',
+      updatedAt: '',
+      playLines: <PlayLine>[
+        PlayLine(
+          name: task.lineName.isEmpty ? '本地缓存' : task.lineName,
+          episodes: <PlayEpisode>[
+            PlayEpisode(
+              ordinal: 1,
+              title: task.episodeLabel.isEmpty
+                  ? '第${task.episodeOrdinal}集'
+                  : task.episodeLabel,
+              url: task.sourceUrl,
+              kind: task.kind,
+            ),
+          ],
+          m3u8: task.kind == 'hls',
+        ),
+      ],
+    ),
+    lineIndex: 0,
+    episodeOrdinal: 1,
+    initialPosition: initialPosition,
+    duration: duration,
+    offlineTask: task,
+  );
+
   final VodDetail detail;
   final List<VodSummary> alternatives;
+  final OfflineEpisodeTask? offlineTask;
   List<PlayLine> get lines => detail.playLines;
   final int lineIndex, episodeOrdinal;
   final Duration initialPosition, duration;
@@ -84,24 +132,35 @@ class PlayerLaunchArgs {
     int ordinal,
     Duration position, {
     Duration? durationOverride,
-  }) => WatchProgressData(
-    itemKey: detail.itemKey,
-    sourceKey: detail.sourceKey,
-    vodId: detail.vodId,
-    title: detail.title,
-    coverUrl: detail.cover,
-    lineIndex: index,
-    episodeOrdinal: ordinal,
-    episodeLabel: formatEpisodeLabel(
-      lines[index].name,
-      lines[index].episodes[ordinal - 1].title,
-    ),
-    positionMs: position.inMilliseconds,
-    durationMs:
-        (durationOverride != null && durationOverride > Duration.zero
-                ? durationOverride
-                : duration)
-            .inMilliseconds,
-    updatedAt: DateTime.now().millisecondsSinceEpoch,
-  );
+  }) {
+    final OfflineEpisodeTask? off = offlineTask;
+    final int resolvedLineIndex = off != null ? off.lineIndex : index;
+    final int resolvedOrdinal = off != null ? off.episodeOrdinal : ordinal;
+    final String resolvedLabel = off != null
+        ? formatEpisodeLabel(
+            off.lineName,
+            off.episodeLabel.isEmpty ? '第${off.episodeOrdinal}集' : off.episodeLabel,
+          )
+        : formatEpisodeLabel(
+            lines[index].name,
+            lines[index].episodes[ordinal - 1].title,
+          );
+    return WatchProgressData(
+      itemKey: detail.itemKey,
+      sourceKey: detail.sourceKey,
+      vodId: detail.vodId,
+      title: detail.title,
+      coverUrl: detail.cover,
+      lineIndex: resolvedLineIndex,
+      episodeOrdinal: resolvedOrdinal,
+      episodeLabel: resolvedLabel,
+      positionMs: position.inMilliseconds,
+      durationMs:
+          (durationOverride != null && durationOverride > Duration.zero
+                  ? durationOverride
+                  : duration)
+              .inMilliseconds,
+      updatedAt: DateTime.now().millisecondsSinceEpoch,
+    );
+  }
 }

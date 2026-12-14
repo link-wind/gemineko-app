@@ -14,6 +14,7 @@ import '../../shared/widgets/catalog.dart';
 import '../../shared/widgets/expressive_buttons.dart';
 import '../../shared/widgets/moon_scene.dart';
 import '../../shared/widgets/source_import_sheet.dart';
+import '../manga/manga_discover_section.dart';
 
 class DiscoverPage extends ConsumerStatefulWidget {
   const DiscoverPage({super.key});
@@ -37,12 +38,30 @@ class _DiscoverPageState extends ConsumerState<DiscoverPage> {
     final bool hasTmdbKey =
         ref.watch(secretsProvider).value?.tmdbApiKey.trim().isNotEmpty == true;
     final bool showTmdb = channel == GemiNekoChannel.cinema && hasTmdbKey;
+    final bool isMangaChannel = channel == GemiNekoChannel.manga;
     final history = ref.watch(watchHistoryProvider);
     final TextTheme text = Theme.of(context).textTheme;
 
     return LayoutBuilder(
       builder: (context, box) {
         final double bottom = wide ? 32 : 110;
+        if (isMangaChannel) {
+          return Align(
+            alignment: Alignment.topCenter,
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: 1260),
+              child: ListView(
+                padding: EdgeInsets.fromLTRB(
+                  16,
+                  kGemiNekoHeaderHeight + 12,
+                  16,
+                  bottom,
+                ),
+                children: const <Widget>[MangaDiscoverSection()],
+              ),
+            ),
+          );
+        }
         if (!empty || channel == GemiNekoChannel.anime || hasTmdbKey) {
           return Align(
             alignment: Alignment.topCenter,
@@ -327,7 +346,7 @@ final _latestProvider = StreamProvider.autoDispose<_Feed>((ref) async* {
   );
   final enabled = ref
       .read(importedSourcesProvider)
-      .where((s) => s.enabled && !s.site.isKazumi)
+      .where((s) => s.enabled && !s.site.isKazumi && !s.site.isManga)
       .toList();
   // 同等测活结果保留导入顺序，未测活排在已知可用源之后。
   final ranked = enabled.indexed.toList()

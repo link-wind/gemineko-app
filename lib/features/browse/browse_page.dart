@@ -164,6 +164,15 @@ class _BrowsePageState extends ConsumerState<BrowsePage> {
 
     final List<Widget> catalogSlivers = currentSite == null
         ? const <Widget>[]
+        : currentSite.isManga
+        ? const [
+            SliverPadding(
+              padding: EdgeInsets.all(20),
+              sliver: SliverToBoxAdapter(
+                child: Text('该源为声明式漫画源，请切换至发现页「漫画」频道搜索与阅读'),
+              ),
+            ),
+          ]
         : currentSite.isKazumi
         ? const [
             SliverPadding(

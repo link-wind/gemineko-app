@@ -1,17 +1,21 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:io';
 
 import 'package:gemineko_app/features/player/danmaku_overlay.dart';
 import 'package:gemineko_app/core/anime4k_preset.dart';
 import 'package:gemineko_app/core/danmaku/danmaku_model.dart';
+import 'package:gemineko_app/core/manga_reading_mode.dart';
 
 import 'kazumi_fixture.dart';
 
-import 'package:dio/dio.dart' show RequestOptions, ResponseBody, ResponseType;
+import 'package:dio/dio.dart'
+    show Headers, RequestOptions, ResponseBody, ResponseType;
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:gemineko_app/app/app_state.dart';
+import 'package:gemineko_app/app/offline_state.dart';
 import 'package:gemineko_app/app/theme.dart';
 import 'package:gemineko_app/core/hls/hls_ad_filter.dart';
 import 'package:gemineko_app/core/hls/hls_local_proxy.dart';
@@ -513,6 +517,239 @@ void main() {
     await tester.pump();
     await tester.pump();
     expect(switched.presets.last, Anime4kPreset.off);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('M3 剧集沙盒离线缓存并在源断网后通过本地回环服务离线播放与清理', (tester) async {
+    tester.view.physicalSize = const Size(360, 640);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+
+    final Directory cacheRoot = Directory.systemTemp.createTempSync(
+      'gemineko-m3-offline-widget',
+    );
+    addTearDown(() {
+      if (cacheRoot.existsSync()) cacheRoot.deleteSync(recursive: true);
+    });
+
+    bool remoteOnline = true;
+    final engines = <FakePlaybackEngine>[];
+    final db = AppDatabase.memory();
+    final client = MacCmsClient(
+      dio: mockDio((RequestOptions r) {
+        if (r.uri.path == '/film.mp4') {
+          if (!remoteOnline) return ResponseBody.fromString('', 503);
+          return ResponseBody.fromBytes(
+            List<int>.filled(4096, 42),
+            200,
+            headers: <String, List<String>>{
+              Headers.contentLengthHeader: <String>['4096'],
+            },
+          );
+        }
+        return jsonBody({
+          'class': [
+            {'type_id': 1, 'type_name': '电影'},
+          ],
+          'list': [
+            {
+              'vod_id': 1,
+              'vod_name': '离线星舰',
+              'type_name': '电影',
+              'vod_play_url': r'第1集$https://media.example.test/film.mp4',
+            },
+          ],
+        });
+      }),
+    );
+    addTearDown(() async {
+      client.close();
+      await db.close();
+    });
+
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          appDatabaseProvider.overrideWithValue(db),
+          macCmsClientProvider.overrideWithValue(client),
+          offlineRootDirProvider.overrideWithValue(() async => cacheRoot),
+          offlineDownloaderProvider.overrideWithValue(
+            WidgetOfflineDownloader(
+              dio: client.transport,
+              rootDirProvider: () async => cacheRoot,
+            ),
+          ),
+          offlineMediaServerProvider.overrideWithValue(
+            WidgetOfflineMediaServer(),
+          ),
+          metadataDioProvider.overrideWithValue(
+            mockDio((_) => ResponseBody.fromString('', 503)),
+          ),
+          webDavDioProvider.overrideWithValue(
+            mockDio((_) => ResponseBody.fromString('', 503)),
+          ),
+          hlsLocalProxyProvider.overrideWith((ref) {
+            final proxy = WidgetProxy();
+            ref.onDispose(proxy.close);
+            return proxy;
+          }),
+          playbackEngineFactoryProvider.overrideWithValue(() {
+            final engine = FakePlaybackEngine(autoFirstFrame: true);
+            engines.add(engine);
+            return engine;
+          }),
+        ],
+        child: const GemiNekoApp(),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    final container = ProviderScope.containerOf(
+      tester.element(find.byType(GemiNekoApp)),
+      listen: false,
+    );
+    container.read(importedSourcesProvider.notifier).importSites(const [
+      ParsedSourceSite(
+        sourceKey: 's1',
+        name: '直连测试源',
+        apiUrl: 'https://a.example.test/vod',
+      ),
+    ]);
+    await tester.pumpAndSettle();
+
+    await tap(tester, find.text('离线星舰'));
+    await tap(tester, find.text('离线缓存'));
+    await tap(tester, find.byTooltip('缓存本集'));
+    expect(
+      container.read(offlineDownloadsProvider).single.status,
+      OfflineDownloadStatus.completed,
+    );
+    await tap(tester, find.text('完成'));
+    await tap(tester, find.byTooltip('返回'));
+
+    // 模拟完全断网并前往片架「离线」播放已缓存剧集
+    remoteOnline = false;
+    await tester.pump(const Duration(seconds: 5));
+    await tester.pumpAndSettle();
+    await tap(tester, find.text('片架'));
+    await tap(tester, find.text('离线'));
+    expect(find.textContaining('已缓存 1 / 1 集'), findsOneWidget);
+    await tester.tap(find.byTooltip('离线播放'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 50));
+    expect(engines.last.url?.host, '127.0.0.1');
+    expect(engines.last.url?.path, contains('/offline/'));
+    expect(engines.last.url?.path, endsWith('/media.mp4'));
+
+    await tester.tap(find.byTooltip('返回'));
+    await tester.pumpAndSettle();
+    await tap(tester, find.byTooltip('删除缓存'));
+    expect(find.text('还没有离线缓存的剧集'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('M3 漫画频道、演示阅读器四模式与声明式漫画源搜索/详情/阅读全闭环', (tester) async {
+    tester.view.physicalSize = const Size(360, 640);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+
+    // 1x1 透明合法 PNG 供模拟漫画图渲染
+    const List<int> png1x1 = <int>[
+      0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x0D,
+      0x49, 0x48, 0x44, 0x52, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01,
+      0x08, 0x06, 0x00, 0x00, 0x00, 0x1F, 0x15, 0xC4, 0x89, 0x00, 0x00, 0x00,
+      0x0A, 0x49, 0x44, 0x41, 0x54, 0x78, 0x9C, 0x63, 0x00, 0x01, 0x00, 0x00,
+      0x05, 0x00, 0x01, 0x0D, 0x0A, 0x2D, 0xB4, 0x00, 0x00, 0x00, 0x00, 0x49,
+      0x45, 0x4E, 0x44, 0xAE, 0x42, 0x60, 0x82,
+    ];
+
+    await tester.pumpWidget(
+      offlineApp((RequestOptions r) {
+        if (r.uri.host == 'comic.example.test') {
+          if (r.uri.path.endsWith('.png')) {
+            return ResponseBody.fromBytes(png1x1, 200);
+          }
+          return ResponseBody.fromString(switch (r.uri.path) {
+            '/search' =>
+              '<ul><li class="book"><a class="title" href="/book/9">星夜漫画</a><span class="author">月见</span></li></ul>',
+            '/book/9' =>
+              '<h1>星夜漫画</h1><p class="desc">离线阅读器实测</p><ul class="chapters"><li><a href="/ch/1">第 1 话</a></li></ul>',
+            '/ch/1' =>
+              '<div class="pages"><img data-src="/p1.png" /><img data-src="/p2.png" /></div>',
+            _ => '',
+          }, 200);
+        }
+        return catalogResponse(r);
+      }),
+    );
+    await tester.pumpAndSettle();
+
+    // 切到漫画频道体验矢量演示阅读器并切换至日漫双页 RTL 模式
+    await tap(tester, find.text('漫画'));
+    expect(find.text('漫画阅读器'), findsOneWidget);
+    await tap(tester, find.text('体验漫画阅读器'));
+    expect(find.text('1 / 6'), findsOneWidget);
+    await tap(tester, find.text('模式'));
+    await tap(tester, find.text(MangaReadingMode.doubleRtl.label));
+    // 日漫 RTL 模式下左方向键翻下一页（进入第 2 对开页，页码 3 / 6）
+    await tester.sendKeyEvent(LogicalKeyboardKey.arrowLeft);
+    await tester.pumpAndSettle();
+    expect(find.text('3 / 6'), findsOneWidget);
+    await tap(tester, find.byTooltip('返回'));
+
+    // 导入声明式漫画规则源
+    await tap(tester, find.text('导入漫画规则源'));
+    await tester.enterText(
+      find.byType(TextField),
+      jsonEncode({
+        'type': 'manga',
+        'name': '星夜图源',
+        'baseURL': 'https://comic.example.test',
+        'searchURL': 'https://comic.example.test/search?q=@keyword',
+        'searchList': '//li[@class="book"]',
+        'searchTitle': './/a[@class="title"]',
+        'searchUrl': './/a[@class="title"]/@href',
+        'searchAuthor': './/span[@class="author"]',
+        'chapterList': '//ul[@class="chapters"]/li/a',
+        'chapterTitle': '.',
+        'chapterUrl': './@href',
+        'pageList': '//div[@class="pages"]/img',
+        'pageImage': './@data-src',
+        'detailSummary': '//p[@class="desc"]',
+      }),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('漫画源'), findsOneWidget);
+    await tester.ensureVisible(find.text('解析并载入'));
+    await tap(tester, find.text('解析并载入'));
+
+    // 搜索漫画 → 详情收藏 → 进入阅读器加载章节页并落库进度
+    await tester.pump(const Duration(seconds: 5));
+    await tester.pumpAndSettle();
+    await tester.enterText(find.byType(TextField), '星夜');
+    await tap(tester, find.text('搜漫画'));
+    expect(find.text('星夜漫画'), findsOneWidget);
+    await tester.ensureVisible(find.text('星夜漫画'));
+    await tap(tester, find.text('星夜漫画'));
+    expect(find.text('离线阅读器实测'), findsOneWidget);
+    await tap(tester, find.byTooltip('收藏'));
+    await tap(tester, find.text('第 1 话'));
+    expect(find.text('1 / 2'), findsOneWidget);
+    await tap(tester, find.byTooltip('返回'));
+    await tap(tester, find.byTooltip('返回'));
+
+    final container = ProviderScope.containerOf(
+      tester.element(find.byType(GemiNekoApp)),
+      listen: false,
+    );
+    final db = container.read(appDatabaseProvider);
+    await db.flush();
+    expect((await db.loadFavorites()).single.channel, 'manga');
+    expect((await db.loadWatchHistory()).single.title, '星夜漫画');
+    expect(
+      (await LocalBackup.read(db)).prefs.mangaReadingMode,
+      MangaReadingMode.doubleRtl,
+    );
     expect(tester.takeException(), isNull);
   });
 

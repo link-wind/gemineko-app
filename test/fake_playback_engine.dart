@@ -1,7 +1,13 @@
 import 'dart:async';
+import 'dart:io';
 
+import 'package:dio/dio.dart';
 import 'package:gemineko_app/core/hls/hls_ad_filter.dart';
 import 'package:gemineko_app/core/hls/hls_local_proxy.dart';
+import 'package:gemineko_app/core/offline/offline_downloader.dart';
+import 'package:gemineko_app/core/offline/offline_media_server.dart';
+import 'package:gemineko_app/core/offline/offline_models.dart';
+import 'package:path/path.dart' as p;
 import 'package:gemineko_app/features/player/playback_engine.dart';
 import 'package:gemineko_app/core/anime4k_preset.dart';
 import 'package:material_ui/material_ui.dart';
@@ -67,6 +73,83 @@ class WidgetProxy extends HlsLocalProxy {
     await events.close();
     await rejections.close();
     await super.close();
+  }
+}
+
+class WidgetOfflineMediaServer extends OfflineMediaServer {
+  final Map<String, String> registered = <String, String>{};
+
+  @override
+  Future<void> start() async {}
+
+  @override
+  Future<void> close() async {
+    registered.clear();
+  }
+
+  @override
+  Uri registerAndBuildUrl({
+    required String localDirName,
+    required Directory taskDirectory,
+    required String entryFileName,
+  }) {
+    registered[localDirName] = taskDirectory.absolute.path;
+    return Uri.http(
+      '127.0.0.1:4321',
+      '/offline/testtoken/$localDirName/$entryFileName',
+    );
+  }
+}
+
+/// 在 Widget 测试 FakeAsync 环境中以同步磁盘写入落地真实沙盒文件，避免 IOSink 跨 Zone 阻塞。
+class WidgetOfflineDownloader extends OfflineDownloader {
+  WidgetOfflineDownloader({
+    required super.dio,
+    required super.rootDirProvider,
+  });
+
+  @override
+  Future<OfflineEpisodeTask> download(
+    OfflineEpisodeTask task, {
+    required CancelToken cancelToken,
+    required void Function(OfflineEpisodeTask updated) onProgress,
+  }) async {
+    final Response<List<int>> res = await dio.get<List<int>>(
+      task.sourceUrl,
+      cancelToken: cancelToken,
+      options: Options(responseType: ResponseType.bytes),
+    );
+    final List<int> bytes = res.data ?? const <int>[];
+    final Directory base = await rootDirProvider();
+    final Directory dir = Directory(
+      p.join(base.absolute.path, 'offline_cache', task.localDirName),
+    )..createSync(recursive: true);
+    final File file = File(p.join(dir.path, 'media.mp4'))
+      ..writeAsBytesSync(bytes, flush: true);
+    final int len = file.lengthSync();
+    return task.copyWith(
+      status: OfflineDownloadStatus.completed,
+      downloadedBytes: len,
+      totalBytes: len,
+      entryFileName: 'media.mp4',
+      errorMessage: '',
+      updatedAt: DateTime.now().millisecondsSinceEpoch,
+    );
+  }
+
+  @override
+  Future<Directory> taskDirectory(String localDirName) async {
+    final Directory base = await rootDirProvider();
+    return Directory(p.join(base.absolute.path, 'offline_cache', localDirName));
+  }
+
+  @override
+  Future<void> deleteTaskFiles(String localDirName) async {
+    final Directory base = await rootDirProvider();
+    final Directory dir = Directory(
+      p.join(base.absolute.path, 'offline_cache', localDirName),
+    );
+    if (dir.existsSync()) dir.deleteSync(recursive: true);
   }
 }
 

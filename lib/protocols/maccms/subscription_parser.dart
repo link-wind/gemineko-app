@@ -10,6 +10,7 @@ library;
 import 'dart:convert';
 
 import '../kazumi/kazumi_rule.dart';
+import '../manga/manga_rule.dart';
 import 'base58_codec.dart';
 
 class ParsedSourceSite {
@@ -30,7 +31,9 @@ class ParsedSourceSite {
   final bool isAdult;
   final String protocol, rulesJson;
   bool get isKazumi => protocol == 'kazumi';
+  bool get isManga => protocol == 'manga';
   KazumiRule get rule => KazumiRuleParser.fromJson(rulesJson);
+  MangaSourceRule get mangaRule => MangaRuleParser.fromJson(rulesJson);
   String get identity => SubscriptionParser.sourceIdentity(apiUrl, protocol);
   @override
   bool operator ==(Object other) =>
@@ -109,7 +112,8 @@ class SubscriptionParser {
 
   static String sourceIdentity(String url, String protocol) {
     final norm = normalizeSourceApiUrl(url);
-    return protocol == 'kazumi' && norm.isNotEmpty ? 'kazumi:$norm' : norm;
+    if (norm.isEmpty) return '';
+    return protocol == 'maccms' ? norm : '$protocol:$norm';
   }
 
   /// 解析用户粘贴的 JSON、Base58 或 Base64 订阅文本。
@@ -155,9 +159,10 @@ class SubscriptionParser {
       String rawName,
       String rawApi,
       String rawDetail,
-      bool isAdult, [
-      KazumiRule? rule,
-    ]) {
+      bool isAdult, {
+      String protocol = 'maccms',
+      String rulesJson = '',
+    }) {
       final String name = rawName.trim();
       final String api = rawApi.trim();
       final String detail = rawDetail.trim();
@@ -167,10 +172,7 @@ class SubscriptionParser {
         rejected.add(RejectedSourceSite(key: key, reason: '缺少 api 地址'));
         return;
       }
-      final String normUrl = sourceIdentity(
-        api,
-        rule == null ? 'maccms' : 'kazumi',
-      );
+      final String normUrl = sourceIdentity(api, protocol);
       if (normUrl.isEmpty) {
         rejected.add(
           RejectedSourceSite(key: key, reason: '仅支持不含空白或非法端口的标准 http/https 地址'),
@@ -196,21 +198,51 @@ class SubscriptionParser {
           apiUrl: api,
           detailUrl: _isHttpUrl(detail) ? detail : '',
           isAdult: isAdult,
-          protocol: rule == null ? 'maccms' : 'kazumi',
-          rulesJson: rule?.toCanonicalJson() ?? '',
+          protocol: protocol,
+          rulesJson: rulesJson,
         ),
       );
     }
 
-    bool hasRules = false;
-    bool isRule(Map<String, dynamic> item) => const [
-      'baseURL',
-      'searchURL',
-      'searchList',
-      'chapterRoads',
-    ].any(item.containsKey);
-    void addRule(Object? item) {
-      hasRules = true;
+    bool hasKazumiRules = false;
+    bool hasMangaRules = false;
+    bool isKazumiRule(Map<String, dynamic> item) =>
+        !MangaRuleParser.looksLikeMangaRule(item) &&
+        const [
+          'baseURL',
+          'searchURL',
+          'searchList',
+          'chapterRoads',
+        ].any(item.containsKey);
+
+    void addMangaRule(Object? item) {
+      hasMangaRules = true;
+      try {
+        if (item is! Map<String, dynamic>) {
+          throw const FormatException('漫画规则必须为 JSON 对象');
+        }
+        final MangaSourceRule rule = MangaRuleParser.parseRule(item);
+        accept(
+          'manga_${Uri.parse(rule.baseURL).host}',
+          rule.name,
+          rule.baseURL,
+          '',
+          false,
+          protocol: 'manga',
+          rulesJson: rule.toCanonicalJson(),
+        );
+      } on FormatException catch (e) {
+        rejected.add(
+          RejectedSourceSite(
+            key: item is Map ? '${item['name'] ?? '漫画源'}' : '漫画源',
+            reason: e.message,
+          ),
+        );
+      }
+    }
+
+    void addKazumiRule(Object? item) {
+      hasKazumiRules = true;
       try {
         if (item is! Map<String, dynamic>) {
           throw const FormatException('Kazumi 规则必须为对象');
@@ -222,7 +254,8 @@ class SubscriptionParser {
           rule.baseURL,
           '',
           false,
-          rule,
+          protocol: 'kazumi',
+          rulesJson: rule.toCanonicalJson(),
         );
       } on FormatException catch (e) {
         rejected.add(
@@ -237,8 +270,12 @@ class SubscriptionParser {
     void addList(List list) {
       for (final (i, item) in list.indexed) {
         if (item is! Map<String, dynamic>) continue;
-        if (isRule(item)) {
-          addRule(item);
+        if (MangaRuleParser.looksLikeMangaRule(item)) {
+          addMangaRule(item);
+          continue;
+        }
+        if (isKazumiRule(item)) {
+          addKazumiRule(item);
           continue;
         }
         accept(
@@ -252,10 +289,20 @@ class SubscriptionParser {
     }
 
     if (decoded is Map<String, dynamic>) {
+      if (decoded['manga_rules'] is List) {
+        hasMangaRules = true;
+        for (final item in decoded['manga_rules']) {
+          addMangaRule(item);
+        }
+      }
       if (decoded['rules'] is List) {
-        hasRules = true;
         for (final item in decoded['rules']) {
-          addRule(item);
+          if (item is Map<String, dynamic> &&
+              MangaRuleParser.looksLikeMangaRule(item)) {
+            addMangaRule(item);
+          } else {
+            addKazumiRule(item);
+          }
         }
       }
       if (decoded['api_site'] is Map) {
@@ -277,8 +324,13 @@ class SubscriptionParser {
         for (int i = 0; i < list.length; i++) {
           final Object? item = list[i];
           if (item is! Map) continue;
-          if (item is Map<String, dynamic> && isRule(item)) {
-            addRule(item);
+          if (item is Map<String, dynamic> &&
+              MangaRuleParser.looksLikeMangaRule(item)) {
+            addMangaRule(item);
+            continue;
+          }
+          if (item is Map<String, dynamic> && isKazumiRule(item)) {
+            addKazumiRule(item);
             continue;
           }
           final String api = '${item['api'] ?? ''}'.trim();
@@ -306,10 +358,12 @@ class SubscriptionParser {
         }
       } else if (decoded['apis'] is List) {
         addList(decoded['apis'] as List);
-      } else if (isRule(decoded)) {
-        addRule(decoded);
-      } else if (!hasRules) {
-        throw const FormatException('未识别的片源结构：请粘贴订阅或 Kazumi 规则 JSON');
+      } else if (MangaRuleParser.looksLikeMangaRule(decoded)) {
+        addMangaRule(decoded);
+      } else if (isKazumiRule(decoded)) {
+        addKazumiRule(decoded);
+      } else if (!hasKazumiRules && !hasMangaRules) {
+        throw const FormatException('未识别的片源结构：请粘贴订阅、Kazumi 或漫画规则 JSON');
       }
     } else if (decoded is List) {
       addList(decoded);
@@ -317,10 +371,14 @@ class SubscriptionParser {
       throw const FormatException('订阅内容必须为 JSON 对象或数组。');
     }
 
+    final String detectedFormat = hasMangaRules && !hasKazumiRules
+        ? (format == 'json' ? 'manga' : 'manga-$format')
+        : hasKazumiRules
+        ? (format == 'json' ? 'kazumi' : 'kazumi-$format')
+        : format;
+
     return SubscriptionParseResult(
-      format: hasRules
-          ? (format == 'json' ? 'kazumi' : 'kazumi-$format')
-          : format,
+      format: detectedFormat,
       sites: List<ParsedSourceSite>.unmodifiable(valid),
       rejected: List<RejectedSourceSite>.unmodifiable(rejected),
     );

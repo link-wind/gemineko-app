@@ -8,6 +8,7 @@ import 'package:material_ui/material_ui.dart';
 import '../core/danmaku/danmaku_model.dart';
 import '../core/anime4k_preset.dart';
 import '../core/hls/hls_local_proxy.dart';
+import '../core/manga_reading_mode.dart';
 import '../core/network/dio_factory.dart';
 import '../data/backup/local_backup.dart';
 import '../data/cache/meta_cache_repository.dart';
@@ -17,6 +18,7 @@ import '../features/player/playback_engine.dart';
 import '../protocols/maccms/cinema_aggregator.dart';
 import '../protocols/maccms/maccms_client.dart';
 import '../protocols/maccms/subscription_parser.dart';
+import '../protocols/manga/manga_client.dart';
 import '../protocols/metadata/bangumi_client.dart';
 import '../protocols/metadata/tmdb_client.dart';
 import 'theme.dart';
@@ -371,6 +373,8 @@ class PlayerPrefsController extends Notifier<PlayerAndNetworkPrefs> {
       _save(state.copyWith(anime4kPreset: preset));
   void setDanmaku(DanmakuConfig config) =>
       _save(state.copyWith(danmaku: config));
+  void setMangaReadingMode(MangaReadingMode mode) =>
+      _save(state.copyWith(mangaReadingMode: mode));
 
   void setSkipIntroSeconds(int seconds) {
     if (seconds < 0) throw ArgumentError.value(seconds);
@@ -518,6 +522,26 @@ class FavoritesController extends Notifier<List<Favorite>> {
         vodId: detail.vodId,
         title: detail.title,
         coverUrl: detail.cover,
+        status: 'WATCHING',
+        metaJson: '{}',
+        updatedAt: DateTime.now().millisecondsSinceEpoch,
+      ),
+    );
+  }
+
+  void toggleManga(MangaDetail detail) {
+    if (state.any((f) => f.itemKey == detail.itemKey)) {
+      remove(detail.itemKey);
+      return;
+    }
+    _save(
+      Favorite(
+        itemKey: detail.itemKey,
+        channel: 'manga',
+        sourceKey: detail.sourceKey,
+        vodId: detail.mangaId,
+        title: detail.title,
+        coverUrl: detail.coverUrl,
         status: 'WATCHING',
         metaJson: '{}',
         updatedAt: DateTime.now().millisecondsSinceEpoch,

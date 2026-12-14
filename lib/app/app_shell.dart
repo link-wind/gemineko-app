@@ -205,7 +205,7 @@ class _Header extends StatelessWidget {
               if (index == 0) ...[
                 IgnorePointer(
                   child: FractionallySizedBox(
-                    widthFactor: 0.285,
+                    widthFactor: 0.24,
                     child: FittedBox(
                       alignment: Alignment.centerLeft,
                       fit: BoxFit.scaleDown,
@@ -231,10 +231,10 @@ class _Header extends StatelessWidget {
                 ),
                 Center(
                   child: FractionallySizedBox(
-                    widthFactor: 0.36,
+                    widthFactor: 0.48,
                     child: Center(
                       child: ConstrainedBox(
-                        constraints: const BoxConstraints(maxWidth: 156),
+                        constraints: const BoxConstraints(maxWidth: 216),
                         child: const SpringChannelSwitcher(),
                       ),
                     ),

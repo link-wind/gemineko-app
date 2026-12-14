@@ -4,6 +4,8 @@ import 'package:material_ui/material_ui.dart';
 import '../features/browse/browse_page.dart';
 import '../features/detail/detail_page.dart';
 import '../features/discover/discover_page.dart';
+import '../features/manga/manga_detail_page.dart';
+import '../features/manga/manga_reader_page.dart';
 import '../features/player/player_page.dart';
 import '../features/settings/settings_page.dart';
 import '../features/shelf/shelf_page.dart';
@@ -43,6 +45,18 @@ GoRouter createGemiNekoRouter() {
         path: '/player',
         builder: (context, state) =>
             PlayerPage(args: state.extra as PlayerLaunchArgs?),
+      ),
+      GoRoute(
+        path: '/manga/detail/:sourceKey/:mangaId',
+        builder: (context, state) => MangaDetailPage(
+          sourceKey: state.pathParameters['sourceKey']!,
+          mangaId: state.pathParameters['mangaId']!,
+        ),
+      ),
+      GoRoute(
+        path: '/manga/read',
+        builder: (context, state) =>
+            MangaReaderPage(args: state.extra as MangaReaderLaunchArgs?),
       ),
     ],
   );

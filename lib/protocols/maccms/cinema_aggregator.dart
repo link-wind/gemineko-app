@@ -4,6 +4,7 @@ import 'dart:math';
 import 'package:dio/dio.dart';
 
 import '../kazumi/kazumi_client.dart';
+import '../manga/manga_client.dart';
 import 'maccms_client.dart';
 import 'subscription_parser.dart';
 
@@ -115,6 +116,12 @@ class CinemaAggregator {
         sourceKey: site.sourceKey,
         timeout: timeout ?? client.timeout,
       );
+
+  MangaClient _manga(ParsedSourceSite site, [Duration? timeout]) => MangaClient(
+    dio: client.transport,
+    sourceKey: site.sourceKey,
+    timeout: timeout ?? client.timeout,
+  );
   Future<VodDetail> fetchDetail(
     ParsedSourceSite site,
     String id, {
@@ -131,6 +138,29 @@ class CinemaAggregator {
     ParsedSourceSite site, {
     CancelToken? cancelToken,
   }) async {
+    if (site.isManga) {
+      final watch = Stopwatch()..start();
+      try {
+        final ms = await _manga(
+          site,
+        ).ping(site.mangaRule, cancelToken: cancelToken);
+        return SourceCheckResult(
+          ok: true,
+          latencyMs: ms,
+          totalCount: 0,
+          categoryCount: 0,
+          error: '',
+        );
+      } catch (e) {
+        return SourceCheckResult(
+          ok: false,
+          latencyMs: watch.elapsedMilliseconds,
+          totalCount: 0,
+          categoryCount: 0,
+          error: MacCmsClient.safeErrorSummary(e),
+        );
+      }
+    }
     if (!site.isKazumi) {
       return client.checkSource(site, cancelToken: cancelToken);
     }
@@ -177,8 +207,9 @@ class CinemaAggregator {
     CancelToken? cancelToken,
   }) {
     final query = normalizeTitleForMatch(keyword);
+    final videoSources = sources.where((s) => !s.isManga).toList();
     return concurrentSources(
-      sources,
+      videoSources,
       (site, token) async {
         final watch = Stopwatch()..start();
         try {
