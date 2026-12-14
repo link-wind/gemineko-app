@@ -11,15 +11,19 @@ import '../../core/network/bounded_http.dart';
 import '../../data/db/app_database.dart';
 import '../../protocols/maccms/maccms_client.dart';
 import '../../protocols/maccms/subscription_parser.dart';
+import '../../protocols/metadata/tmdb_client.dart';
+import '../../shared/theme/cover_palette.dart';
 import '../../shared/widgets/catalog.dart';
+import '../../shared/widgets/detail_components.dart';
 import '../../shared/widgets/expressive_buttons.dart';
+import '../../shared/widgets/gemi_surfaces.dart';
 import '../../shared/widgets/shimmer_skeleton.dart';
 import '../player/player_launch_args.dart';
 
 final _detailProvider = FutureProvider.autoDispose
     .family<VodDetail, (ParsedSourceSite, String)>((ref, key) {
       final token = CancelToken();
-      ref.onDispose(() => token.cancel());
+      ref.onDispose(token.cancel);
       return ref
           .watch(cinemaAggregatorProvider)
           .fetchDetail(key.$1, key.$2, cancelToken: token);
@@ -32,10 +36,12 @@ class DetailPage extends ConsumerStatefulWidget {
     required this.vodId,
     this.alternatives = const [],
     this.resume = false,
+    this.heroTag,
   });
   final String sourceKey, vodId;
   final List<VodSummary> alternatives;
   final bool resume;
+  final String? heroTag;
   @override
   ConsumerState<DetailPage> createState() => _DetailPageState();
 }
@@ -43,11 +49,16 @@ class DetailPage extends ConsumerStatefulWidget {
 class _DetailPageState extends ConsumerState<DetailPage> {
   late String key = widget.sourceKey, id = widget.vodId;
   int? line;
+  int? _chunk;
+  bool _reversed = false;
   late bool autoResume = widget.resume;
+
   void select(VodSummary item) => setState(() {
     key = item.sourceKey;
     id = item.vodId;
     line = null;
+    _chunk = null;
+    _reversed = false;
     autoResume = false;
   });
 
@@ -108,123 +119,153 @@ class _DetailPageState extends ConsumerState<DetailPage> {
           ? () => context.go('/browse')
           : () => select(next),
     );
-    final GemiNekoThemeConfig themeConfig = ref.watch(themeConfigProvider);
-    final Color glow = context.gemiColors.ambientGlow;
+
+    final AsyncValue<VodDetail>? detailState = provider == null
+        ? null
+        : ref.watch(provider);
+    final VodDetail? loadedDetail = detailState?.value;
+    final AsyncValue<TmdbEnrichment?>? tmdbState = loadedDetail == null
+        ? null
+        : ref.watch(tmdbProvider((loadedDetail.title, loadedDetail.year)));
+    final TmdbEnrichment? extra = tmdbState?.value;
+
+    final String landscapeBackdrop = MacCmsClient.sanitizeHttpUrl(
+      extra?.backdropUrl ?? '',
+    );
+    final String coverUrl = loadedDetail?.cover ?? '';
+    final String backdropUrl = landscapeBackdrop.isNotEmpty
+        ? landscapeBackdrop
+        : coverUrl;
+    final bool isLandscapeBackdrop = landscapeBackdrop.isNotEmpty;
+
+    final double screenWidth = MediaQuery.sizeOf(context).width;
+    final double hPad = screenWidth > 976 ? (screenWidth - 940) * 0.5 : 18.0;
+
     return Scaffold(
-      body: DecoratedBox(
-        decoration: BoxDecoration(
-          gradient:
-              themeConfig.coverAmbientEnabled &&
-                  themeConfig.surfaceMode != GemiNekoSurfaceMode.oledBlack
-              ? RadialGradient(
-                  center: const Alignment(-.6, -.9),
-                  radius: 1,
-                  colors: [
-                    glow.withValues(
-                      alpha: themeConfig.surfaceMode.isDark ? 0.65 : 0.12,
-                    ),
-                    glow.withValues(alpha: 0),
-                  ],
-                )
-              : null,
-        ),
-        child: SafeArea(
-          child: Center(
-            child: ConstrainedBox(
-              constraints: const BoxConstraints(maxWidth: 940),
-              child: ListView(
-                padding: const EdgeInsets.all(18),
-                children: [
-                  Align(
-                    alignment: Alignment.centerLeft,
-                    child: IconButton(
-                      tooltip: '返回',
-                      onPressed: () => context.canPop()
-                          ? context.pop()
-                          : context.go('/discover'),
-                      icon: const Icon(Icons.arrow_back),
+      body: CoverAmbientBackdrop(
+        coverUrl: coverUrl,
+        child: CustomScrollView(
+          slivers: [
+            DetailBackdropSliverAppBar(
+              title: loadedDetail?.title ?? '',
+              backdropUrl: backdropUrl,
+              isLandscapeBackdrop: isLandscapeBackdrop,
+              onBack: () =>
+                  context.canPop() ? context.pop() : context.go('/discover'),
+            ),
+            if (alternatives.length > 1)
+              SliverPadding(
+                padding: EdgeInsets.fromLTRB(hPad, 8, hPad, 8),
+                sliver: SliverToBoxAdapter(
+                  child: Wrap(
+                    spacing: 8,
+                    runSpacing: 6,
+                    children: [
+                      for (final s in alternatives.values)
+                        ChoiceChip(
+                          label: Text(s.sourceName),
+                          selected: s.sourceKey == key,
+                          onSelected: (_) => select(s),
+                        ),
+                    ],
+                  ),
+                ),
+              ),
+            if (provider == null)
+              SliverPadding(
+                padding: EdgeInsets.fromLTRB(hPad, 12, hPad, 32),
+                sliver: SliverToBoxAdapter(
+                  child: recovery('片源不存在或已停用，请在设置中恢复'),
+                ),
+              )
+            else
+              ...detailState!.when(
+                skipLoadingOnRefresh: false,
+                loading: () => <Widget>[
+                  SliverPadding(
+                    padding: EdgeInsets.fromLTRB(hPad, 12, hPad, 32),
+                    sliver: const SliverToBoxAdapter(child: DetailSkeleton()),
+                  ),
+                ],
+                error: (e, _) => <Widget>[
+                  SliverPadding(
+                    padding: EdgeInsets.fromLTRB(hPad, 12, hPad, 32),
+                    sliver: SliverToBoxAdapter(
+                      child: recovery(MacCmsClient.safeErrorSummary(e)),
                     ),
                   ),
-                  if (alternatives.length > 1)
-                    Wrap(
-                      spacing: 8,
-                      children: [
-                        for (final s in alternatives.values)
-                          ChoiceChip(
-                            label: Text(s.sourceName),
-                            selected: s.sourceKey == key,
-                            onSelected: (_) => select(s),
-                          ),
-                      ],
-                    ),
-                  const SizedBox(height: 18),
-                  if (provider == null)
-                    recovery('片源不存在或已停用，请在设置中恢复')
-                  else
-                    ref
-                        .watch(provider)
-                        .when(
-                          skipLoadingOnRefresh: false,
-                          loading: () => const DetailSkeleton(),
-                          error: (e, _) =>
-                              recovery(MacCmsClient.safeErrorSummary(e)),
-                          data: (d) => content(
-                            d,
-                            recovery,
-                            alternatives.values
-                                .where((s) => s.sourceKey != key)
-                                .toList(),
-                          ),
-                        ),
                 ],
+                data: (d) => _buildDetailSlivers(
+                  context,
+                  d,
+                  tmdbState: tmdbState!,
+                  recovery: recovery,
+                  alternatives: alternatives.values
+                      .where((s) => s.sourceKey != key)
+                      .toList(),
+                  hPad: hPad,
+                ),
               ),
-            ),
-          ),
+            const SliverToBoxAdapter(child: SizedBox(height: 36)),
+          ],
         ),
       ),
     );
   }
 
-  Widget content(
-    VodDetail d,
-    Widget Function(String) recovery,
-    List<VodSummary> alternatives,
-  ) {
-    final tmdbState = ref.watch(tmdbProvider((d.title, d.year)));
-    final extra = tmdbState.value;
+  List<Widget> _buildDetailSlivers(
+    BuildContext context,
+    VodDetail d, {
+    required AsyncValue<TmdbEnrichment?> tmdbState,
+    required Widget Function(String) recovery,
+    required List<VodSummary> alternatives,
+    required double hPad,
+  }) {
+    final TmdbEnrichment? extra = tmdbState.value;
     final Object? tmdbError = tmdbState.hasError ? tmdbState.error : null;
     final bool tmdbAuthFailed =
         tmdbError is FormatException ||
         (tmdbError is NetworkFailure &&
             (tmdbError.statusCode == 401 || tmdbError.statusCode == 403));
-    final saved = ref
+    final bool saved = ref
         .watch(favoritesProvider)
         .any((f) => f.itemKey == d.itemKey);
     final List<OfflineEpisodeTask> offlineTasks = ref.watch(
       offlineDownloadsProvider,
     );
+    final Map<String, OfflineEpisodeTask> taskById =
+        <String, OfflineEpisodeTask>{
+          for (final OfflineEpisodeTask task in offlineTasks) task.taskId: task,
+        };
     final ParsedSourceSite? activeSite = ref
         .watch(importedSourcesProvider)
         .where((s) => s.site.sourceKey == d.sourceKey)
         .firstOrNull
         ?.site;
-    final previous = ref
+    final WatchProgressData? previous = ref
         .watch(watchHistoryProvider)
         .where((h) => h.itemKey == d.itemKey)
         .firstOrNull;
-    final lines = d.playLines;
-    final resolvedResume = previous == null
+    final List<PlayLine> lines = d.playLines;
+    final ({int lineIndex, int episodeOrdinal})? resolvedResume =
+        previous == null
         ? null
         : PlayerLaunchArgs.resolveResumeTarget(d, previous);
-    final index = (line ?? resolvedResume?.lineIndex ?? 0).clamp(
+    final int index = (line ?? resolvedResume?.lineIndex ?? 0).clamp(
       0,
       lines.isEmpty ? 0 : lines.length - 1,
     );
-    final episodes = lines.isEmpty ? <PlayEpisode>[] : lines[index].episodes;
-    final canResume =
+    final List<PlayEpisode> rawEpisodes = lines.isEmpty
+        ? <PlayEpisode>[]
+        : lines[index].episodes;
+    final List<PlayEpisode> orderedEpisodes = _reversed
+        ? rawEpisodes.reversed.toList()
+        : rawEpisodes;
+    final bool canResume =
         previous != null &&
         resolvedResume != null &&
         resolvedResume.lineIndex == index;
+
     void start() => play(
       d,
       index,
@@ -232,6 +273,7 @@ class _DetailPageState extends ConsumerState<DetailPage> {
       alternatives: alternatives,
       previous: canResume ? previous : null,
     );
+
     if (autoResume && canResume) {
       autoResume = false;
       WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -247,186 +289,333 @@ class _DetailPageState extends ConsumerState<DetailPage> {
         }
       });
     }
-    final theme = Theme.of(context).textTheme;
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        Row(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            SizedBox(
-              width: (MediaQuery.sizeOf(context).width * .32).clamp(92, 210),
-              child: Cover(d.cover),
-            ),
-            const SizedBox(width: 18),
-            Expanded(
-              child: Column(
+
+    int defaultChunk = 0;
+    if (canResume && orderedEpisodes.length > kDetailRangeChunkSize) {
+      final int pos = orderedEpisodes.indexWhere(
+        (PlayEpisode e) => e.ordinal == resolvedResume.episodeOrdinal,
+      );
+      if (pos >= 0) {
+        defaultChunk = detailRangeChunkForIndex(pos);
+      }
+    }
+    final int activeChunk = _chunk ?? defaultChunk;
+    final (int rangeStart, int rangeEnd) = detailRangeBounds(
+      activeChunk,
+      orderedEpisodes.length,
+    );
+    final List<PlayEpisode> visibleEpisodes = orderedEpisodes.sublist(
+      rangeStart,
+      rangeEnd,
+    );
+
+    final TextTheme theme = Theme.of(context).textTheme;
+    final GemiNekoSemanticColors gemi = context.gemiColors;
+    final bool useHero =
+        widget.heroTag != null &&
+        widget.heroTag!.isNotEmpty &&
+        key == widget.sourceKey &&
+        id == widget.vodId;
+    final Widget poster = DecoratedBox(
+      decoration: BoxDecoration(
+        borderRadius: BorderRadius.circular(18),
+        boxShadow: <BoxShadow>[
+          BoxShadow(
+            color: Colors.black.withValues(alpha: 0.28),
+            blurRadius: 20,
+            offset: const Offset(0, 10),
+          ),
+        ],
+      ),
+      child: Cover(d.cover),
+    );
+
+    final String metaLine = [
+      d.year,
+      d.area,
+      d.typeName,
+    ].where((s) => s.isNotEmpty).join(' · ');
+    final List<String> creditParts = <String>[
+      if (d.director.trim().isNotEmpty) '导演：${d.director.trim()}',
+      if (d.actors.trim().isNotEmpty) '主演：${d.actors.trim()}',
+    ];
+
+    return <Widget>[
+      SliverPadding(
+        padding: EdgeInsets.fromLTRB(hPad, 8, hPad, 0),
+        sliver: SliverToBoxAdapter(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Row(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  Text(
-                    d.title,
-                    style: theme.headlineSmall?.copyWith(
-                      fontWeight: FontWeight.w800,
+                  SizedBox(
+                    width: (MediaQuery.sizeOf(context).width * 0.30).clamp(
+                      96,
+                      196,
+                    ),
+                    child: useHero
+                        ? Hero(tag: widget.heroTag!, child: poster)
+                        : poster,
+                  ),
+                  const SizedBox(width: 18),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          d.title,
+                          style: theme.headlineSmall?.copyWith(
+                            fontWeight: FontWeight.w800,
+                          ),
+                        ),
+                        if (extra != null &&
+                            extra.originalTitle.isNotEmpty &&
+                            extra.originalTitle != d.title) ...[
+                          const SizedBox(height: 3),
+                          Text(
+                            extra.originalTitle,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: theme.bodySmall,
+                          ),
+                        ],
+                        const SizedBox(height: 10),
+                        if (metaLine.isNotEmpty)
+                          Text(metaLine, style: theme.bodyMedium),
+                        if (d.remarks.isNotEmpty) ...[
+                          const SizedBox(height: 3),
+                          Text(
+                            d.remarks,
+                            style: TextStyle(
+                              color: gemi.readableAccent,
+                              fontWeight: FontWeight.w600,
+                            ),
+                          ),
+                        ],
+                        const SizedBox(height: 3),
+                        Text(d.sourceName, style: theme.bodySmall),
+                        if (extra != null) ...[
+                          const SizedBox(height: 8),
+                          Wrap(
+                            spacing: 8,
+                            runSpacing: 6,
+                            crossAxisAlignment: WrapCrossAlignment.center,
+                            children: [
+                              if (extra.voteAverage > 0)
+                                Chip(
+                                  visualDensity: VisualDensity.compact,
+                                  avatar: const Icon(
+                                    Icons.star_rounded,
+                                    size: 16,
+                                  ),
+                                  label: Text(
+                                    'TMDB ${extra.voteAverage.toStringAsFixed(1)}',
+                                  ),
+                                ),
+                              if (extra.releaseDate.isNotEmpty)
+                                Text(
+                                  '首映 ${extra.releaseDate}',
+                                  style: theme.bodySmall,
+                                ),
+                            ],
+                          ),
+                        ] else if (tmdbAuthFailed) ...[
+                          const SizedBox(height: 8),
+                          ActionChip(
+                            avatar: const Icon(Icons.key_off_outlined, size: 16),
+                            label: const Text('TMDB 凭据无效，前往设置检查'),
+                            onPressed: () => context.go('/settings'),
+                          ),
+                        ],
+                        if (creditParts.isNotEmpty) ...[
+                          const SizedBox(height: 8),
+                          Text(
+                            creditParts.join(' · '),
+                            maxLines: 2,
+                            overflow: TextOverflow.ellipsis,
+                            style: theme.bodySmall,
+                          ),
+                        ],
+                      ],
                     ),
                   ),
-                  const SizedBox(height: 12),
-                  Text(
-                    [
-                      d.year,
-                      d.area,
-                      d.typeName,
-                    ].where((s) => s.isNotEmpty).join(' · '),
+                ],
+              ),
+              const SizedBox(height: 18),
+              Wrap(
+                spacing: 12,
+                runSpacing: 10,
+                crossAxisAlignment: WrapCrossAlignment.center,
+                children: [
+                  SquishPlayButton(
+                    canResume ? '续播' : '播放',
+                    onPressed: rawEpisodes.isEmpty ? null : start,
                   ),
-                  Text(
-                    d.remarks,
-                    style: TextStyle(color: context.gemiColors.readableAccent),
+                  MorphIconButton(
+                    active: saved,
+                    icon: saved ? Icons.bookmark : Icons.bookmark_border,
+                    tooltip: saved ? '取消收藏' : '收藏',
+                    onPressed: () =>
+                        ref.read(favoritesProvider.notifier).toggle(d),
                   ),
-                  Text(d.sourceName, style: theme.bodySmall),
-                  if (extra != null) ...[
-                    if (extra.voteAverage > 0)
-                      Chip(
-                        label: Text(
-                          'TMDB ${extra.voteAverage.toStringAsFixed(1)}',
-                        ),
+                  if (rawEpisodes.isNotEmpty)
+                    OutlinedButton.icon(
+                      onPressed: () => _showOfflineCacheSheet(
+                        context,
+                        d,
+                        index,
+                        activeSite,
                       ),
-                    if (extra.releaseDate.isNotEmpty)
-                      Text('首映 ${extra.releaseDate}', style: theme.bodySmall),
-                  ] else if (tmdbAuthFailed)
-                    ActionChip(
-                      avatar: const Icon(Icons.key_off_outlined, size: 16),
-                      label: const Text('TMDB 凭据无效，前往设置检查'),
-                      onPressed: () => context.go('/settings'),
+                      icon: const Icon(Icons.download_for_offline_outlined),
+                      label: const Text('离线缓存'),
                     ),
                 ],
               ),
-            ),
-          ],
-        ),
-        const SizedBox(height: 18),
-        Wrap(
-          spacing: 14,
-          crossAxisAlignment: WrapCrossAlignment.center,
-          children: [
-            SquishPlayButton(
-              canResume ? '续播' : '播放',
-              onPressed: episodes.isEmpty ? null : start,
-            ),
-            MorphIconButton(
-              active: saved,
-              icon: saved ? Icons.bookmark : Icons.bookmark_border,
-              tooltip: saved ? '取消收藏' : '收藏',
-              onPressed: () => ref.read(favoritesProvider.notifier).toggle(d),
-            ),
-            if (episodes.isNotEmpty)
-              OutlinedButton.icon(
-                onPressed: () => _showOfflineCacheSheet(
-                  context,
-                  d,
-                  index,
-                  activeSite,
+              if (d.summary.trim().isNotEmpty) ...[
+                const SizedBox(height: 16),
+                ExpandableSummaryText(d.summary),
+              ],
+              if (extra != null &&
+                  extra.overview.trim().isNotEmpty &&
+                  extra.overview.trim() != d.summary.trim()) ...[
+                const SizedBox(height: 10),
+                ExpandableSummaryText(
+                  extra.overview,
+                  label: d.summary.trim().isNotEmpty ? 'TMDB 简介' : null,
                 ),
-                icon: const Icon(Icons.download_for_offline_outlined),
-                label: const Text('离线缓存'),
-              ),
-          ],
-        ),
-        if (d.summary.isNotEmpty)
-          Padding(
-            padding: const EdgeInsets.symmetric(vertical: 18),
-            child: Text(d.summary),
-          ),
-        if (extra != null &&
-            extra.overview.isNotEmpty &&
-            extra.overview != d.summary)
-          Padding(
-            padding: const EdgeInsets.only(top: 8, bottom: 12),
-            child: Text(extra.overview),
-          ),
-        if (widget.resume && autoResume && !canResume && lines.isNotEmpty)
-          const Text('上次观看的线路或剧集已变更，请重新选择。'),
-        if (lines.isEmpty)
-          recovery('该片源没有可用的 HTTP 播放线路')
-        else ...[
-          const SizedBox(height: 12),
-          Wrap(
-            spacing: 8,
-            children: [
-              for (final (i, l) in lines.indexed)
-                ChoiceChip(
-                  label: Text(l.name),
-                  selected: index == i,
-                  onSelected: (_) => setState(() => line = i),
-                ),
-            ],
-          ),
-          const SizedBox(height: 16),
-          Wrap(
-            spacing: 8,
-            runSpacing: 8,
-            children: [
-              for (final ep in episodes)
-                Builder(
-                  builder: (context) {
-                    final String taskId = OfflineEpisodeTask.buildTaskId(
-                      sourceKey: d.sourceKey,
-                      vodId: d.vodId,
-                      lineName: lines[index].name,
-                      episodeOrdinal: ep.ordinal,
-                    );
-                    final OfflineEpisodeTask? cached = offlineTasks
-                        .where((t) => t.taskId == taskId)
-                        .firstOrNull;
-                    return InkWell(
-                      onTap: () => play(
-                        d,
-                        index,
-                        ep.ordinal,
-                        alternatives: alternatives,
+              ],
+              if (widget.resume &&
+                  autoResume &&
+                  !canResume &&
+                  lines.isNotEmpty) ...[
+                const SizedBox(height: 10),
+                const Text('上次观看的线路或剧集已变更，请重新选择。'),
+              ],
+              if (lines.isEmpty) ...[
+                const SizedBox(height: 12),
+                recovery('该片源没有可用的 HTTP 播放线路'),
+              ] else ...[
+                const SizedBox(height: 18),
+                if (lines.length <= 5)
+                  Wrap(
+                    spacing: 8,
+                    runSpacing: 6,
+                    children: [
+                      for (final (i, l) in lines.indexed)
+                        ChoiceChip(
+                          label: Text(l.name),
+                          selected: index == i,
+                          onSelected: (_) => setState(() {
+                            line = i;
+                            _chunk = null;
+                          }),
+                        ),
+                    ],
+                  )
+                else
+                  SizedBox(
+                    height: 40,
+                    child: ListView.separated(
+                      scrollDirection: Axis.horizontal,
+                      itemCount: lines.length,
+                      separatorBuilder: (_, _) => const SizedBox(width: 8),
+                      itemBuilder: (BuildContext context, int i) => ChoiceChip(
+                        label: Text(lines[i].name),
+                        selected: index == i,
+                        onSelected: (_) => setState(() {
+                          line = i;
+                          _chunk = null;
+                        }),
                       ),
-                      borderRadius: BorderRadius.circular(16),
-                      child: AnimatedContainer(
-                        duration: GemiNekoMotion.fast,
-                        curve: GemiNekoMotion.springOvershoot,
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 18,
-                          vertical: 14,
-                        ),
-                        decoration: BoxDecoration(
-                          color:
-                              canResume &&
-                                  resolvedResume.episodeOrdinal == ep.ordinal
-                              ? context.gemiColors.accentSoft
-                              : context.gemiColors.subtleSurface,
-                          borderRadius: BorderRadius.circular(
-                            canResume &&
-                                    resolvedResume.episodeOrdinal == ep.ordinal
-                                ? 12
-                                : 22,
-                          ),
-                        ),
-                        child: Row(
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            Text(ep.title),
-                            if (cached != null && cached.isCompleted) ...[
-                              const SizedBox(width: 6),
-                              Icon(
-                                Icons.download_done_rounded,
-                                size: 16,
-                                color: context.gemiColors.readableAccent,
-                              ),
-                            ],
-                          ],
+                    ),
+                  ),
+                const SizedBox(height: 14),
+                Row(
+                  children: [
+                    Expanded(
+                      child: Text(
+                        '选集 · 共 ${rawEpisodes.length} 集',
+                        style: theme.titleMedium?.copyWith(
+                          fontWeight: FontWeight.w800,
                         ),
                       ),
-                    );
-                  },
+                    ),
+                    if (rawEpisodes.length > 1)
+                      TextButton.icon(
+                        onPressed: () => setState(() {
+                          _reversed = !_reversed;
+                          _chunk = 0;
+                        }),
+                        icon: Icon(
+                          _reversed
+                              ? Icons.arrow_upward_rounded
+                              : Icons.arrow_downward_rounded,
+                          size: 16,
+                        ),
+                        label: Text(_reversed ? '倒序' : '正序'),
+                      ),
+                  ],
                 ),
+                if (orderedEpisodes.length > kDetailRangeChunkSize) ...[
+                  const SizedBox(height: 6),
+                  DetailRangeChunkBar(
+                    totalCount: orderedEpisodes.length,
+                    selectedChunk: activeChunk,
+                    reversed: _reversed,
+                    onSelected: (int c) => setState(() => _chunk = c),
+                  ),
+                ],
+                const SizedBox(height: 12),
+              ],
             ],
           ),
-        ],
-      ],
-    );
+        ),
+      ),
+      if (lines.isNotEmpty)
+        SliverPadding(
+          padding: EdgeInsets.symmetric(horizontal: hPad),
+          sliver: SliverLayoutBuilder(
+            builder: (BuildContext context, constraints) {
+              final double extent = constraints.crossAxisExtent;
+              final int cols = (extent / 108).floor().clamp(3, 8);
+              return SliverGrid.builder(
+                gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
+                  crossAxisCount: cols,
+                  crossAxisSpacing: 8,
+                  mainAxisSpacing: 8,
+                  mainAxisExtent: 46,
+                ),
+                itemCount: visibleEpisodes.length,
+                itemBuilder: (BuildContext context, int i) {
+                  final PlayEpisode ep = visibleEpisodes[i];
+                  final String taskId = OfflineEpisodeTask.buildTaskId(
+                    sourceKey: d.sourceKey,
+                    vodId: d.vodId,
+                    lineName: lines[index].name,
+                    episodeOrdinal: ep.ordinal,
+                  );
+                  final OfflineEpisodeTask? cached = taskById[taskId];
+                  final bool isResumed =
+                      canResume && resolvedResume.episodeOrdinal == ep.ordinal;
+                  return _EpisodeGridCell(
+                    label: ep.title,
+                    selected: isResumed,
+                    cached: cached != null && cached.isCompleted,
+                    onTap: () => play(
+                      d,
+                      index,
+                      ep.ordinal,
+                      alternatives: alternatives,
+                    ),
+                  );
+                },
+              );
+            },
+          ),
+        ),
+    ];
   }
 
   Future<void> _showOfflineCacheSheet(
@@ -445,6 +634,10 @@ class _DetailPageState extends ConsumerState<DetailPage> {
         final List<OfflineEpisodeTask> tasks = ref.watch(
           offlineDownloadsProvider,
         );
+        final Map<String, OfflineEpisodeTask> taskById =
+            <String, OfflineEpisodeTask>{
+              for (final OfflineEpisodeTask task in tasks) task.taskId: task,
+            };
         final OfflineDownloadsController controller = ref.read(
           offlineDownloadsProvider.notifier,
         );
@@ -485,9 +678,7 @@ class _DetailPageState extends ConsumerState<DetailPage> {
                         lineName: line.name,
                         episodeOrdinal: ep.ordinal,
                       );
-                      final OfflineEpisodeTask? task = tasks
-                          .where((t) => t.taskId == id)
-                          .firstOrNull;
+                      final OfflineEpisodeTask? task = taskById[id];
                       final String subtitle = switch (task?.status) {
                         null => ep.kind.toUpperCase(),
                         OfflineDownloadStatus.completed =>
@@ -554,4 +745,69 @@ class _DetailPageState extends ConsumerState<DetailPage> {
       },
     ),
   );
+}
+
+class _EpisodeGridCell extends StatelessWidget {
+  const _EpisodeGridCell({
+    required this.label,
+    required this.selected,
+    required this.cached,
+    required this.onTap,
+  });
+
+  final String label;
+  final bool selected;
+  final bool cached;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final GemiNekoSemanticColors gemi = context.gemiColors;
+    return GemiInteractiveSurface(
+      borderRadius: selected ? 12 : 16,
+      enableHoverLift: false,
+      onTap: onTap,
+      child: AnimatedContainer(
+        duration: GemiNekoMotion.resolve(context, GemiNekoMotion.fast),
+        curve: GemiNekoMotion.springOvershoot,
+        padding: const EdgeInsets.symmetric(horizontal: 10),
+        alignment: Alignment.center,
+        decoration: BoxDecoration(
+          color: selected ? gemi.accentSoft : gemi.subtleSurface,
+          borderRadius: BorderRadius.circular(selected ? 12 : 16),
+          border: Border.all(
+            color: selected
+                ? gemi.readableAccent.withValues(alpha: 0.65)
+                : gemi.glassBorder.withValues(alpha: 0.45),
+            width: selected ? 1.2 : 0.7,
+          ),
+        ),
+        child: Row(
+          mainAxisAlignment: MainAxisAlignment.center,
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Flexible(
+              child: Text(
+                label,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                  fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
+                  color: selected ? gemi.readableAccent : null,
+                ),
+              ),
+            ),
+            if (cached) ...[
+              const SizedBox(width: 4),
+              Icon(
+                Icons.download_done_rounded,
+                size: 15,
+                color: gemi.readableAccent,
+              ),
+            ],
+          ],
+        ),
+      ),
+    );
+  }
 }

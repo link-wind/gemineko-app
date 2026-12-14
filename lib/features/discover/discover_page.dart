@@ -552,7 +552,11 @@ List<Widget> _buildLatestSlivers(
         if (items.isNotEmpty)
           SliverPadding(
             padding: EdgeInsets.fromLTRB(16, 0, 16, bottom),
-            sliver: SliverPosterGrid(items, allItems: all),
+            sliver: SliverPosterGrid(
+              items,
+              allItems: all,
+              heroScope: 'discover',
+            ),
           )
         else
           SliverToBoxAdapter(child: SizedBox(height: bottom)),

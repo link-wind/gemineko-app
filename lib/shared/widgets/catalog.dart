@@ -18,11 +18,16 @@ void openDetail(
   String vodId, {
   List<VodSummary>? alternatives,
   bool resume = false,
+  String? heroTag,
 }) {
+  final Map<String, String> query = <String, String>{
+    if (resume) 'resume': '1',
+    if (heroTag != null && heroTag.isNotEmpty) 'hero': heroTag,
+  };
   context.push(
     Uri(
       pathSegments: ['', 'detail', sourceKey, vodId],
-      queryParameters: resume ? {'resume': '1'} : null,
+      queryParameters: query.isEmpty ? null : query,
     ).toString(),
     extra: alternatives,
   );
@@ -245,16 +250,27 @@ class MediaPosterCard extends StatelessWidget {
 
 /// 懒加载 Sliver 海报网格（用于 CustomScrollView，避免 shrinkWrap 全量构建）。
 class SliverPosterGrid extends StatelessWidget {
-  const SliverPosterGrid(this.items, {super.key, this.allItems});
+  const SliverPosterGrid(
+    this.items, {
+    super.key,
+    this.allItems,
+    this.heroScope,
+  });
   final List<VodSummary> items;
   final List<VodSummary>? allItems;
+  final String? heroScope;
 
   @override
   Widget build(BuildContext context) {
     return AdaptivePosterGrid(
       itemCount: items.length,
-      itemBuilder: (context, i) =>
-          _PosterGridTile(item: items[i], allItems: allItems),
+      itemBuilder: (context, i) => _PosterGridTile(
+        item: items[i],
+        allItems: allItems,
+        heroTag: heroScope == null
+            ? null
+            : 'vod-$heroScope:${items[i].sourceKey}:${items[i].vodId}:$i',
+      ),
     );
   }
 }
@@ -294,9 +310,14 @@ class AdaptivePosterGrid extends StatelessWidget {
 }
 
 class _PosterGridTile extends StatelessWidget {
-  const _PosterGridTile({required this.item, required this.allItems});
+  const _PosterGridTile({
+    required this.item,
+    required this.allItems,
+    this.heroTag,
+  });
   final VodSummary item;
   final List<VodSummary>? allItems;
+  final String? heroTag;
 
   @override
   Widget build(BuildContext context) {
@@ -309,6 +330,7 @@ class _PosterGridTile extends StatelessWidget {
       coverUrl: item.cover,
       badge: badge,
       subtitle: subtitle,
+      heroTag: heroTag,
       onTap: () {
         final String title = CinemaAggregator.normalizeTitleForMatch(
           item.title,
@@ -323,6 +345,7 @@ class _PosterGridTile extends StatelessWidget {
           item.sourceKey,
           item.vodId,
           alternatives: alternatives,
+          heroTag: heroTag,
         );
       },
     );

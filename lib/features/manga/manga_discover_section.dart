@@ -301,6 +301,8 @@ class _MangaDiscoverSectionState extends ConsumerState<MangaDiscoverSection> {
         final String coverKey = item.useProxy && prefs.proxySplitEnabled
             ? 'manga-cover-proxy-${prefs.metadataProxyUrl}'
             : 'manga-cover';
+        final String heroTag =
+            'manga-discover:${item.sourceKey}:${item.mangaId}:$i';
         return MediaPosterCard(
           title: item.title,
           coverUrl: item.coverUrl,
@@ -309,7 +311,7 @@ class _MangaDiscoverSectionState extends ConsumerState<MangaDiscoverSection> {
           dio: coverDio,
           proxyKey: coverKey,
           headers: item.headers,
-          heroTag: 'manga-poster:${item.sourceKey}:${item.mangaId}',
+          heroTag: heroTag,
           onTap: () => context.push(
             Uri(
               pathSegments: [
@@ -319,6 +321,7 @@ class _MangaDiscoverSectionState extends ConsumerState<MangaDiscoverSection> {
                 item.sourceKey,
                 item.mangaId,
               ],
+              queryParameters: <String, String>{'hero': heroTag},
             ).toString(),
           ),
         );

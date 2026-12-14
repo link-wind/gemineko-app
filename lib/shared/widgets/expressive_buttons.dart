@@ -1,3 +1,4 @@
+import 'package:flutter/physics.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
@@ -22,20 +23,57 @@ class SquishPlayButton extends StatefulWidget {
   State<SquishPlayButton> createState() => _SquishPlayButtonState();
 }
 
-class _SquishPlayButtonState extends State<SquishPlayButton> {
+class _SquishPlayButtonState extends State<SquishPlayButton>
+    with SingleTickerProviderStateMixin {
+  late final AnimationController _scaleCtrl = AnimationController.unbounded(
+    vsync: this,
+    value: 1.0,
+  );
   bool pressed = false;
 
   @override
+  void dispose() {
+    _scaleCtrl.dispose();
+    super.dispose();
+  }
+
+  void _setPressed(bool next) {
+    if (pressed == next) return;
+    setState(() => pressed = next);
+    if (GemiNekoMotion.reduced(context)) {
+      _scaleCtrl.value = next ? 0.96 : 1.0;
+      return;
+    }
+    if (next) {
+      _scaleCtrl.animateTo(
+        0.94,
+        duration: const Duration(milliseconds: 90),
+        curve: Curves.easeOutCubic,
+      );
+    } else {
+      _scaleCtrl.animateWith(
+        SpringSimulation(
+          GemiNekoMotion.fastSpatial,
+          _scaleCtrl.value,
+          1.0,
+          0.0,
+          tolerance: GemiNekoMotion.springTolerance,
+        ),
+      );
+    }
+  }
+
+  @override
   Widget build(BuildContext context) => Listener(
-    onPointerDown: widget.onPressed == null
-        ? null
-        : (_) => setState(() => pressed = true),
-    onPointerCancel: (_) => setState(() => pressed = false),
-    onPointerUp: (_) => setState(() => pressed = false),
-    child: AnimatedScale(
-      scale: pressed ? 0.94 : 1,
-      duration: GemiNekoMotion.fast,
-      curve: GemiNekoMotion.springOvershoot,
+    onPointerDown: widget.onPressed == null ? null : (_) => _setPressed(true),
+    onPointerCancel: (_) => _setPressed(false),
+    onPointerUp: (_) => _setPressed(false),
+    child: AnimatedBuilder(
+      animation: _scaleCtrl,
+      builder: (BuildContext context, Widget? child) => Transform.scale(
+        scale: _scaleCtrl.value.clamp(0.88, 1.06),
+        child: child,
+      ),
       child: FilledButton.icon(
         style: FilledButton.styleFrom(
           minimumSize: const Size(0, 54),
@@ -78,7 +116,7 @@ class MorphIconButton extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) => AnimatedContainer(
-    duration: GemiNekoMotion.fast,
+    duration: GemiNekoMotion.resolve(context, GemiNekoMotion.fast),
     curve: GemiNekoMotion.springOvershoot,
     decoration: BoxDecoration(
       color: active
@@ -169,11 +207,11 @@ class SpringSegments extends StatelessWidget {
   }
 }
 
-/// 等分弹性滑块选择器：
+/// 等分弹性滑块选择器（真实 SpringSimulation 物理驱动）：
 /// - 每个选项与滑块共享精确等分槽位，避免标签字宽影响视觉对称性；
 /// - 开启 `liquidPill` 且未开启降透明时，使用水晶通透内嵌透镜 + 锐利矢量镜面描边，
 ///   选中态图标/文案采用经对比度校验的主题色，无荧光彩块与彩边阴影；
-/// - 开启 `draggable` 时支持横向指尖滑动液态透镜并在跨槽时触发轻触觉反馈。
+/// - 开启 `draggable` 时支持 1:1 跟手滑动并在松手时继承速度进入真实物理弹簧回弹。
 class SlidingSelection extends StatefulWidget {
   const SlidingSelection({
     super.key,
@@ -196,40 +234,110 @@ class SlidingSelection extends StatefulWidget {
   State<SlidingSelection> createState() => _SlidingSelectionState();
 }
 
-class _SlidingSelectionState extends State<SlidingSelection> {
-  double? _dragSlot;
+class _SlidingSelectionState extends State<SlidingSelection>
+    with SingleTickerProviderStateMixin {
+  late final AnimationController _slotCtrl;
+  bool _isDragging = false;
   int? _dragTargetIndex;
+  late int _springTargetIndex;
 
-  int get _safeIndex =>
-      widget.children.isEmpty
-          ? 0
-          : widget.index.clamp(0, widget.children.length - 1);
+  int get _safeIndex => widget.children.isEmpty
+      ? 0
+      : widget.index.clamp(0, widget.children.length - 1);
+
+  @override
+  void initState() {
+    super.initState();
+    _springTargetIndex = _safeIndex;
+    _slotCtrl = AnimationController.unbounded(
+      vsync: this,
+      value: _safeIndex.toDouble(),
+    );
+  }
+
+  @override
+  void didUpdateWidget(covariant SlidingSelection oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    final int next = _safeIndex;
+    if (_isDragging) return;
+    final int maxSlot = widget.children.isEmpty ? 0 : widget.children.length - 1;
+    if (_slotCtrl.value > maxSlot) {
+      _slotCtrl.value = next.toDouble();
+      _springTargetIndex = next;
+      return;
+    }
+    if (next != _springTargetIndex) {
+      _animateToSlot(next);
+    }
+  }
+
+  @override
+  void dispose() {
+    _slotCtrl.dispose();
+    super.dispose();
+  }
+
+  void _animateToSlot(int target, {double velocitySlots = 0.0}) {
+    _springTargetIndex = target;
+    if (mounted && GemiNekoMotion.reduced(context)) {
+      _slotCtrl.value = target.toDouble();
+      return;
+    }
+    _slotCtrl.animateWith(
+      SpringSimulation(
+        GemiNekoMotion.defaultSpatial,
+        _slotCtrl.value,
+        target.toDouble(),
+        velocitySlots,
+        tolerance: GemiNekoMotion.springTolerance,
+      ),
+    );
+  }
 
   void _updateDrag(double localDx, double totalWidth) {
     final int count = widget.children.length;
     if (count <= 1 || totalWidth <= 0) return;
     final double slotWidth = totalWidth / count;
-    final double rawSlot = ((localDx - slotWidth * 0.5) / slotWidth)
-        .clamp(0.0, (count - 1).toDouble());
+    final double rawSlot = ((localDx - slotWidth * 0.5) / slotWidth).clamp(
+      0.0,
+      (count - 1).toDouble(),
+    );
     final int target = (localDx / slotWidth).floor().clamp(0, count - 1);
     final int current = _dragTargetIndex ?? _safeIndex;
     if (target != current) {
       HapticFeedback.selectionClick();
     }
-    setState(() {
-      _dragSlot = rawSlot;
-      _dragTargetIndex = target;
-    });
+    _slotCtrl.stop();
+    _slotCtrl.value = rawSlot;
+    if (!_isDragging || _dragTargetIndex != target) {
+      setState(() {
+        _isDragging = true;
+        _dragTargetIndex = target;
+      });
+    }
   }
 
-  void _endDrag({bool cancelled = false}) {
-    if (_dragSlot == null && _dragTargetIndex == null) return;
-    final int? target = _dragTargetIndex;
+  void _endDrag(
+    double totalWidth, {
+    double primaryVelocity = 0.0,
+    bool cancelled = false,
+  }) {
+    if (!_isDragging && _dragTargetIndex == null) return;
+    final int count = widget.children.length;
+    final double slotWidth = count > 0 ? totalWidth / count : 1.0;
+    final double velocitySlots = slotWidth > 0
+        ? (primaryVelocity / slotWidth).clamp(-10.0, 10.0)
+        : 0.0;
+    int target = cancelled ? _safeIndex : (_dragTargetIndex ?? _safeIndex);
+    if (!cancelled && target == _safeIndex && velocitySlots.abs() > 2.2) {
+      target = (_safeIndex + (velocitySlots > 0 ? 1 : -1)).clamp(0, count - 1);
+    }
     setState(() {
-      _dragSlot = null;
+      _isDragging = false;
       _dragTargetIndex = null;
     });
-    if (!cancelled && target != null && target != _safeIndex) {
+    _animateToSlot(target, velocitySlots: cancelled ? 0.0 : velocitySlots);
+    if (!cancelled && target != _safeIndex) {
       widget.onChanged(target);
     }
   }
@@ -247,8 +355,6 @@ class _SlidingSelectionState extends State<SlidingSelection> {
         isLight && GemiNekoTheme.contrastRatio(gemi.accent, gemi.canvas) < 2.2;
     final int count = widget.children.length;
     final double lensRadius = widget.height * 0.5;
-    final bool isSliding = _dragSlot != null;
-    final double activeSlot = _dragSlot ?? _safeIndex.toDouble();
     final int activeVisualIndex = _dragTargetIndex ?? _safeIndex;
 
     final Widget pillVisual = translucentLens
@@ -287,20 +393,28 @@ class _SlidingSelectionState extends State<SlidingSelection> {
             fit: StackFit.expand,
             children: [
               if (count > 0)
-                AnimatedPositioned(
-                  duration: isSliding
-                      ? const Duration(milliseconds: 32)
-                      : GemiNekoMotion.medium,
-                  curve: isSliding
-                      ? Curves.linear
-                      : GemiNekoMotion.springOvershoot,
-                  left: slotWidth * activeSlot,
-                  top: 0,
-                  width: slotWidth,
-                  height: widget.height,
+                AnimatedBuilder(
+                  animation: _slotCtrl,
+                  builder: (BuildContext context, Widget? child) {
+                    final double maxIndex = (count - 1).toDouble();
+                    final double clampedSlot = _slotCtrl.value.clamp(
+                      -0.14,
+                      maxIndex + 0.14,
+                    );
+                    return Positioned(
+                      left: slotWidth * clampedSlot,
+                      top: 0,
+                      width: slotWidth,
+                      height: widget.height,
+                      child: child!,
+                    );
+                  },
                   child: AnimatedScale(
-                    scale: isSliding ? 1.05 : 1.0,
-                    duration: const Duration(milliseconds: 140),
+                    scale: _isDragging ? 1.06 : 1.0,
+                    duration: GemiNekoMotion.resolve(
+                      context,
+                      const Duration(milliseconds: 140),
+                    ),
                     curve: Curves.easeOutCubic,
                     child: pillVisual,
                   ),
@@ -330,8 +444,9 @@ class _SlidingSelectionState extends State<SlidingSelection> {
                                   : gemi.accentForeground;
                               final Color inactiveColor = isDark
                                   ? Colors.white.withValues(alpha: 0.74)
-                                  : const Color(0xFF141821)
-                                      .withValues(alpha: 0.70);
+                                  : const Color(
+                                      0xFF141821,
+                                    ).withValues(alpha: 0.70);
                               final Color color = i == activeVisualIndex
                                   ? activeColor
                                   : inactiveColor;
@@ -361,8 +476,12 @@ class _SlidingSelectionState extends State<SlidingSelection> {
                 _updateDrag(d.localPosition.dx, totalWidth),
             onHorizontalDragUpdate: (DragUpdateDetails d) =>
                 _updateDrag(d.localPosition.dx, totalWidth),
-            onHorizontalDragEnd: (_) => _endDrag(),
-            onHorizontalDragCancel: () => _endDrag(cancelled: true),
+            onHorizontalDragEnd: (DragEndDetails d) => _endDrag(
+              totalWidth,
+              primaryVelocity: d.primaryVelocity ?? 0.0,
+            ),
+            onHorizontalDragCancel: () =>
+                _endDrag(totalWidth, cancelled: true),
             child: stack,
           );
         },
@@ -373,10 +492,7 @@ class _SlidingSelectionState extends State<SlidingSelection> {
 
 /// 液态玻璃内部选区水晶透镜（透明中性折射槽 + 锐利矢量镜面描边）。
 class _CrystalSelectionLens extends StatelessWidget {
-  const _CrystalSelectionLens({
-    required this.radius,
-    required this.lightMode,
-  });
+  const _CrystalSelectionLens({required this.radius, required this.lightMode});
 
   final double radius;
   final bool lightMode;
@@ -396,14 +512,8 @@ class _CrystalSelectionLens extends StatelessWidget {
             begin: Alignment.topCenter,
             end: Alignment.bottomCenter,
             colors: lightMode
-                ? const <Color>[
-                    Color(0x14000000),
-                    Color(0x0B000000),
-                  ]
-                : const <Color>[
-                    Color(0x28FFFFFF),
-                    Color(0x18FFFFFF),
-                  ],
+                ? const <Color>[Color(0x14000000), Color(0x0B000000)]
+                : const <Color>[Color(0x28FFFFFF), Color(0x18FFFFFF)],
           ),
         ),
       ),

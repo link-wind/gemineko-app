@@ -378,7 +378,7 @@ class _BrowsePageState extends ConsumerState<BrowsePage> {
               if (_items.isNotEmpty)
                 SliverPadding(
                   padding: const EdgeInsets.symmetric(horizontal: 20),
-                  sliver: SliverPosterGrid(_items),
+                  sliver: SliverPosterGrid(_items, heroScope: 'browse'),
                 ),
               SliverPadding(
                 padding: const EdgeInsets.fromLTRB(20, 12, 20, 0),
