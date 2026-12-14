@@ -333,7 +333,10 @@ class _GemiNekoShellState extends ConsumerState<GemiNekoShell> {
                             ),
                           ),
                         ),
-                      MorphingTopSearchOverlay(controller: search),
+                      // 关闭输入框后将焦点留在主壳的快捷键作用域内。
+                      FocusScope(
+                        child: MorphingTopSearchOverlay(controller: search),
+                      ),
                     ],
                   ),
                 ),

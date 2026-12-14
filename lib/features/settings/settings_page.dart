@@ -14,6 +14,7 @@ import '../../app/theme.dart';
 import '../../shared/widgets/ad_shield_switch.dart';
 import '../../shared/widgets/backup_actions.dart';
 import '../../shared/widgets/expressive_buttons.dart';
+import '../../shared/widgets/floating_glass_dock.dart';
 import '../../shared/widgets/gemi_surfaces.dart';
 import '../../shared/widgets/source_import_sheet.dart';
 
@@ -35,258 +36,431 @@ class SettingsPage extends ConsumerWidget {
     final checking = progress.done < progress.total;
     final PlayerAndNetworkPrefs prefs = ref.watch(playerPrefsProvider);
     final bool wide = MediaQuery.sizeOf(context).width >= 840;
-    return Align(
-      alignment: Alignment.topCenter,
-      child: ConstrainedBox(
-        constraints: const BoxConstraints(maxWidth: 760),
-        child: ListView(
-          padding: EdgeInsets.fromLTRB(
-            18,
-            kGemiNekoHeaderHeight + 8,
-            18,
-            wide ? 32 : 124,
-          ),
-          children: [
-            const GemiSectionHeader('外观与多主题色', padding: EdgeInsets.fromLTRB(4, 6, 4, 10)),
-            const GemiSectionCard(
-              padding: EdgeInsets.all(16),
-              children: [_Appearance()],
+    const appearance = <Widget>[
+      GemiSectionHeader('外观与多主题色', padding: EdgeInsets.fromLTRB(4, 6, 4, 10)),
+      GemiSectionCard(padding: EdgeInsets.all(16), children: [_Appearance()]),
+    ];
+    final sourceManagement = <Widget>[
+      GemiSectionHeader(
+        '片源管理（${sites.length}）',
+        subtitle: '零内置源 · 片源与测活结果保存在本机',
+        trailing: TextButton.icon(
+          onPressed: () => showSourceImportSheet(context),
+          icon: const Icon(Icons.add_rounded, size: 18),
+          label: const Text('导入订阅'),
+        ),
+      ),
+      GemiSectionCard(
+        padding: const EdgeInsets.fromLTRB(16, 12, 16, 8),
+        children: [
+          if (sites.length > 5) _SourceHealthSummary(sites),
+          if (sites.isNotEmpty) ...[
+            Wrap(
+              spacing: 12,
+              crossAxisAlignment: WrapCrossAlignment.center,
+              children: [
+                OutlinedButton.icon(
+                  onPressed: checking ? null : sources.checkAllSources,
+                  icon: const Icon(Icons.speed, size: 18),
+                  label: const Text('一键全量测活'),
+                ),
+                if (checking)
+                  Text(
+                    '${progress.done} / ${progress.total} 源',
+                    style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                      fontFeatures: const <FontFeature>[
+                        FontFeature.tabularFigures(),
+                      ],
+                    ),
+                  ),
+              ],
             ),
-            GemiSectionHeader(
-              '片源管理（${sites.length}）',
-              subtitle: '零内置源 · 片源与测活结果保存在本机',
-              trailing: TextButton.icon(
-                onPressed: () => showSourceImportSheet(context),
-                icon: const Icon(Icons.add_rounded, size: 18),
-                label: const Text('导入订阅'),
+            if (checking) ...[
+              const SizedBox(height: 10),
+              ClipRRect(
+                borderRadius: BorderRadius.circular(4),
+                child: LinearProgressIndicator(
+                  value: progress.done / progress.total,
+                  minHeight: 4,
+                ),
+              ),
+            ],
+            const SizedBox(height: 6),
+          ] else
+            Padding(
+              padding: const EdgeInsets.symmetric(vertical: 8),
+              child: Text(
+                '尚未导入任何外部片源或漫画规则。',
+                style: Theme.of(context).textTheme.bodySmall,
               ),
             ),
-            GemiSectionCard(
-              padding: const EdgeInsets.fromLTRB(16, 12, 16, 8),
+          if (sites.length <= 5)
+            for (int idx = 0; idx < sites.length; idx++) ...[
+              if (idx > 0)
+                Divider(
+                  height: 1,
+                  thickness: 0.6,
+                  color: context.gemiColors.glassBorder.withValues(alpha: 0.5),
+                ),
+              _SourceRowTile(source: sites[idx], sources: sources),
+            ],
+          if (sites.length > 5)
+            ListTile(
+              contentPadding: EdgeInsets.zero,
+              title: Text('管理全部 ${sites.length} 个片源'),
+              trailing: const Icon(Icons.chevron_right_rounded),
+              onTap: () => _showAllSourcesSheet(context),
+            ),
+        ],
+      ),
+    ];
+    final playback = <Widget>[
+      const GemiSectionHeader('播放与网络分流'),
+      GemiSectionCard(
+        showDividers: true,
+        children: [
+          ListTile(
+            contentPadding: EdgeInsets.zero,
+            title: const Text('Anime4K 超清'),
+            subtitle: Text(prefs.anime4kPreset.label),
+            trailing: const Icon(Icons.chevron_right),
+            onTap: () => showAnime4kSheet(context),
+          ),
+          ListTile(
+            contentPadding: EdgeInsets.zero,
+            title: const Text('弹幕默认偏好'),
+            subtitle: Text(
+              prefs.danmaku.enabled
+                  ? '开启 · 字号 ${prefs.danmaku.fontSize.round()} · 透明度 ${(prefs.danmaku.opacity * 100).round()}%'
+                  : '关闭',
+            ),
+            trailing: const Icon(Icons.chevron_right),
+            onTap: () => showDanmakuSheet(context),
+          ),
+          _ChoiceTile<MangaReadingMode>(
+            title: '默认漫画阅读模式',
+            value: prefs.mangaReadingMode,
+            options: MangaReadingMode.values,
+            label: (mode) => mode.label,
+            onChanged: ref
+                .read(playerPrefsProvider.notifier)
+                .setMangaReadingMode,
+          ),
+          Padding(
+            padding: const EdgeInsets.symmetric(vertical: 12),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                if (sites.isNotEmpty) ...[
-                  Row(
-                    children: [
-                      OutlinedButton.icon(
-                        onPressed: checking ? null : sources.checkAllSources,
-                        icon: const Icon(Icons.speed, size: 18),
-                        label: const Text('一键全量测活'),
-                      ),
-                      if (checking) ...[
-                        const SizedBox(width: 12),
-                        Text(
-                          '${progress.done} / ${progress.total} 源',
-                          style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                            fontFeatures: const <FontFeature>[
-                              FontFeature.tabularFigures(),
-                            ],
-                          ),
-                        ),
-                      ],
-                    ],
-                  ),
-                  if (checking) ...[
-                    const SizedBox(height: 10),
-                    ClipRRect(
-                      borderRadius: BorderRadius.circular(4),
-                      child: LinearProgressIndicator(
-                        value: progress.done / progress.total,
-                        minHeight: 4,
-                      ),
-                    ),
+                const Wrap(
+                  spacing: 14,
+                  runSpacing: 8,
+                  crossAxisAlignment: WrapCrossAlignment.center,
+                  alignment: WrapAlignment.spaceBetween,
+                  children: [
+                    Text('本地 HLS 去广告微代理', style: TextStyle(fontSize: 15.5)),
+                    AdShieldSwitch(),
                   ],
-                  const SizedBox(height: 6),
-                ] else
-                  Padding(
-                    padding: const EdgeInsets.symmetric(vertical: 8),
-                    child: Text(
-                      '尚未导入任何外部片源或漫画规则。',
-                      style: Theme.of(context).textTheme.bodySmall,
-                    ),
-                  ),
-                for (int idx = 0; idx < (sites.length > 5 ? 3 : sites.length); idx++) ...[
-                  if (idx > 0)
-                    Divider(
-                      height: 1,
-                      thickness: 0.6,
-                      color: context.gemiColors.glassBorder.withValues(
-                        alpha: 0.5,
-                      ),
-                    ),
-                  _SourceRowTile(source: sites[idx], sources: sources),
-                ],
-                if (sites.length > 5) ...[
-                  Divider(
-                    height: 1,
-                    thickness: 0.6,
-                    color: context.gemiColors.glassBorder.withValues(
-                      alpha: 0.5,
-                    ),
-                  ),
-                  ListTile(
-                    contentPadding: EdgeInsets.zero,
-                    title: Text('查看全部 ${sites.length} 个片源与测活状态'),
-                    subtitle: Text(
-                      '已启用 ${sites.where((s) => s.enabled).length} 个 · 支持搜索与批量启停',
-                    ),
-                    trailing: const Icon(Icons.chevron_right_rounded),
-                    onTap: () => _showAllSourcesSheet(context),
-                  ),
-                ],
+                ),
+                const SizedBox(height: 6),
+                Text(
+                  '仅清洗 HLS 清单，分片直连 CDN，启动失败时自动直连',
+                  style: Theme.of(context).textTheme.bodySmall,
+                ),
               ],
             ),
-            const GemiSectionHeader('播放与网络分流'),
-            GemiSectionCard(
-              showDividers: true,
+          ),
+          _ChoiceTile<int>(
+            title: '跳过片头时长',
+            subtitle: '播放时点按跳过，0 秒关闭提示',
+            value: prefs.skipIntroSeconds,
+            options: {0, 30, 60, 90, 120, prefs.skipIntroSeconds}.toList()
+              ..sort(),
+            label: (seconds) => '$seconds 秒',
+            onChanged: ref
+                .read(playerPrefsProvider.notifier)
+                .setSkipIntroSeconds,
+          ),
+          SwitchListTile(
+            contentPadding: EdgeInsets.zero,
+            title: const Text('元数据 / 视频流代理分流'),
+            subtitle: const Text('仅元数据与勾选代理的漫画源使用下方代理，视频流直连。'),
+            value: prefs.proxySplitEnabled,
+            onChanged: ref.read(playerPrefsProvider.notifier).toggleProxySplit,
+          ),
+          ListTile(
+            contentPadding: EdgeInsets.zero,
+            title: const Text('元数据代理地址'),
+            subtitle: Text(
+              prefs.metadataProxyUrl.isEmpty ? '留空直连' : prefs.metadataProxyUrl,
+            ),
+            trailing: const Icon(Icons.edit_outlined),
+            onTap: () => showDialog<void>(
+              context: context,
+              builder: (_) => _ProxyDialog(prefs.metadataProxyUrl),
+            ),
+          ),
+        ],
+      ),
+    ];
+    final lab = <Widget>[
+      const GemiSectionHeader('实验室与演示'),
+      GemiSectionCard(
+        children: [
+          ListTile(
+            contentPadding: EdgeInsets.zero,
+            leading: Icon(
+              Icons.science_outlined,
+              color: context.gemiColors.readableAccent,
+            ),
+            title: const Text('播放器交互预览'),
+            subtitle: const Text('波浪进度、长按倍速与错误恢复'),
+            trailing: const Icon(Icons.chevron_right_rounded),
+            onTap: () => context.push('/player'),
+          ),
+        ],
+      ),
+    ];
+    const data = <Widget>[
+      GemiSectionHeader('元数据增强'),
+      GemiSectionCard(children: [_TmdbTile()]),
+      GemiSectionHeader('数据备份与同步'),
+      GemiSectionCard(
+        showDividers: true,
+        padding: EdgeInsets.fromLTRB(16, 8, 16, 14),
+        children: [
+          _WebDavTile(),
+          Padding(
+            padding: EdgeInsets.only(top: 14),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
-                ListTile(
-                  contentPadding: EdgeInsets.zero,
-                  title: const Text('Anime4K 超清'),
-                  subtitle: Text(prefs.anime4kPreset.label),
-                  trailing: const Icon(Icons.chevron_right),
-                  onTap: () => showAnime4kSheet(context),
+                Text(
+                  '本地 JSON 备份与跨端同步',
+                  style: TextStyle(fontWeight: FontWeight.w600),
                 ),
-                ListTile(
-                  contentPadding: EdgeInsets.zero,
-                  title: const Text('弹幕默认偏好'),
-                  subtitle: Text(
-                    prefs.danmaku.enabled
-                        ? '开启 · 字号 ${prefs.danmaku.fontSize.round()} · 透明度 ${(prefs.danmaku.opacity * 100).round()}%'
-                        : '关闭',
-                  ),
-                  trailing: const Icon(Icons.chevron_right),
-                  onTap: () => showDanmakuSheet(context),
-                ),
-                ListTile(
-                  contentPadding: EdgeInsets.zero,
-                  title: const Text('默认漫画阅读模式'),
-                  subtitle: Text(prefs.mangaReadingMode.label),
-                  trailing: DropdownButtonHideUnderline(
-                    child: DropdownButton<MangaReadingMode>(
-                      value: prefs.mangaReadingMode,
-                      items: [
-                        for (final MangaReadingMode m
-                            in MangaReadingMode.values)
-                          DropdownMenuItem(value: m, child: Text(m.label)),
-                      ],
-                      onChanged: (MangaReadingMode? next) {
-                        if (next != null) {
-                          ref
-                              .read(playerPrefsProvider.notifier)
-                              .setMangaReadingMode(next);
-                        }
-                      },
-                    ),
-                  ),
-                ),
-                Padding(
-                  padding: const EdgeInsets.symmetric(vertical: 12),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      const Wrap(
-                        spacing: 14,
-                        runSpacing: 8,
-                        crossAxisAlignment: WrapCrossAlignment.center,
-                        alignment: WrapAlignment.spaceBetween,
+                SizedBox(height: 4),
+                Text('通过剪贴板转移偏好、片源、收藏和历史。', style: TextStyle(fontSize: 13)),
+                SizedBox(height: 12),
+                BackupActions(),
+              ],
+            ),
+          ),
+        ],
+      ),
+    ];
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final bool twoColumns = constraints.maxWidth >= 1040;
+        return Align(
+          alignment: Alignment.topCenter,
+          child: ConstrainedBox(
+            constraints: BoxConstraints(maxWidth: twoColumns ? 1180 : 760),
+            child: ListView(
+              padding: EdgeInsets.fromLTRB(
+                18,
+                kGemiNekoHeaderHeight + 8,
+                18,
+                wide ? 32 : 124,
+              ),
+              children: twoColumns
+                  ? [
+                      Row(
+                        crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
-                          Text(
-                            '本地 HLS 去广告微代理',
-                            style: TextStyle(fontSize: 15.5),
+                          const Expanded(
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.stretch,
+                              children: [...appearance, ...data],
+                            ),
                           ),
-                          AdShieldSwitch(),
+                          const SizedBox(width: 22),
+                          Expanded(
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.stretch,
+                              children: [
+                                ...sourceManagement,
+                                ...playback,
+                                ...lab,
+                              ],
+                            ),
+                          ),
                         ],
                       ),
-                      const SizedBox(height: 6),
-                      Text(
-                        '仅清洗 HLS 清单，分片直连 CDN，启动失败时自动直连',
-                        style: Theme.of(context).textTheme.bodySmall,
+                    ]
+                  : [
+                      ...appearance,
+                      ...sourceManagement,
+                      ...playback,
+                      ...data,
+                      ...lab,
+                    ],
+            ),
+          ),
+        );
+      },
+    );
+  }
+}
+
+class _SourceHealthSummary extends StatelessWidget {
+  const _SourceHealthSummary(this.sites);
+  final List<ManagedSource> sites;
+
+  @override
+  Widget build(BuildContext context) {
+    final available = sites.where((s) => s.lastStatus == 'OK');
+    final latencies = available
+        .map((s) => s.lastLatencyMs)
+        .whereType<int>()
+        .toList();
+    final String average = latencies.isEmpty
+        ? '—'
+        : '${(latencies.reduce((a, b) => a + b) / latencies.length).round()}ms';
+    final int checked = sites.where((s) => s.lastStatus.isNotEmpty).length;
+    final TextTheme text = Theme.of(context).textTheme;
+    return Container(
+      margin: const EdgeInsets.only(bottom: 12),
+      padding: const EdgeInsets.all(14),
+      decoration: BoxDecoration(
+        borderRadius: BorderRadius.circular(14),
+        color: context.gemiColors.subtleSurface,
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text('片源健康概览', style: text.titleSmall),
+          const SizedBox(height: 10),
+          Wrap(
+            spacing: 16,
+            runSpacing: 6,
+            children: [
+              Text('共 ${sites.length} 个'),
+              Text('已启用 ${sites.where((s) => s.enabled).length}'),
+              Text('漫画源 ${sites.where((s) => s.site.isManga).length}'),
+            ],
+          ),
+          const SizedBox(height: 6),
+          Text(
+            checked == 0
+                ? '尚未测活'
+                : '最近测活可用 ${available.length} / $checked · 平均延迟 $average',
+            style: text.bodySmall,
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _ChoiceTile<T extends Object> extends StatelessWidget {
+  const _ChoiceTile({
+    required this.title,
+    this.subtitle,
+    required this.value,
+    required this.options,
+    required this.label,
+    required this.onChanged,
+  });
+
+  final String title;
+  final String? subtitle;
+  final T value;
+  final List<T> options;
+  final String Function(T) label;
+  final ValueChanged<T> onChanged;
+
+  Future<void> _choose(BuildContext context) async {
+    final T? next = await showModalBottomSheet<T>(
+      context: context,
+      useRootNavigator: true,
+      useSafeArea: true,
+      isScrollControlled: true,
+      constraints: const BoxConstraints(maxWidth: 520),
+      showDragHandle: true,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(26)),
+      ),
+      builder: (context) => SafeArea(
+        top: false,
+        child: ListView(
+          shrinkWrap: true,
+          padding: const EdgeInsets.fromLTRB(16, 0, 16, 16),
+          children: [
+            Padding(
+              padding: const EdgeInsets.fromLTRB(16, 0, 16, 12),
+              child: Text(
+                title,
+                style: Theme.of(context).textTheme.titleMedium,
+              ),
+            ),
+            for (final option in options)
+              ListTile(
+                shape: const StadiumBorder(),
+                selected: option == value,
+                selectedTileColor: context.gemiColors.subtleSurface,
+                selectedColor: context.gemiColors.readableAccent,
+                title: Text(label(option)),
+                trailing: option == value
+                    ? const Icon(Icons.check_rounded)
+                    : null,
+                onTap: () => Navigator.pop(context, option),
+              ),
+          ],
+        ),
+      ),
+    );
+    if (context.mounted && next != null && next != value) onChanged(next);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return InkWell(
+      onTap: () => _choose(context),
+      child: Padding(
+        padding: const EdgeInsets.symmetric(vertical: 14),
+        child: Row(
+          children: [
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(title, style: Theme.of(context).textTheme.titleMedium),
+                  if (subtitle != null)
+                    Text(
+                      subtitle!,
+                      style: Theme.of(context).textTheme.bodySmall,
+                    ),
+                ],
+              ),
+            ),
+            const SizedBox(width: 8),
+            Expanded(
+              child: Align(
+                alignment: Alignment.centerRight,
+                child: Container(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 12,
+                    vertical: 8,
+                  ),
+                  decoration: ShapeDecoration(
+                    color: context.gemiColors.subtleSurface,
+                    shape: const StadiumBorder(),
+                  ),
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Flexible(
+                        child: Text(
+                          label(value),
+                          style: Theme.of(context).textTheme.labelLarge,
+                        ),
                       ),
+                      const SizedBox(width: 4),
+                      const Icon(Icons.expand_more_rounded, size: 18),
                     ],
                   ),
                 ),
-                ListTile(
-                  contentPadding: EdgeInsets.zero,
-                  title: const Text('跳过片头时长'),
-                  subtitle: const Text('播放时点按跳过，0 秒关闭提示'),
-                  trailing: DropdownButtonHideUnderline(
-                    child: DropdownButton<int>(
-                      value: prefs.skipIntroSeconds,
-                      items: [
-                        for (final seconds in {
-                          0,
-                          30,
-                          60,
-                          90,
-                          120,
-                          prefs.skipIntroSeconds,
-                        })
-                          DropdownMenuItem(
-                            value: seconds,
-                            child: Text('$seconds 秒'),
-                          ),
-                      ],
-                      onChanged: (seconds) {
-                        if (seconds != null) {
-                          ref
-                              .read(playerPrefsProvider.notifier)
-                              .setSkipIntroSeconds(seconds);
-                        }
-                      },
-                    ),
-                  ),
-                ),
-                SwitchListTile(
-                  contentPadding: EdgeInsets.zero,
-                  title: const Text('元数据 / 视频流代理分流'),
-                  subtitle: const Text('仅元数据与勾选代理的漫画源使用下方代理，视频流直连。'),
-                  value: prefs.proxySplitEnabled,
-                  onChanged: ref
-                      .read(playerPrefsProvider.notifier)
-                      .toggleProxySplit,
-                ),
-                ListTile(
-                  contentPadding: EdgeInsets.zero,
-                  title: const Text('元数据代理地址'),
-                  subtitle: Text(
-                    prefs.metadataProxyUrl.isEmpty
-                        ? '留空直连'
-                        : prefs.metadataProxyUrl,
-                  ),
-                  trailing: const Icon(Icons.edit_outlined),
-                  onTap: () => showDialog<void>(
-                    context: context,
-                    builder: (_) => _ProxyDialog(prefs.metadataProxyUrl),
-                  ),
-                ),
-                ListTile(
-                  contentPadding: EdgeInsets.zero,
-                  title: const Text('播放器交互预览'),
-                  subtitle: const Text('波浪进度、长按倍速与错误恢复'),
-                  trailing: const Icon(Icons.chevron_right_rounded),
-                  onTap: () => context.push('/player'),
-                ),
-              ],
-            ),
-            const GemiSectionHeader('元数据增强'),
-            const GemiSectionCard(children: [_TmdbTile()]),
-            const GemiSectionHeader('数据备份与同步'),
-            const GemiSectionCard(
-              showDividers: true,
-              padding: EdgeInsets.fromLTRB(16, 8, 16, 14),
-              children: [
-                _WebDavTile(),
-                ListTile(
-                  contentPadding: EdgeInsets.zero,
-                  title: Text('本地 JSON 备份与跨端同步'),
-                  subtitle: Text('通过剪贴板转移偏好、片源、收藏和历史。'),
-                  trailing: Icon(Icons.sync_outlined),
-                ),
-                Padding(
-                  padding: EdgeInsets.only(top: 10),
-                  child: BackupActions(),
-                ),
-              ],
+              ),
             ),
           ],
         ),
@@ -311,10 +485,22 @@ class _Appearance extends ConsumerWidget {
     final ThemeConfigController controller = ref.read(
       themeConfigProvider.notifier,
     );
+    Future<void> chooseColor(BuildContext context) async {
+      final Offset origin = _center(context);
+      final Color? color = await showDialog<Color>(
+        context: context,
+        builder: (context) =>
+            _HexDialog(config.effectiveSeedColor(activeChannel: channel)),
+      );
+      if (context.mounted && color != null) {
+        controller.selectCustomColor(color, waveOrigin: origin);
+      }
+    }
+
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        _ThemeMiniPreview(config: config),
+        _ThemeMiniPreview(config: config, onChoose: chooseColor),
         const SizedBox(height: 14),
         SingleChildScrollView(
           scrollDirection: Axis.horizontal,
@@ -387,16 +573,7 @@ class _Appearance extends ConsumerWidget {
               '当前使用${config.activeColorName(activeChannel: channel)}',
             ),
             trailing: const Icon(Icons.colorize_rounded),
-            onTap: () async {
-              final Offset origin = _center(context);
-              final Color? color = await showDialog<Color>(
-                context: context,
-                builder: (context) => const _HexDialog(),
-              );
-              if (context.mounted && color != null) {
-                controller.selectCustomColor(color, waveOrigin: origin);
-              }
-            },
+            onTap: () => chooseColor(context),
           ),
         ),
         SpringSegments(
@@ -448,15 +625,23 @@ class _Appearance extends ConsumerWidget {
 }
 
 class _HexDialog extends StatefulWidget {
-  const _HexDialog();
+  const _HexDialog(this.initial);
+  final Color initial;
   @override
   State<_HexDialog> createState() => _HexDialogState();
 }
 
 class _HexDialogState extends State<_HexDialog> {
-  final TextEditingController _controller = TextEditingController();
-  String hex = '';
-  HSLColor _hsl = HSLColor.fromColor(const Color(0xFF00B4F0));
+  static String _hex(Color color) => (color.toARGB32() & 0xFFFFFF)
+      .toRadixString(16)
+      .padLeft(6, '0')
+      .toUpperCase();
+
+  late String hex = _hex(widget.initial);
+  late HSLColor _hsl = HSLColor.fromColor(widget.initial);
+  late final TextEditingController _controller = TextEditingController(
+    text: '#$hex',
+  );
 
   @override
   void dispose() {
@@ -465,9 +650,7 @@ class _HexDialogState extends State<_HexDialog> {
   }
 
   void _applyHsl(HSLColor next) {
-    final Color c = next.toColor();
-    final String h =
-        (c.toARGB32() & 0xFFFFFF).toRadixString(16).padLeft(6, '0').toUpperCase();
+    final String h = _hex(next.toColor());
     setState(() {
       _hsl = next;
       hex = h;
@@ -501,7 +684,7 @@ class _HexDialogState extends State<_HexDialog> {
               ),
               alignment: Alignment.center,
               child: Text(
-                hex.isEmpty ? '#00B4F0' : '#${hex.toUpperCase()}',
+                '#${_hex(preview)}',
                 style: TextStyle(
                   color: GemiNekoTheme.contrastForeground(preview),
                   fontWeight: FontWeight.w800,
@@ -512,26 +695,33 @@ class _HexDialogState extends State<_HexDialog> {
               ),
             ),
             const SizedBox(height: 12),
-            Text('色相', style: Theme.of(context).textTheme.labelMedium),
-            Slider(
-              value: _hsl.hue,
-              min: 0,
-              max: 360,
-              onChanged: (double v) => _applyHsl(_hsl.withHue(v)),
+            _ColorTrack(
+              label: '色相',
+              colors: [
+                for (int i = 0; i <= 6; i++)
+                  HSLColor.fromAHSL(1, i * 60.0, 1, .5).toColor(),
+              ],
+              value: _hsl.hue / 360,
+              onChanged: (v) => _applyHsl(_hsl.withHue(v * 360)),
             ),
-            Text('饱和度', style: Theme.of(context).textTheme.labelMedium),
-            Slider(
+            _ColorTrack(
+              label: '饱和度',
+              colors: [
+                _hsl.withSaturation(0).toColor(),
+                _hsl.withSaturation(1).toColor(),
+              ],
               value: _hsl.saturation,
-              min: 0.05,
-              max: 1.0,
-              onChanged: (double v) => _applyHsl(_hsl.withSaturation(v)),
+              onChanged: (v) => _applyHsl(_hsl.withSaturation(v)),
             ),
-            Text('明度', style: Theme.of(context).textTheme.labelMedium),
-            Slider(
+            _ColorTrack(
+              label: '明度',
+              colors: [
+                Colors.black,
+                _hsl.withLightness(.5).toColor(),
+                Colors.white,
+              ],
               value: _hsl.lightness,
-              min: 0.22,
-              max: 0.80,
-              onChanged: (double v) => _applyHsl(_hsl.withLightness(v)),
+              onChanged: (v) => _applyHsl(_hsl.withLightness(v)),
             ),
             const SizedBox(height: 8),
             TextField(
@@ -576,102 +766,163 @@ class _HexDialogState extends State<_HexDialog> {
   }
 }
 
+class _ColorTrack extends StatelessWidget {
+  const _ColorTrack({
+    required this.label,
+    required this.colors,
+    required this.value,
+    required this.onChanged,
+  });
+
+  final String label;
+  final List<Color> colors;
+  final double value;
+  final ValueChanged<double> onChanged;
+
+  @override
+  Widget build(BuildContext context) {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Text(label, style: Theme.of(context).textTheme.labelMedium),
+        Stack(
+          alignment: Alignment.center,
+          children: [
+            Positioned(
+              left: 12,
+              right: 12,
+              height: 12,
+              child: DecoratedBox(
+                key: ValueKey('color-track-$label'),
+                decoration: BoxDecoration(
+                  gradient: LinearGradient(colors: colors),
+                  borderRadius: BorderRadius.circular(6),
+                ),
+              ),
+            ),
+            Semantics(
+              label: label,
+              child: SliderTheme(
+                data: SliderTheme.of(context).copyWith(
+                  trackHeight: 0,
+                  thumbShape: const RoundSliderThumbShape(
+                    enabledThumbRadius: 9,
+                    elevation: 4,
+                  ),
+                  thumbColor: Colors.white,
+                ),
+                child: Slider(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 12,
+                    vertical: 14,
+                  ),
+                  value: value,
+                  onChanged: onChanged,
+                ),
+              ),
+            ),
+          ],
+        ),
+      ],
+    );
+  }
+}
+
 class _ThemeMiniPreview extends StatelessWidget {
-  const _ThemeMiniPreview({required this.config});
+  const _ThemeMiniPreview({required this.config, required this.onChoose});
   final GemiNekoThemeConfig config;
+  final ValueChanged<BuildContext> onChoose;
 
   @override
   Widget build(BuildContext context) {
     final GemiNekoSemanticColors gemi = context.gemiColors;
-    return DecoratedBox(
-      decoration: BoxDecoration(
-        color: gemi.canvas,
-        borderRadius: BorderRadius.circular(18),
-        border: Border.all(color: gemi.glassBorder, width: 0.8),
-        gradient:
-            config.coverAmbientEnabled &&
-                config.surfaceMode != GemiNekoSurfaceMode.oledBlack
-            ? RadialGradient(
-                center: const Alignment(-0.5, -0.8),
-                radius: 1.3,
-                colors: <Color>[
-                  gemi.ambientGlow.withValues(
-                    alpha: config.surfaceMode.isDark ? 0.65 : 0.20,
-                  ),
-                  gemi.canvas,
-                ],
-              )
-            : null,
-      ),
-      child: Padding(
-        padding: const EdgeInsets.all(14),
-        child: Row(
+    final bool showAmbientBlobs =
+        config.coverAmbientEnabled &&
+        config.surfaceMode != GemiNekoSurfaceMode.oledBlack;
+    return ClipRRect(
+      key: const Key('theme-mini-preview'),
+      borderRadius: BorderRadius.circular(18),
+      child: DecoratedBox(
+        decoration: BoxDecoration(
+          color: gemi.canvas,
+          borderRadius: BorderRadius.circular(18),
+          border: Border.all(
+            color: gemi.glassBorder.withValues(alpha: 0.7),
+            width: 0.8,
+          ),
+        ),
+        child: Stack(
           children: [
-            Container(
-              width: 38,
-              height: 54,
-              decoration: BoxDecoration(
-                color: gemi.elevatedSurface,
-                borderRadius: BorderRadius.circular(10),
-                border: Border.all(color: gemi.glassBorder, width: 0.6),
-              ),
-              child: Icon(
-                Icons.play_arrow_rounded,
-                size: 20,
-                color: gemi.readableAccent,
-              ),
-            ),
-            const SizedBox(width: 12),
-            Expanded(
+            if (showAmbientBlobs)
+              for (final (center, color) in [
+                (const Alignment(-.85, .95), gemi.accent),
+                (const Alignment(-.08, -.6), const Color(0xff9b7bff)),
+                (const Alignment(.65, 1), const Color(0xff00b4f0)),
+              ])
+                Positioned.fill(
+                  child: DecoratedBox(
+                    decoration: BoxDecoration(
+                      gradient: RadialGradient(
+                        center: center,
+                        radius: 1.15,
+                        colors: [
+                          color.withValues(
+                            alpha: config.surfaceMode.isDark ? .58 : .38,
+                          ),
+                          color.withValues(alpha: 0),
+                        ],
+                      ),
+                    ),
+                  ),
+                ),
+            Padding(
+              padding: const EdgeInsets.all(14),
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
                   Text(
                     '实时主题预览 · ${config.surfaceMode.label}',
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
                     style: Theme.of(context).textTheme.titleSmall,
                   ),
-                  const SizedBox(height: 6),
+                  const SizedBox(height: 10),
                   Row(
                     children: [
-                      Container(
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 10,
-                          vertical: 4,
-                        ),
-                        decoration: BoxDecoration(
-                          color: gemi.accent,
-                          borderRadius: BorderRadius.circular(12),
-                        ),
-                        child: Text(
-                          '强调按钮',
-                          style: TextStyle(
-                            color: gemi.accentForeground,
-                            fontSize: 11,
-                            fontWeight: FontWeight.w700,
+                      Flexible(
+                        child: GlassPanel(
+                          elevated: true,
+                          radius: 22,
+                          rimStrength: .55 + .45 * config.glassIntensity,
+                          child: Padding(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 14,
+                              vertical: 11,
+                            ),
+                            child: Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                const Icon(Icons.blur_on_rounded, size: 18),
+                                const SizedBox(width: 6),
+                                Flexible(
+                                  child: Text(
+                                    config.reducedTransparency
+                                        ? '已降低透明效果'
+                                        : '玻璃 ${(config.glassIntensity * 100).round()}%',
+                                    style: Theme.of(context)
+                                        .textTheme
+                                        .labelLarge,
+                                  ),
+                                ),
+                              ],
+                            ),
                           ),
                         ),
                       ),
-                      const SizedBox(width: 8),
-                      Container(
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 10,
-                          vertical: 4,
-                        ),
-                        decoration: BoxDecoration(
-                          color: gemi.glassSurface,
-                          borderRadius: BorderRadius.circular(12),
-                          border: Border.all(
-                            color: gemi.glassBorder,
-                            width: 0.6,
-                          ),
-                        ),
-                        child: Text(
-                          config.reducedTransparency
-                              ? '降透明实体'
-                              : '玻璃 ${(config.glassIntensity * 100).round()}%',
-                          style: Theme.of(context).textTheme.labelSmall,
+                      const SizedBox(width: 12),
+                      Builder(
+                        builder: (context) => FilledButton.icon(
+                          onPressed: () => onChoose(context),
+                          icon: const Icon(Icons.palette_outlined, size: 18),
+                          label: const Text('取色'),
                         ),
                       ),
                     ],
@@ -705,7 +956,11 @@ class _SourceRowTile extends StatelessWidget {
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           Text(
-            '${source.site.isManga ? '漫画源' : source.site.isKazumi ? 'Kazumi' : 'MacCMS'} · ${source.site.sourceKey}',
+            '${source.site.isManga
+                ? '漫画源'
+                : source.site.isKazumi
+                ? 'Kazumi'
+                : 'MacCMS'} · ${source.site.sourceKey}',
             maxLines: 1,
             overflow: TextOverflow.ellipsis,
           ),

@@ -62,6 +62,7 @@ class _MorphingTopSearchOverlayState
   final FocusNode inputFocus = FocusNode();
   String query = '';
   SearchDomain domain = SearchDomain.video;
+  final List<String> _recent = [];
   final hits = <SearchHit>[];
   final mangaHits = <MangaSummary>[];
   int failures = 0;
@@ -69,10 +70,27 @@ class _MorphingTopSearchOverlayState
   StreamSubscription<SourceSearchEvent>? subscription;
   StreamSubscription<List<MangaSummary>?>? mangaSubscription;
 
+  int _browseJumpNonce = 0;
+
   @override
   void initState() {
     super.initState();
     widget.controller.addListener(_visibility);
+  }
+
+  SearchDomain _defaultDomain() {
+    if (widget.controller.autoSearch) return SearchDomain.video;
+    final sites = ref.read(importedSourcesProvider);
+    // 只有一种源时没有切换标签，手动搜索直接使用现有类型。
+    if (sites.isNotEmpty && sites.every((s) => s.site.isManga)) {
+      return SearchDomain.manga;
+    }
+    if (sites.isNotEmpty && sites.every((s) => !s.site.isManga)) {
+      return SearchDomain.video;
+    }
+    return ref.read(activeChannelProvider) == GemiNekoChannel.manga
+        ? SearchDomain.manga
+        : SearchDomain.video;
   }
 
   void _visibility() {
@@ -82,14 +100,7 @@ class _MorphingTopSearchOverlayState
       if (inputFocus.hasFocus) inputFocus.unfocus();
       return;
     }
-    final SearchDomain defaultDomain =
-        widget.controller.requestedDomain ??
-        (widget.controller.autoSearch
-            ? SearchDomain.video
-            : ref.read(activeChannelProvider) == GemiNekoChannel.manga
-            ? SearchDomain.manga
-            : SearchDomain.video);
-    domain = defaultDomain;
+    domain = widget.controller.requestedDomain ?? _defaultDomain();
     query = widget.controller.keyword;
     input.value = TextEditingValue(
       text: query,
@@ -140,13 +151,10 @@ class _MorphingTopSearchOverlayState
 
   void search() {
     if (query.isEmpty) return;
-    if (domain == SearchDomain.manga) {
-      _searchManga();
-      return;
-    }
+    final bool manga = domain == SearchDomain.manga;
     final List<ParsedSourceSite> sources = ref
         .read(importedSourcesProvider)
-        .where((s) => s.enabled && !s.site.isManga)
+        .where((s) => s.enabled && s.site.isManga == manga)
         .map((s) => s.site)
         .toList();
     if (sources.isEmpty) return;
@@ -154,8 +162,15 @@ class _MorphingTopSearchOverlayState
     overlayFocus.requestFocus();
     setState(() {
       clear();
+      _recent.remove(query);
+      _recent.insert(0, query);
+      if (_recent.length > 10) _recent.removeLast();
       total = sources.length;
     });
+    if (manga) {
+      _searchManga(sources);
+      return;
+    }
     subscription = ref
         .read(cinemaAggregatorProvider)
         .searchStream(sources, query)
@@ -169,19 +184,7 @@ class _MorphingTopSearchOverlayState
         });
   }
 
-  void _searchManga() {
-    final List<ParsedSourceSite> sources = ref
-        .read(importedSourcesProvider)
-        .where((s) => s.enabled && s.site.isManga)
-        .map((s) => s.site)
-        .toList();
-    if (sources.isEmpty) return;
-    if (inputFocus.hasFocus) inputFocus.unfocus();
-    overlayFocus.requestFocus();
-    setState(() {
-      clear();
-      total = sources.length;
-    });
+  void _searchManga(List<ParsedSourceSite> sources) {
     final Dio directDio = ref.read(macCmsClientProvider).transport;
     final Dio proxyDio = ref.read(metadataDioProvider);
     final Set<String> seen = <String>{};
@@ -235,6 +238,7 @@ class _MorphingTopSearchOverlayState
             canRequestFocus: open,
             child: LayoutBuilder(
               builder: (context, box) {
+                final bool wide = MediaQuery.sizeOf(context).width >= 840;
                 final double width = (box.maxWidth - 36).clamp(48, 680);
                 return Stack(
                   children: [
@@ -261,8 +265,12 @@ class _MorphingTopSearchOverlayState
                         key: const ValueKey<String>(
                           'morphing-search-container',
                         ),
-                        width: open ? width : 48,
-                        height: 48,
+                        width: open
+                            ? width
+                            : wide
+                            ? 244
+                            : 48,
+                        height: wide && !open ? 44 : 48,
                         duration: GemiNekoMotion.medium,
                         curve: GemiNekoMotion.smoothOut,
                         child: GlassPanel(
@@ -307,13 +315,19 @@ class _MorphingTopSearchOverlayState
                                     ),
                                   ),
                                 )
+                              : wide
+                              ? OverflowBox(
+                                  alignment: Alignment.centerRight,
+                                  minWidth: 244,
+                                  maxWidth: 244,
+                                  child: _SearchCapsule(
+                                    onTap: widget.controller.open,
+                                  ),
+                                )
                               : IconButton(
                                   tooltip: '搜索',
                                   icon: const Icon(Icons.search_rounded),
-                                  onPressed: () {
-                                    query = '';
-                                    widget.controller.open();
-                                  },
+                                  onPressed: widget.controller.open,
                                 ),
                         ),
                       ),
@@ -364,13 +378,9 @@ class _MorphingTopSearchOverlayState
     final List<ManagedSource> sites = ref.watch(importedSourcesProvider);
     final bool hasMangaSites = sites.any((s) => s.site.isManga);
     final bool hasVideoSites = sites.any((s) => !s.site.isManga);
-    final List<ManagedSource> scopedSites = sites
-        .where(
-          (s) => domain == SearchDomain.manga
-              ? s.site.isManga
-              : !s.site.isManga,
-        )
-        .toList();
+    final bool canSearch = sites.any(
+      (s) => s.enabled && s.site.isManga == (domain == SearchDomain.manga),
+    );
     final String keyword = query.toLowerCase();
     final Iterable<ManagedSource> filtered = sites.where(
       (s) =>
@@ -421,6 +431,41 @@ class _MorphingTopSearchOverlayState
             icon: const Icon(Icons.add),
             label: const Text('导入外部片源'),
           ),
+        ] else if (query.isEmpty) ...[
+          Row(
+            children: [
+              Expanded(child: Text('最近搜索', style: text.titleSmall)),
+              if (_recent.isNotEmpty)
+                TextButton(
+                  onPressed: () => setState(_recent.clear),
+                  child: const Text('清空历史'),
+                ),
+            ],
+          ),
+          if (_recent.isEmpty)
+            Padding(
+              padding: const EdgeInsets.only(top: 8),
+              child: Text('暂无搜索历史，输入名称可搜索作品或直达本地片源。', style: text.bodySmall),
+            )
+          else
+            Wrap(
+              spacing: 8,
+              runSpacing: 4,
+              children: [
+                for (final String term in _recent)
+                  InputChip(
+                    label: Text(
+                      term,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                    onPressed: () =>
+                        widget.controller.openWithQuery(term, domain: domain),
+                    deleteButtonTooltipMessage: '删除搜索历史「$term」',
+                    onDeleted: () => setState(() => _recent.remove(term)),
+                  ),
+              ],
+            ),
         ] else if (total > 0) ...[
           Row(
             children: [
@@ -528,13 +573,11 @@ class _MorphingTopSearchOverlayState
               ),
           ],
         ] else ...[
-          if (scopedSites.any((s) => s.enabled))
+          if (canSearch)
             FilledButton.icon(
-              onPressed: query.isEmpty ? null : search,
+              onPressed: search,
               icon: const Icon(Icons.search_rounded),
-              label: Text(
-                domain == SearchDomain.manga ? '全源并发搜漫画' : '全源并发搜片',
-              ),
+              label: Text(domain == SearchDomain.manga ? '全源并发搜漫画' : '全源并发搜片'),
             )
           else
             Text(
@@ -551,6 +594,37 @@ class _MorphingTopSearchOverlayState
             ListTile(
               dense: true,
               contentPadding: EdgeInsets.zero,
+              onTap: () {
+                widget.controller.close();
+                if (!source.enabled) {
+                  ScaffoldMessenger.of(context)
+                    ..hideCurrentSnackBar()
+                    ..showSnackBar(
+                      SnackBar(
+                        content: Text('${source.site.name} 已停用，请在设置中启用。'),
+                        action: SnackBarAction(
+                          label: '设置',
+                          onPressed: () => context.go('/settings'),
+                        ),
+                      ),
+                    );
+                  return;
+                }
+                if (source.site.isManga) {
+                  ref
+                      .read(activeChannelProvider.notifier)
+                      .setChannel(GemiNekoChannel.manga);
+                  context.go('/discover');
+                } else {
+                  context.go(
+                    '/browse',
+                    extra: (
+                      sourceKey: source.site.sourceKey,
+                      nonce: ++_browseJumpNonce,
+                    ),
+                  );
+                }
+              },
               title: Text(source.site.name),
               subtitle: Text(source.site.sourceKey),
               trailing: GemiMediaBadge(
@@ -560,6 +634,49 @@ class _MorphingTopSearchOverlayState
             ),
         ],
       ],
+    );
+  }
+}
+
+class _SearchCapsule extends StatelessWidget {
+  const _SearchCapsule({required this.onTap});
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final TextTheme text = Theme.of(context).textTheme;
+    return Tooltip(
+      message: '搜索',
+      child: InkWell(
+        onTap: onTap,
+        customBorder: const StadiumBorder(),
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 14),
+          child: Row(
+            children: [
+              const Icon(Icons.search_rounded, size: 20),
+              const SizedBox(width: 8),
+              Expanded(
+                child: Text(
+                  '搜影视、番剧、漫画',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: text.bodyMedium,
+                ),
+              ),
+              Container(
+                padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                decoration: BoxDecoration(
+                  color: context.gemiColors.subtleSurface,
+                  border: Border.all(color: context.gemiColors.glassBorder),
+                  borderRadius: BorderRadius.circular(6),
+                ),
+                child: Text('⌘K', style: text.labelSmall),
+              ),
+            ],
+          ),
+        ),
+      ),
     );
   }
 }

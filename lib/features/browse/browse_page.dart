@@ -22,16 +22,22 @@ class BrowsePage extends ConsumerStatefulWidget {
 
 class _BrowsePageState extends ConsumerState<BrowsePage> {
   String? selected;
-  String? _lastAppliedExtra;
+  Object? _lastAppliedExtra;
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
     final Object? extra = GoRouterState.of(context).extra;
-    if (extra is String && extra != _lastAppliedExtra) {
+    if (extra == null) {
+      _lastAppliedExtra = null;
+      return;
+    }
+    if (extra == _lastAppliedExtra) return;
+    if (extra is String) {
       _lastAppliedExtra = extra;
       selected = extra;
-    } else if (extra == null) {
-      _lastAppliedExtra = null;
+    } else if (extra is ({String sourceKey, int nonce})) {
+      _lastAppliedExtra = extra;
+      selected = extra.sourceKey;
     }
   }
 

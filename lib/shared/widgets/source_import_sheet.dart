@@ -1,3 +1,6 @@
+import 'dart:async';
+import 'dart:convert';
+
 import 'package:flutter/physics.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -12,6 +15,7 @@ Future<void> showSourceImportSheet(BuildContext context) async {
   final String? report = await showModalBottomSheet<String>(
     context: context,
     useRootNavigator: true,
+    constraints: const BoxConstraints(maxWidth: 620),
     useSafeArea: true,
     isScrollControlled: true,
     showDragHandle: true,
@@ -47,20 +51,57 @@ class _SourceSheetState extends ConsumerState<_SourceSheet>
   late final AnimationController entrance = AnimationController.unbounded(
     vsync: this,
   )..animateWith(SpringSimulation(GemiNekoMotion.defaultSpatial, 0, 1, 0));
+  Timer? _parseTimer;
+  int _revision = 0;
+  bool _debouncing = false;
   SubscriptionParseResult? result;
   String? error;
 
   bool showRejectedDetails = false;
 
+  static const int _immediateByteThreshold = 2048;
+
+  bool _exceedsImmediateBytes(String value) =>
+      value.length >= _immediateByteThreshold ||
+      utf8.encode(value).length >= _immediateByteThreshold;
+
   @override
   void dispose() {
+    _parseTimer?.cancel();
     entrance.dispose();
     input.dispose();
     super.dispose();
   }
 
+  void _onChanged(String value) {
+    final int rev = ++_revision;
+    _parseTimer?.cancel();
+    if (!_exceedsImmediateBytes(value)) {
+      _debouncing = false;
+      parse(value);
+      return;
+    }
+    // 防抖期间禁用提交，避免把上一份解析结果写入数据库。
+    setState(() {
+      _debouncing = true;
+      result = null;
+      error = null;
+      showRejectedDetails = false;
+    });
+    _parseTimer = Timer(const Duration(milliseconds: 160), () {
+      if (!mounted ||
+          rev != _revision ||
+          ModalRoute.isCurrentOf(context) != true) {
+        return;
+      }
+      _debouncing = false;
+      parse(value);
+    });
+  }
+
   void parse(String value) {
     setState(() {
+      _debouncing = false;
       error = null;
       result = null;
       try {
@@ -85,14 +126,24 @@ class _SourceSheetState extends ConsumerState<_SourceSheet>
       '有效 ${result!.sites.length} · 忽略 ${result!.rejected.length}';
 
   Future<void> paste() async {
+    final int rev = ++_revision;
+    _parseTimer?.cancel();
+    setState(() {
+      _debouncing = true;
+      result = null;
+      error = null;
+      showRejectedDetails = false;
+    });
     try {
       final ClipboardData? data = await Clipboard.getData(Clipboard.kTextPlain);
-      if (!mounted) return;
+      if (!mounted || rev != _revision) return;
+      _parseTimer?.cancel();
       input.text = data?.text ?? '';
       parse(input.text);
     } on PlatformException {
-      if (mounted) {
+      if (mounted && rev == _revision) {
         setState(() {
+          _debouncing = false;
           error = '无法读取剪贴板，请手动粘贴。';
         });
       }
@@ -142,7 +193,7 @@ class _SourceSheetState extends ConsumerState<_SourceSheet>
               maxLines: 7,
               autocorrect: false,
               enableSuggestions: false,
-              onChanged: parse,
+              onChanged: _onChanged,
               decoration: const InputDecoration(hintText: '粘贴订阅文本或 JSON'),
             ),
             Padding(
@@ -157,7 +208,11 @@ class _SourceSheetState extends ConsumerState<_SourceSheet>
                           liveRegion: true,
                           child: Text(
                             error ??
-                                (result == null ? '仅在本机解析，不发送网络请求。' : report),
+                                (_debouncing
+                                    ? '正在解析订阅内容…'
+                                    : result == null
+                                    ? '仅在本机解析，不发送网络请求。'
+                                    : report),
                             style: TextStyle(
                               color: error == null
                                   ? null
@@ -248,6 +303,7 @@ class _SourceSheetState extends ConsumerState<_SourceSheet>
               onPressed: result == null || error != null
                   ? null
                   : () {
+                      _parseTimer?.cancel();
                       ref
                           .read(importedSourcesProvider.notifier)
                           .importSites(result!.sites);

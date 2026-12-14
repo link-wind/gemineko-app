@@ -4,7 +4,7 @@ import 'package:material_ui/material_ui.dart';
 enum GemiNekoChannel {
   cinema('影视', Color(0xFFF43F5E)),
   anime('番剧', Color(0xFF00B4F0)),
-  manga('漫画', Color(0xFFE11D48));
+  manga('漫画', Color(0xFFF5A623));
 
   const GemiNekoChannel(this.label, this.accentColor);
 
@@ -499,9 +499,13 @@ class GemiNekoTheme {
         ? const Color(0xFFFFFFFF).withValues(alpha: 0.34)
         : const Color(0xFFFFFFFF).withValues(alpha: 0.92);
 
-    final Color readableAccent = contrastRatio(seed, canvas) >= 4.5
+    bool readableOnSurfaces(Color candidate) =>
+        contrastRatio(candidate, canvas) >= 4.5 &&
+        contrastRatio(candidate, elevatedSurface) >= 4.5;
+
+    final Color readableAccent = readableOnSurfaces(seed)
         ? seed
-        : (contrastRatio(baseScheme.primary, canvas) >= 4.5
+        : (readableOnSurfaces(baseScheme.primary)
             ? baseScheme.primary
             : baseScheme.onSurface);
 
@@ -631,6 +635,12 @@ class GemiNekoTheme {
       ),
       textButtonTheme: TextButtonThemeData(
         style: TextButton.styleFrom(foregroundColor: readableAccent),
+      ),
+      outlinedButtonTheme: OutlinedButtonThemeData(
+        style: OutlinedButton.styleFrom(
+          foregroundColor: readableAccent,
+          side: BorderSide(color: glassBorder.withValues(alpha: 0.9)),
+        ),
       ),
       textSelectionTheme: TextSelectionThemeData(
         cursorColor: readableAccent,

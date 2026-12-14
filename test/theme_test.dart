@@ -56,6 +56,10 @@ void main() {
       presetId: 'custom',
       customColorValue: 0xff123456,
     );
+    expect(
+      GemiNekoChannel.values.map((channel) => channel.accentColor),
+      const [Color(0xfff43f5e), Color(0xff00b4f0), Color(0xfff5a623)],
+    );
     for (final GemiNekoChannel channel in GemiNekoChannel.values) {
       expect(
         GemiNekoTheme.build(
@@ -140,6 +144,37 @@ void main() {
         greaterThanOrEqualTo(4.5),
         reason: '浅色玻璃透镜高亮色对比度不足: ${accent.toARGB32().toRadixString(16)}',
       );
+    }
+
+    // 杂志浅色与暗黑三基底下，TextButton 与 OutlinedButton 的前景色对画布及卡片表面均满足 4.5:1
+    for (final GemiNekoSurfaceMode mode in GemiNekoSurfaceMode.values) {
+      for (final GemiNekoChannel channel in GemiNekoChannel.values) {
+        final ThemeData theme = GemiNekoTheme.build(
+          GemiNekoThemeConfig(surfaceMode: mode, followChannelAccent: true),
+          activeChannel: channel,
+        );
+        final GemiNekoSemanticColors semantic = theme
+            .extension<GemiNekoSemanticColors>()!;
+        final Color textFg = theme.textButtonTheme.style!.foregroundColor!
+            .resolve(const <WidgetState>{})!;
+        final Color outlinedFg = theme
+            .outlinedButtonTheme
+            .style!
+            .foregroundColor!
+            .resolve(const <WidgetState>{})!;
+        for (final Color fg in <Color>[textFg, outlinedFg]) {
+          expect(
+            GemiNekoTheme.contrastRatio(fg, semantic.canvas),
+            greaterThanOrEqualTo(4.5),
+            reason: '${mode.name}/${channel.name} 按钮与画布对比度不足',
+          );
+          expect(
+            GemiNekoTheme.contrastRatio(fg, semantic.elevatedSurface),
+            greaterThanOrEqualTo(4.5),
+            reason: '${mode.name}/${channel.name} 按钮与卡片对比度不足',
+          );
+        }
+      }
     }
 
     // 杂志浅色模式下护盾成功色与 readableAccent 对浅色画布同样满足 4.5:1

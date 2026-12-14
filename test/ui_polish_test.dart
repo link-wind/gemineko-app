@@ -62,6 +62,305 @@ ParsedSourceSite _mangaSite() => SubscriptionParser.parseRaw(
 ).sites.single;
 
 void main() {
+  Future<ProviderContainer> launchPage(
+    WidgetTester tester, {
+    Respond? catalog,
+    Respond? metadata,
+    Size size = const Size(390, 844),
+  }) async {
+    tester.view.physicalSize = size;
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    await tester.pumpWidget(offlineApp(catalog, null, metadata));
+    await tester.pumpAndSettle();
+    return ProviderScope.containerOf(
+      tester.element(find.byType(GemiNekoApp)),
+      listen: false,
+    );
+  }
+
+  group('C 批 · 搜索、设置与导入', () {
+    const desktop = Size(1280, 800);
+
+    List<ParsedSourceSite> localSites(int count) => [
+      for (int i = 0; i < count; i++)
+        ParsedSourceSite(
+          sourceKey: 'local$i',
+          name: '样例站$i',
+          apiUrl: 'https://local$i.example.test/vod',
+        ),
+    ];
+
+    testWidgets('桌面搜索胶囊支持快捷键，历史去重重搜与清空，本地匹配直达指定片库', (tester) async {
+      int requests = 0;
+      final container = await launchPage(
+        tester,
+        size: desktop,
+        catalog: (request) {
+          if (request.uri.queryParameters['wd'] == '远山') requests++;
+          return catalogResponse(request);
+        },
+      );
+      container
+          .read(importedSourcesProvider.notifier)
+          .importSites(localSites(10));
+      await tester.pumpAndSettle();
+      final bar = find.byKey(const Key('morphing-search-container'));
+      expect(tester.getSize(bar), const Size(244, 44));
+      expect(find.text('⌘K'), findsOneWidget);
+      expect(find.text('搜影视、番剧、漫画'), findsOneWidget);
+      final panel = find.byKey(const Key('search-results'));
+      for (final modifier in [
+        LogicalKeyboardKey.metaLeft,
+        LogicalKeyboardKey.controlLeft,
+      ]) {
+        await tester.sendKeyDownEvent(modifier);
+        await tester.sendKeyEvent(LogicalKeyboardKey.keyK);
+        await tester.sendKeyUpEvent(modifier);
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 120));
+        expect(tester.getSize(bar).width, inExclusiveRange(244, 680));
+        await tester.pumpAndSettle();
+        expect(find.text('最近搜索'), findsOneWidget);
+        expect(
+          find.descendant(of: panel, matching: find.textContaining('样例站')),
+          findsNothing,
+        );
+        await tap(tester, find.byTooltip('关闭搜索'));
+      }
+      await tap(tester, find.byTooltip('搜索'));
+      final field = find.byType(TextField);
+      await tester.enterText(field, ' 远山 ');
+      await tester.pump();
+      expect(requests, 0);
+      await tap(tester, find.text('全源并发搜片'));
+      expect(requests, 10);
+      await tap(tester, find.byTooltip('关闭搜索'));
+      await tap(tester, find.byTooltip('搜索'));
+      await tap(tester, find.widgetWithText(InputChip, '远山'));
+      expect(tester.widget<TextField>(field).controller!.text, '远山');
+      expect(requests, 20);
+      await tap(tester, find.byTooltip('关闭搜索'));
+      await tap(tester, find.byTooltip('搜索'));
+      expect(find.widgetWithText(InputChip, '远山'), findsOneWidget);
+      await tap(tester, find.text('清空历史'));
+      expect(find.byType(InputChip), findsNothing);
+      await tester.enterText(field, 'LOCAL7');
+      await tester.pump();
+      await tap(
+        tester,
+        find.descendant(of: panel, matching: find.text('样例站7')),
+      );
+      expect(panel, findsNothing);
+      expect(find.text('片库索引'), findsOneWidget);
+      expect(find.text('样例站7'), findsOneWidget);
+    });
+
+    testWidgets('跨过 840px 保留搜索历史，仅导入漫画源时可直接重搜漫画', (tester) async {
+      final container = await launchPage(tester, size: const Size(839, 800));
+      container.read(importedSourcesProvider.notifier).importSites([
+        _mangaSite(),
+      ]);
+      await tester.pumpAndSettle();
+      expect(find.text('⌘K'), findsNothing);
+      await tap(tester, find.byTooltip('搜索'));
+      await tester.enterText(find.byType(TextField), '云朵');
+      await tester.pump();
+      await tap(tester, find.text('全源并发搜漫画'));
+      await tap(tester, find.byTooltip('关闭搜索'));
+      tester.view.physicalSize = const Size(840, 800);
+      await tester.pumpAndSettle();
+      expect(find.text('⌘K'), findsOneWidget);
+      await tap(tester, find.byTooltip('搜索'));
+      await tap(tester, find.widgetWithText(InputChip, '云朵'));
+      expect(find.text('1 / 1 源'), findsOneWidget);
+    });
+
+    testWidgets('会话只保留最近十次去重关键词，删除单条不影响其余历史', (tester) async {
+      final container = await launchPage(tester);
+      container.read(importedSourcesProvider.notifier).importSites([site]);
+      await tester.pumpAndSettle();
+      await tap(tester, find.byTooltip('搜索'));
+      final field = find.byType(TextField);
+      for (int i = 0; i < 11; i++) {
+        await tester.enterText(field, '影片$i');
+        await tester.pump();
+        await tap(tester, find.text('全源并发搜片'));
+      }
+      await tester.enterText(field, '');
+      await tester.pumpAndSettle();
+      expect(find.byType(InputChip), findsNWidgets(10));
+      expect(find.text('影片0'), findsNothing);
+      expect(find.widgetWithText(InputChip, '影片10'), findsOneWidget);
+      await tap(tester, find.byTooltip('删除搜索历史「影片10」'));
+      expect(find.byType(InputChip), findsNWidgets(9));
+      expect(find.text('影片10'), findsNothing);
+    });
+
+    testWidgets('桌面设置双栏共用滚动列表，健康概览、玻璃状态、HSL 与选择抽屉联动', (tester) async {
+      final container = await launchPage(tester, size: desktop);
+      final sources = [...localSites(9), _mangaSite()];
+      await container.read(appDatabaseProvider).replaceAllSources([
+        for (final (i, source) in sources.indexed)
+          ManagedSource(
+            site: source,
+            enabled: i != 0,
+            lastStatus: i < 2
+                ? 'OK'
+                : i == 2
+                ? 'FAILED'
+                : '',
+            lastLatencyMs: i < 3 ? (i + 1) * 10 : null,
+          ).toRow(i).toCompanion(false),
+      ]);
+      container.invalidate(localDataProvider);
+      await tester.pumpAndSettle();
+      await tap(tester, find.text('设置'));
+      expect(find.byType(ListView), findsOneWidget);
+      expect(
+        tester.getCenter(find.text('外观与多主题色')).dx,
+        lessThan(tester.getCenter(find.text('片源管理（10）')).dx - 400),
+      );
+      expect(find.text('片源健康概览'), findsOneWidget);
+      expect(find.text('已启用 9'), findsOneWidget);
+      expect(find.text('漫画源 1'), findsOneWidget);
+      expect(find.text('最近测活可用 2 / 3 · 平均延迟 15ms'), findsOneWidget);
+      expect(find.text('样例站0'), findsNothing);
+      await tap(tester, find.text('管理全部 10 个片源'));
+      await tester.enterText(find.byType(TextField), 'local6');
+      await tester.pumpAndSettle();
+      expect(find.text('样例站6'), findsOneWidget);
+      await tap(tester, find.text('完成'));
+
+      final preview = find.byKey(const Key('theme-mini-preview'));
+      final glass = find.descendant(
+        of: preview,
+        matching: find.byType(GlassPanel),
+      );
+      expect(glass, findsOneWidget);
+      final filter = find.descendant(
+        of: glass,
+        matching: find.byType(BackdropFilter),
+      );
+      expect(tester.widget<BackdropFilter>(filter).enabled, isTrue);
+      await tap(tester, find.byType(Slider));
+      expect(
+        find.descendant(of: preview, matching: find.text('玻璃 50%')),
+        findsOneWidget,
+      );
+      await tap(tester, find.text('降低液态玻璃透明效果'));
+      expect(tester.widget<BackdropFilter>(filter).enabled, isFalse);
+      await tap(tester, find.text('取色'));
+      final dialog = find.byType(AlertDialog);
+      for (final (label, count) in [('色相', 7), ('饱和度', 2), ('明度', 3)]) {
+        final track = tester.widget<DecoratedBox>(
+          find.byKey(Key('color-track-$label')),
+        );
+        final gradient =
+            (track.decoration as BoxDecoration).gradient! as LinearGradient;
+        expect(gradient.colors, hasLength(count));
+      }
+      final field = find.descendant(
+        of: dialog,
+        matching: find.byType(TextField),
+      );
+      final sliders = find.descendant(
+        of: dialog,
+        matching: find.byType(Slider),
+      );
+      for (final hex in ['#000000', '#FFFFFF', '#ff0000']) {
+        await tester.enterText(field, hex);
+        await tester.pump();
+        expect(tester.takeException(), isNull);
+      }
+      expect(tester.widget<Slider>(sliders.first).value, 0);
+      await tap(tester, sliders.first);
+      expect(tester.widget<TextField>(field).controller!.text, '#00FFFF');
+      await tap(tester, find.text('应用'));
+      expect(container.read(themeConfigProvider).customColorValue, 0xff00ffff);
+      await tap(tester, find.text('默认漫画阅读模式'));
+      await tap(tester, find.text(MangaReadingMode.singleRtl.label));
+      expect(
+        container.read(playerPrefsProvider).mangaReadingMode,
+        MangaReadingMode.singleRtl,
+      );
+      await tester.ensureVisible(find.text('90 秒'));
+      await tester.pumpAndSettle();
+      await tap(tester, find.text('90 秒'));
+      expect(
+        tester.widget<BottomSheet>(find.byType(BottomSheet)).shape,
+        isA<RoundedRectangleBorder>(),
+      );
+      await tap(tester, find.text('30 秒'));
+      expect(container.read(playerPrefsProvider).skipIntroSeconds, 30);
+    });
+
+    testWidgets('桌面导入限宽，长文本延迟解析且可由短文本或销毁取消', (tester) async {
+      await launchPage(tester, size: desktop);
+      await tap(tester, find.text('导入外部片源'));
+      final field = find.byType(TextField);
+      expect(
+        tester
+            .getSize(
+              find
+                  .descendant(
+                    of: find.byType(BottomSheet),
+                    matching: find.byType(Material),
+                  )
+                  .first,
+            )
+            .width,
+        lessThanOrEqualTo(620),
+      );
+      final String payload = jsonEncode({
+        'apis': [
+          {'name': '测试导入', 'api': 'https://local.example.test/vod'},
+        ],
+      });
+      final int extraUtf8Bytes = utf8.encode(payload).length - payload.length;
+      final report = find.text('有效 1 · 忽略 0');
+      await tester.enterText(field, payload.padRight(2047 - extraUtf8Bytes));
+      await tester.pump();
+      expect(report, findsOneWidget);
+      await tester.enterText(field, payload.padRight(2048 - extraUtf8Bytes));
+      await tester.pump(const Duration(milliseconds: 159));
+      expect(report, findsNothing);
+      await tester.pump(const Duration(milliseconds: 1));
+      expect(report, findsOneWidget);
+      await tester.enterText(field, payload.padRight(4096));
+      await tester.enterText(field, '{');
+      await tester.pump(const Duration(milliseconds: 200));
+      expect(find.textContaining('JSON 格式解析失败'), findsOneWidget);
+      await tester.enterText(field, payload.padRight(2048));
+      await tester.pumpWidget(const SizedBox.shrink());
+    });
+
+    testWidgets('频道随动从影视银幕红切至番剧海盐青，匹配漫画源直达发现胶片琥', (tester) async {
+      final container = await launchPage(tester, size: desktop);
+      container.read(importedSourcesProvider.notifier).importSites([
+        site,
+        _mangaSite(),
+      ]);
+      container
+          .read(themeConfigProvider.notifier)
+          .toggleFollowChannelAccent(true);
+      await tester.pumpAndSettle();
+      Color accent() =>
+          Theme.of(tester.element(find.byTooltip('搜索'))).colorScheme.primary;
+      expect(accent(), const Color(0xfff43f5e));
+      await tap(tester, find.text('番剧'));
+      expect(accent(), const Color(0xff00b4f0));
+      await tap(tester, find.text('片架'));
+      await tap(tester, find.byTooltip('搜索'));
+      await tester.enterText(find.byType(TextField), '绘本馆');
+      await tester.pump();
+      await tap(tester, find.widgetWithText(ListTile, '绘本馆'));
+      expect(container.read(activeChannelProvider), GemiNekoChannel.manga);
+      expect(find.byType(SpringChannelSwitcher), findsOneWidget);
+      expect(accent(), const Color(0xfff5a623));
+    });
+  });
+
   group('B 批 · 沉浸交互', () {
     Future<void> demo(
       WidgetTester tester,
@@ -459,23 +758,6 @@ void main() {
   });
 
   group('A 批 · 发现、片库与片架', () {
-    Future<ProviderContainer> launchPage(
-      WidgetTester tester, {
-      Respond? catalog,
-      Respond? metadata,
-      Size size = const Size(390, 844),
-    }) async {
-      tester.view.physicalSize = size;
-      tester.view.devicePixelRatio = 1;
-      addTearDown(tester.view.reset);
-      await tester.pumpWidget(offlineApp(catalog, null, metadata));
-      await tester.pumpAndSettle();
-      return ProviderScope.containerOf(
-        tester.element(find.byType(GemiNekoApp)),
-        listen: false,
-      );
-    }
-
     testWidgets('有源发现页展示宽幅续看卡，轮播跳过无横图项、联动氛围光且不在网格重复', (tester) async {
       final container = await launchPage(
         tester,
@@ -1366,8 +1648,7 @@ void main() {
                   'vod_id': '303',
                   'vod_name': '三源恢复测试',
                   'vod_play_from': '主线',
-                  'vod_play_url':
-                      '第1集\$https://v.example.test/1.mp4#第2集\$https://v.example.test/2.mp4',
+                  'vod_play_url': '第1集\$https://v.example.test/1.mp4#第2集\$https://v.example.test/2.mp4',
                 },
               ],
             });
@@ -1503,6 +1784,171 @@ void main() {
         tester.widget<WavyProgressBar>(find.byType(WavyProgressBar)).value,
         lessThan(0.05),
       );
+      expect(tester.takeException(), isNull);
+    });
+
+    testWidgets('C 批审查回归：OLED 预览零彩色光斑、停用源不误跳转、A→B→A 重复直达与 UTF-8 字节防抖', (
+      tester,
+    ) async {
+      tester.view.physicalSize = const Size(1280, 800);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+
+      final AppDatabase db = AppDatabase.memory();
+      final MacCmsClient client = MacCmsClient(
+        dio: mockDio((RequestOptions r) {
+          final Map<String, String> q = r.uri.queryParameters;
+          if (q['ac'] == 'list') {
+            return jsonBody(<String, Object?>{
+              'class': <Map<String, Object?>>[
+                <String, Object?>{'type_id': 1, 'type_name': '电影'},
+              ],
+            });
+          }
+          return jsonBody(<String, Object?>{
+            'page': 1,
+            'pagecount': 1,
+            'list': <Map<String, Object?>>[
+              <String, Object?>{
+                'vod_id': '1',
+                'vod_name': '来自${r.uri.host}',
+                'type_name': '电影',
+              },
+            ],
+          });
+        }),
+      );
+      addTearDown(() async {
+        client.close();
+        await db.close();
+      });
+
+      final ProviderContainer container = ProviderContainer(
+        overrides: [
+          appDatabaseProvider.overrideWithValue(db),
+          macCmsClientProvider.overrideWithValue(client),
+          metadataDioProvider.overrideWithValue(
+            mockDio((_) => ResponseBody.fromString('', 503)),
+          ),
+          webDavDioProvider.overrideWithValue(
+            mockDio((_) => ResponseBody.fromString('', 503)),
+          ),
+        ],
+      );
+      addTearDown(container.dispose);
+
+      await tester.pumpWidget(
+        UncontrolledProviderScope(
+          container: container,
+          child: const GemiNekoApp(),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      container.read(importedSourcesProvider.notifier).importSites(const [
+        ParsedSourceSite(
+          sourceKey: 'a',
+          name: '一号快源',
+          apiUrl: 'https://a.example.test/vod',
+        ),
+        ParsedSourceSite(
+          sourceKey: 'b',
+          name: '二号备源',
+          apiUrl: 'https://b.example.test/vod',
+        ),
+        ParsedSourceSite(
+          sourceKey: 'off',
+          name: '停用片源',
+          apiUrl: 'https://off.example.test/vod',
+        ),
+      ]);
+      container.read(importedSourcesProvider.notifier).toggleEnabled('off');
+      await tester.pumpAndSettle();
+
+      // 1. OLED 纯黑下实时预览卡不绘制任何 RadialGradient 彩色光斑
+      await tester.tap(find.text('设置'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('OLED 纯黑'));
+      await tester.pumpAndSettle();
+      final Finder previewGradients = find.descendant(
+        of: find.byKey(const Key('theme-mini-preview')),
+        matching: find.byWidgetPredicate(
+          (Widget w) =>
+              w is DecoratedBox &&
+              w.decoration is BoxDecoration &&
+              (w.decoration as BoxDecoration).gradient is RadialGradient,
+        ),
+      );
+      expect(previewGradients, findsNothing);
+
+      // 2. 搜索点击已停用源仅提示并留在当前设置页，不误跳转到片库其他源
+      final Finder searchPanel = find.byKey(
+        const ValueKey<String>('search-results'),
+      );
+      await tester.tap(find.byTooltip('搜索'));
+      await tester.pumpAndSettle();
+      await tester.enterText(find.byType(TextField), '停用片源');
+      await tester.pumpAndSettle();
+      await tester.tap(
+        find.descendant(
+          of: searchPanel,
+          matching: find.widgetWithText(ListTile, '停用片源'),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(find.textContaining('已停用，请在设置中启用'), findsOneWidget);
+      expect(find.text('外观与多主题色'), findsOneWidget);
+
+      // 3. 搜索直达一号快源 → 手动切二号备源 → 再次搜索直达一号快源仍能切回
+      await tester.tap(find.byTooltip('搜索'));
+      await tester.pumpAndSettle();
+      await tester.enterText(find.byType(TextField), '一号快源');
+      await tester.pumpAndSettle();
+      await tester.tap(
+        find.descendant(
+          of: searchPanel,
+          matching: find.widgetWithText(ListTile, '一号快源'),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('来自a.example.test'), findsOneWidget);
+
+      await tester.tap(find.widgetWithText(FilterChip, '二号备源'));
+      await tester.pumpAndSettle();
+      expect(find.text('来自b.example.test'), findsOneWidget);
+
+      await tester.tap(find.byTooltip('搜索'));
+      await tester.pumpAndSettle();
+      await tester.enterText(find.byType(TextField), '一号快源');
+      await tester.pumpAndSettle();
+      await tester.tap(
+        find.descendant(
+          of: searchPanel,
+          matching: find.widgetWithText(ListTile, '一号快源'),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('来自a.example.test'), findsOneWidget);
+
+      // 4. UTF-8 多字节防抖：700 个汉字（约 2100 字节）触发防抖等待提示并在 160ms 后完成解析
+      await tester.tap(
+        find.descendant(
+          of: find.byType(NavigationRail),
+          matching: find.text('设置'),
+        ),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('导入订阅'));
+      await tester.pumpAndSettle();
+      final String chineseLong =
+          '{"apis":[{"name":"${'星' * 700}","api":"https://cn.example.test/vod"}]}';
+      expect(chineseLong.length, lessThan(2048));
+      await tester.enterText(find.byType(TextField), chineseLong);
+      await tester.pump();
+      expect(find.text('正在解析订阅内容…'), findsOneWidget);
+      await tester.pump(const Duration(milliseconds: 200));
+      await tester.pumpAndSettle();
+      expect(find.text('有效 1 · 忽略 0'), findsOneWidget);
       expect(tester.takeException(), isNull);
     });
   });
