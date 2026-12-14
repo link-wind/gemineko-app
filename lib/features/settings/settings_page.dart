@@ -104,7 +104,7 @@ class SettingsPage extends ConsumerWidget {
                       style: Theme.of(context).textTheme.bodySmall,
                     ),
                   ),
-                for (int idx = 0; idx < sites.length; idx++) ...[
+                for (int idx = 0; idx < (sites.length > 5 ? 3 : sites.length); idx++) ...[
                   if (idx > 0)
                     Divider(
                       height: 1,
@@ -113,83 +113,24 @@ class SettingsPage extends ConsumerWidget {
                         alpha: 0.5,
                       ),
                     ),
-                  Builder(
-                    builder: (context) {
-                      final ManagedSource source = sites[idx];
-                      return ListTile(
-                        contentPadding: EdgeInsets.zero,
-                        title: Text(
-                          source.site.name,
-                          maxLines: 2,
-                          overflow: TextOverflow.ellipsis,
-                        ),
-                        subtitle: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Text(
-                              '${source.site.isManga ? '漫画源' : source.site.isKazumi ? 'Kazumi' : 'MacCMS'} · ${source.site.sourceKey}',
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                            ),
-                            if (source.lastStatus.isNotEmpty)
-                              Text(
-                                source.lastStatus == 'OK'
-                                    ? '${source.lastLatencyMs}ms'
-                                    : source.lastError,
-                                style: TextStyle(
-                                  color: source.lastStatus == 'OK'
-                                      ? context.gemiColors.adShieldSuccess
-                                      : Theme.of(context).colorScheme.error,
-                                  fontFeatures: const <FontFeature>[
-                                    FontFeature.tabularFigures(),
-                                  ],
-                                ),
-                              ),
-                          ],
-                        ),
-                        trailing: Row(
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            Switch(
-                              value: source.enabled,
-                              onChanged: (_) =>
-                                  sources.toggleEnabled(source.site.sourceKey),
-                            ),
-                            IconButton(
-                              tooltip: '删除片源',
-                              onPressed: () async {
-                                final bool? confirmed = await showDialog<bool>(
-                                  context: context,
-                                  builder: (context) => AlertDialog(
-                                    title: const Text('删除片源？'),
-                                    content: Text(
-                                      '${source.site.name}\n\n关联收藏与历史记录仍保留原片源标识，不会误串到后续新导入片源。',
-                                      maxLines: 5,
-                                      overflow: TextOverflow.ellipsis,
-                                    ),
-                                    actions: [
-                                      TextButton(
-                                        onPressed: () => Navigator.pop(context),
-                                        child: const Text('取消'),
-                                      ),
-                                      FilledButton(
-                                        onPressed: () =>
-                                            Navigator.pop(context, true),
-                                        child: const Text('删除'),
-                                      ),
-                                    ],
-                                  ),
-                                );
-                                if (confirmed == true && context.mounted) {
-                                  sources.removeSource(source.site.sourceKey);
-                                }
-                              },
-                              icon: const Icon(Icons.delete_outline_rounded),
-                            ),
-                          ],
-                        ),
-                      );
-                    },
+                  _SourceRowTile(source: sites[idx], sources: sources),
+                ],
+                if (sites.length > 5) ...[
+                  Divider(
+                    height: 1,
+                    thickness: 0.6,
+                    color: context.gemiColors.glassBorder.withValues(
+                      alpha: 0.5,
+                    ),
+                  ),
+                  ListTile(
+                    contentPadding: EdgeInsets.zero,
+                    title: Text('查看全部 ${sites.length} 个片源与测活状态'),
+                    subtitle: Text(
+                      '已启用 ${sites.where((s) => s.enabled).length} 个 · 支持搜索与批量启停',
+                    ),
+                    trailing: const Icon(Icons.chevron_right_rounded),
+                    onTap: () => _showAllSourcesSheet(context),
                   ),
                 ],
               ],
@@ -373,6 +314,8 @@ class _Appearance extends ConsumerWidget {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
+        _ThemeMiniPreview(config: config),
+        const SizedBox(height: 14),
         SingleChildScrollView(
           scrollDirection: Axis.horizontal,
           child: Row(
@@ -511,23 +454,113 @@ class _HexDialog extends StatefulWidget {
 }
 
 class _HexDialogState extends State<_HexDialog> {
+  final TextEditingController _controller = TextEditingController();
   String hex = '';
+  HSLColor _hsl = HSLColor.fromColor(const Color(0xFF00B4F0));
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  void _applyHsl(HSLColor next) {
+    final Color c = next.toColor();
+    final String h =
+        (c.toARGB32() & 0xFFFFFF).toRadixString(16).padLeft(6, '0').toUpperCase();
+    setState(() {
+      _hsl = next;
+      hex = h;
+      _controller.value = TextEditingValue(
+        text: '#$h',
+        selection: TextSelection.collapsed(offset: h.length + 1),
+      );
+    });
+  }
+
   @override
   Widget build(BuildContext context) {
     final Color? color = RegExp(r'^[0-9a-fA-F]{6}$').hasMatch(hex)
         ? Color(int.parse('ff$hex', radix: 16))
         : null;
+    final Color preview = color ?? _hsl.toColor();
     return AlertDialog(
+      scrollable: true,
       title: const Text('自定义主题色'),
-      content: TextField(
-        autofocus: true,
-        decoration: InputDecoration(
-          hintText: '#00B4F0',
-          errorText: hex.isNotEmpty && color == null ? '请输入六位十六进制颜色' : null,
-          suffixIcon: Icon(Icons.circle, color: color),
+      content: SizedBox(
+        width: 340,
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Container(
+              height: 44,
+              decoration: BoxDecoration(
+                color: preview,
+                borderRadius: BorderRadius.circular(14),
+              ),
+              alignment: Alignment.center,
+              child: Text(
+                hex.isEmpty ? '#00B4F0' : '#${hex.toUpperCase()}',
+                style: TextStyle(
+                  color: GemiNekoTheme.contrastForeground(preview),
+                  fontWeight: FontWeight.w800,
+                  fontFeatures: const <FontFeature>[
+                    FontFeature.tabularFigures(),
+                  ],
+                ),
+              ),
+            ),
+            const SizedBox(height: 12),
+            Text('色相', style: Theme.of(context).textTheme.labelMedium),
+            Slider(
+              value: _hsl.hue,
+              min: 0,
+              max: 360,
+              onChanged: (double v) => _applyHsl(_hsl.withHue(v)),
+            ),
+            Text('饱和度', style: Theme.of(context).textTheme.labelMedium),
+            Slider(
+              value: _hsl.saturation,
+              min: 0.05,
+              max: 1.0,
+              onChanged: (double v) => _applyHsl(_hsl.withSaturation(v)),
+            ),
+            Text('明度', style: Theme.of(context).textTheme.labelMedium),
+            Slider(
+              value: _hsl.lightness,
+              min: 0.22,
+              max: 0.80,
+              onChanged: (double v) => _applyHsl(_hsl.withLightness(v)),
+            ),
+            const SizedBox(height: 8),
+            TextField(
+              controller: _controller,
+              autofocus: true,
+              decoration: InputDecoration(
+                hintText: '#00B4F0',
+                errorText: hex.isNotEmpty && color == null
+                    ? '请输入六位十六进制颜色'
+                    : null,
+                suffixIcon: Icon(Icons.circle, color: color),
+              ),
+              onChanged: (String value) {
+                final String cleaned = value.trim().replaceFirst(
+                  RegExp(r'^#'),
+                  '',
+                );
+                setState(() {
+                  hex = cleaned;
+                  if (RegExp(r'^[0-9a-fA-F]{6}$').hasMatch(cleaned)) {
+                    _hsl = HSLColor.fromColor(
+                      Color(int.parse('ff$cleaned', radix: 16)),
+                    );
+                  }
+                });
+              },
+            ),
+          ],
         ),
-        onChanged: (String value) =>
-            setState(() => hex = value.trim().replaceFirst(RegExp(r'^#'), '')),
       ),
       actions: [
         TextButton(
@@ -539,6 +572,279 @@ class _HexDialogState extends State<_HexDialog> {
           child: const Text('应用'),
         ),
       ],
+    );
+  }
+}
+
+class _ThemeMiniPreview extends StatelessWidget {
+  const _ThemeMiniPreview({required this.config});
+  final GemiNekoThemeConfig config;
+
+  @override
+  Widget build(BuildContext context) {
+    final GemiNekoSemanticColors gemi = context.gemiColors;
+    return DecoratedBox(
+      decoration: BoxDecoration(
+        color: gemi.canvas,
+        borderRadius: BorderRadius.circular(18),
+        border: Border.all(color: gemi.glassBorder, width: 0.8),
+        gradient:
+            config.coverAmbientEnabled &&
+                config.surfaceMode != GemiNekoSurfaceMode.oledBlack
+            ? RadialGradient(
+                center: const Alignment(-0.5, -0.8),
+                radius: 1.3,
+                colors: <Color>[
+                  gemi.ambientGlow.withValues(
+                    alpha: config.surfaceMode.isDark ? 0.65 : 0.20,
+                  ),
+                  gemi.canvas,
+                ],
+              )
+            : null,
+      ),
+      child: Padding(
+        padding: const EdgeInsets.all(14),
+        child: Row(
+          children: [
+            Container(
+              width: 38,
+              height: 54,
+              decoration: BoxDecoration(
+                color: gemi.elevatedSurface,
+                borderRadius: BorderRadius.circular(10),
+                border: Border.all(color: gemi.glassBorder, width: 0.6),
+              ),
+              child: Icon(
+                Icons.play_arrow_rounded,
+                size: 20,
+                color: gemi.readableAccent,
+              ),
+            ),
+            const SizedBox(width: 12),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    '实时主题预览 · ${config.surfaceMode.label}',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: Theme.of(context).textTheme.titleSmall,
+                  ),
+                  const SizedBox(height: 6),
+                  Row(
+                    children: [
+                      Container(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 10,
+                          vertical: 4,
+                        ),
+                        decoration: BoxDecoration(
+                          color: gemi.accent,
+                          borderRadius: BorderRadius.circular(12),
+                        ),
+                        child: Text(
+                          '强调按钮',
+                          style: TextStyle(
+                            color: gemi.accentForeground,
+                            fontSize: 11,
+                            fontWeight: FontWeight.w700,
+                          ),
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                      Container(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 10,
+                          vertical: 4,
+                        ),
+                        decoration: BoxDecoration(
+                          color: gemi.glassSurface,
+                          borderRadius: BorderRadius.circular(12),
+                          border: Border.all(
+                            color: gemi.glassBorder,
+                            width: 0.6,
+                          ),
+                        ),
+                        child: Text(
+                          config.reducedTransparency
+                              ? '降透明实体'
+                              : '玻璃 ${(config.glassIntensity * 100).round()}%',
+                          style: Theme.of(context).textTheme.labelSmall,
+                        ),
+                      ),
+                    ],
+                  ),
+                ],
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _SourceRowTile extends StatelessWidget {
+  const _SourceRowTile({required this.source, required this.sources});
+
+  final ManagedSource source;
+  final ImportedSourcesController sources;
+
+  @override
+  Widget build(BuildContext context) {
+    return ListTile(
+      contentPadding: EdgeInsets.zero,
+      title: Text(
+        source.site.name,
+        maxLines: 2,
+        overflow: TextOverflow.ellipsis,
+      ),
+      subtitle: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(
+            '${source.site.isManga ? '漫画源' : source.site.isKazumi ? 'Kazumi' : 'MacCMS'} · ${source.site.sourceKey}',
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+          ),
+          if (source.lastStatus.isNotEmpty)
+            Text(
+              source.lastStatus == 'OK'
+                  ? '${source.lastLatencyMs}ms'
+                  : source.lastError,
+              style: TextStyle(
+                color: source.lastStatus == 'OK'
+                    ? context.gemiColors.adShieldSuccess
+                    : Theme.of(context).colorScheme.error,
+                fontFeatures: const <FontFeature>[FontFeature.tabularFigures()],
+              ),
+            ),
+        ],
+      ),
+      trailing: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Switch(
+            value: source.enabled,
+            onChanged: (_) => sources.toggleEnabled(source.site.sourceKey),
+          ),
+          IconButton(
+            tooltip: '删除片源',
+            onPressed: () async {
+              final bool? confirmed = await showDialog<bool>(
+                context: context,
+                builder: (context) => AlertDialog(
+                  title: const Text('删除片源？'),
+                  content: Text(
+                    '${source.site.name}\n\n关联收藏与历史记录仍保留原片源标识，不会误串到后续新导入片源。',
+                    maxLines: 5,
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                  actions: [
+                    TextButton(
+                      onPressed: () => Navigator.pop(context),
+                      child: const Text('取消'),
+                    ),
+                    FilledButton(
+                      onPressed: () => Navigator.pop(context, true),
+                      child: const Text('删除'),
+                    ),
+                  ],
+                ),
+              );
+              if (confirmed == true && context.mounted) {
+                sources.removeSource(source.site.sourceKey);
+              }
+            },
+            icon: const Icon(Icons.delete_outline_rounded),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+Future<void> _showAllSourcesSheet(BuildContext context) =>
+    showModalBottomSheet<void>(
+      context: context,
+      useSafeArea: true,
+      isScrollControlled: true,
+      showDragHandle: true,
+      builder: (BuildContext ctx) => const _AllSourcesSheet(),
+    );
+
+class _AllSourcesSheet extends ConsumerStatefulWidget {
+  const _AllSourcesSheet();
+
+  @override
+  ConsumerState<_AllSourcesSheet> createState() => _AllSourcesSheetState();
+}
+
+class _AllSourcesSheetState extends ConsumerState<_AllSourcesSheet> {
+  String _filter = '';
+
+  @override
+  Widget build(BuildContext context) {
+    final List<ManagedSource> all = ref.watch(importedSourcesProvider);
+    final ImportedSourcesController sources = ref.read(
+      importedSourcesProvider.notifier,
+    );
+    final String kw = _filter.trim().toLowerCase();
+    final List<ManagedSource> visible = kw.isEmpty
+        ? all
+        : all
+              .where(
+                (s) =>
+                    s.site.name.toLowerCase().contains(kw) ||
+                    s.site.sourceKey.toLowerCase().contains(kw),
+              )
+              .toList();
+    return SafeArea(
+      child: SizedBox(
+        height: MediaQuery.sizeOf(context).height * 0.78,
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(20, 0, 20, 16),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Row(
+                children: [
+                  Expanded(
+                    child: Text(
+                      '全部片源（${all.length}）',
+                      style: Theme.of(context).textTheme.titleLarge,
+                    ),
+                  ),
+                  TextButton(
+                    onPressed: () => Navigator.pop(context),
+                    child: const Text('完成'),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 10),
+              TextField(
+                decoration: const InputDecoration(
+                  hintText: '筛选片源名称或标识…',
+                  prefixIcon: Icon(Icons.search_rounded),
+                  isDense: true,
+                ),
+                onChanged: (String v) => setState(() => _filter = v),
+              ),
+              const SizedBox(height: 10),
+              Expanded(
+                child: ListView.separated(
+                  itemCount: visible.length,
+                  separatorBuilder: (_, _) => const Divider(height: 1),
+                  itemBuilder: (_, int i) =>
+                      _SourceRowTile(source: visible[i], sources: sources),
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
     );
   }
 }

@@ -1,7 +1,5 @@
-/// 发现页「漫画」频道专属 Sliver 视图（零内置漫画源，懒加载海报网格，无 shrinkWrap 性能陷阱）。
+/// 发现页「漫画」频道专属 Sliver 视图（零内置漫画源，统一走顶部液态全局搜索，懒加载热门海报网格）。
 library;
-
-import 'dart:async';
 
 import 'package:dio/dio.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -17,6 +15,8 @@ import '../../protocols/maccms/subscription_parser.dart';
 import '../../protocols/manga/manga_client.dart';
 import '../../shared/widgets/catalog.dart';
 import '../../shared/widgets/expressive_buttons.dart';
+import '../../shared/widgets/gemi_surfaces.dart';
+import '../../shared/widgets/morphing_top_search.dart';
 import '../../shared/widgets/shimmer_skeleton.dart';
 import '../../shared/widgets/source_import_sheet.dart';
 import 'manga_reader_page.dart';
@@ -90,77 +90,7 @@ class MangaDiscoverSection extends ConsumerStatefulWidget {
 }
 
 class _MangaDiscoverSectionState extends ConsumerState<MangaDiscoverSection> {
-  final TextEditingController _controller = TextEditingController();
-  StreamSubscription<List<MangaSummary>?>? _subscription;
-  final List<MangaSummary> _results = <MangaSummary>[];
-  bool _searching = false;
-  bool _allFailed = false;
-  bool _hasSearched = false;
   int _rankRefresh = 0;
-
-  @override
-  void dispose() {
-    _subscription?.cancel();
-    _controller.dispose();
-    super.dispose();
-  }
-
-  void _clearSearch() {
-    _subscription?.cancel();
-    _controller.clear();
-    setState(() {
-      _results.clear();
-      _searching = false;
-      _allFailed = false;
-      _hasSearched = false;
-    });
-  }
-
-  void _search(List<ParsedSourceSite> mangaSources) {
-    final String keyword = _controller.text.trim();
-    if (keyword.isEmpty || mangaSources.isEmpty) return;
-    _subscription?.cancel();
-    setState(() {
-      _results.clear();
-      _searching = true;
-      _allFailed = true;
-      _hasSearched = true;
-    });
-    final Dio directDio = ref.read(macCmsClientProvider).transport;
-    final Dio proxyDio = ref.read(metadataDioProvider);
-    final Set<String> seen = <String>{};
-    _subscription =
-        concurrentSources<List<MangaSummary>?>(mangaSources, (
-          ParsedSourceSite site,
-          CancelToken token,
-        ) async {
-          try {
-            final Dio dio = site.mangaRule.useProxy ? proxyDio : directDio;
-            return await MangaClient(
-              dio: dio,
-              sourceKey: site.sourceKey,
-            ).search(site.mangaRule, keyword, cancelToken: token);
-          } catch (_) {
-            // 与影视/番剧保持一致：前台静默跳过单个失效源，逐源诊断留在设置页。
-            return null;
-          }
-        }, maxConcurrency: 4).listen(
-          (List<MangaSummary>? batch) {
-            if (!mounted || batch == null) return;
-            setState(() {
-              _allFailed = false;
-              for (final MangaSummary item in batch) {
-                if (seen.add(item.itemKey)) {
-                  _results.add(item);
-                }
-              }
-            });
-          },
-          onDone: () {
-            if (mounted) setState(() => _searching = false);
-          },
-        );
-  }
 
   @override
   Widget build(BuildContext context) {
@@ -232,7 +162,7 @@ class _MangaDiscoverSectionState extends ConsumerState<MangaDiscoverSection> {
     final bool hasRankSources = mangaSources.any(
       (ParsedSourceSite s) => s.mangaRule.rankURL.isNotEmpty,
     );
-    final AsyncValue<List<MangaSummary>>? rank = hasRankSources && !_hasSearched
+    final AsyncValue<List<MangaSummary>>? rank = hasRankSources
         ? ref.watch(mangaRankProvider(_rankRefresh))
         : null;
 
@@ -259,11 +189,12 @@ class _MangaDiscoverSectionState extends ConsumerState<MangaDiscoverSection> {
                     children: [
                       Expanded(
                         child: Text(
-                          '漫画书库（${mangaSources.length} 个已启用漫画源）',
+                          hasRankSources ? '热门漫画' : '漫画书库',
                           style: text.titleLarge,
                         ),
                       ),
-                      if (hasRankSources && !_hasSearched)
+                      GemiMediaBadge('${mangaSources.length} 源'),
+                      if (hasRankSources)
                         IconButton(
                           tooltip: '刷新热门漫画',
                           onPressed: () => setState(() => _rankRefresh++),
@@ -276,82 +207,39 @@ class _MangaDiscoverSectionState extends ConsumerState<MangaDiscoverSection> {
                       ),
                     ],
                   ),
-                  const SizedBox(height: 10),
-                  Row(
-                    children: [
-                      Expanded(
-                        child: TextField(
-                          controller: _controller,
-                          textInputAction: TextInputAction.search,
-                          onSubmitted: (_) => _search(mangaSources),
-                          decoration: InputDecoration(
-                            hintText: '搜索漫画名称…',
-                            prefixIcon: const Icon(Icons.search_rounded),
-                            suffixIcon: _hasSearched
-                                ? IconButton(
-                                    tooltip: '清空搜索',
-                                    onPressed: _clearSearch,
-                                    icon: const Icon(
-                                      Icons.close_rounded,
-                                      size: 18,
-                                    ),
-                                  )
-                                : null,
-                            isDense: true,
-                          ),
+                  if (!hasRankSources) ...[
+                    const SizedBox(height: 10),
+                    GemiSectionCard(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 14,
+                        vertical: 12,
+                      ),
+                      children: [
+                        Row(
+                          children: [
+                            Expanded(
+                              child: Text(
+                                '当前漫画源未配置热门流，使用右上角搜索即可全源搜漫。',
+                                style: text.bodySmall,
+                              ),
+                            ),
+                            FilledButton.tonalIcon(
+                              onPressed: () => GemiNekoShell.searchOf(
+                                context,
+                              ).open(domain: SearchDomain.manga),
+                              icon: const Icon(Icons.search_rounded, size: 18),
+                              label: const Text('搜漫画'),
+                            ),
+                          ],
                         ),
-                      ),
-                      const SizedBox(width: 8),
-                      FilledButton(
-                        onPressed: _searching
-                            ? null
-                            : () => _search(mangaSources),
-                        child: const Text('搜漫画'),
-                      ),
-                    ],
-                  ),
-                  if (!_hasSearched && hasRankSources) ...[
-                    const SizedBox(height: 16),
-                    Text('热门漫画', style: text.titleMedium),
+                      ],
+                    ),
                   ],
                 ],
               ),
             ),
           ),
-          if (_hasSearched) ...[
-            if (_searching && _results.isEmpty)
-              const SliverPadding(
-                padding: EdgeInsets.symmetric(horizontal: 16),
-                sliver: SliverPosterGridSkeleton(itemCount: 8),
-              )
-            else if (!_searching && _results.isEmpty)
-              SliverPadding(
-                padding: const EdgeInsets.symmetric(horizontal: 16),
-                sliver: SliverToBoxAdapter(
-                  child: _allFailed
-                      ? Row(
-                          children: [
-                            const Expanded(child: Text('漫画源暂时无响应，请稍后重试')),
-                            TextButton(
-                              onPressed: () => _search(mangaSources),
-                              child: const Text('重试'),
-                            ),
-                          ],
-                        )
-                      : const Text('未找到匹配漫画，换个关键词试试。'),
-                ),
-              )
-            else
-              SliverPadding(
-                padding: const EdgeInsets.symmetric(horizontal: 16),
-                sliver: _buildSliverGrid(
-                  _results,
-                  directDio: directDio,
-                  proxyDio: proxyDio,
-                  prefs: prefs,
-                ),
-              ),
-          ] else if (rank != null) ...[
+          if (rank != null)
             ...rank.when(
               skipLoadingOnRefresh: false,
               loading: () => const <Widget>[
@@ -377,7 +265,7 @@ class _MangaDiscoverSectionState extends ConsumerState<MangaDiscoverSection> {
                       SliverPadding(
                         padding: EdgeInsets.symmetric(horizontal: 16),
                         sliver: SliverToBoxAdapter(
-                          child: Text('当前漫画源暂无热门列表，可直接输入关键词搜漫画。'),
+                          child: Text('当前漫画源暂无热门列表，可点击右上角搜索查找漫画。'),
                         ),
                       ),
                     ]
@@ -393,7 +281,6 @@ class _MangaDiscoverSectionState extends ConsumerState<MangaDiscoverSection> {
                       ),
                     ],
             ),
-          ],
           SliverToBoxAdapter(child: SizedBox(height: widget.bottomPadding)),
         ],
       ),
@@ -422,6 +309,7 @@ class _MangaDiscoverSectionState extends ConsumerState<MangaDiscoverSection> {
           dio: coverDio,
           proxyKey: coverKey,
           headers: item.headers,
+          heroTag: 'manga-poster:${item.sourceKey}:${item.mangaId}',
           onTap: () => context.push(
             Uri(
               pathSegments: [

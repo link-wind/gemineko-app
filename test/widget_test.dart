@@ -762,13 +762,14 @@ void main() {
     await tester.ensureVisible(find.text('解析并载入'));
     await tap(tester, find.text('解析并载入'));
 
-    // 搜索漫画 → 详情收藏 → 进入阅读器加载章节页并落库进度
+    // 统一通过顶部液态搜索搜漫画 → 详情收藏 → 进入阅读器加载章节页并落库进度
     await tester.pump(const Duration(seconds: 5));
     await tester.pumpAndSettle();
-    await tester.enterText(find.byType(TextField), '星夜');
     await tap(tester, find.text('搜漫画'));
+    await tester.enterText(find.byType(TextField), '星夜');
+    await tester.pumpAndSettle();
+    await tap(tester, find.text('全源并发搜漫画'));
     expect(find.text('星夜漫画'), findsOneWidget);
-    await tester.ensureVisible(find.text('星夜漫画'));
     await tap(tester, find.text('星夜漫画'));
     expect(find.text('离线阅读器实测'), findsOneWidget);
     await tap(tester, find.byTooltip('收藏'));
@@ -1617,7 +1618,17 @@ void main() {
     final engines = <FakePlaybackEngine>[];
     final c = await launchCatalog(tester, catalogResponse, engines);
     await tap(tester, find.text('设置'));
-    await tester.drag(find.byType(ListView).first, const Offset(0, -540));
+    final Finder sScroll = find
+        .descendant(
+          of: find.byType(ListView).first,
+          matching: find.byType(Scrollable),
+        )
+        .first;
+    await tester.scrollUntilVisible(
+      find.text('90 秒'),
+      260,
+      scrollable: sScroll,
+    );
     await tester.pumpAndSettle();
     await tap(tester, find.text('90 秒'));
     await tap(tester, find.text('30 秒').last);
@@ -2299,8 +2310,10 @@ void main() {
     await tap(tester, find.byTooltip('关闭搜索'));
     await tap(tester, find.text('片架'));
     await tap(tester, find.text('片库'));
-    expect(find.textContaining('电影 · 已选'), findsOneWidget);
+    expect(find.textContaining('电影 · '), findsOneWidget);
     await tap(tester, find.text('设置'));
+    await tester.drag(find.byType(ListView).first, const Offset(0, -240));
+    await tester.pumpAndSettle();
     expect(find.text('测试站'), findsOneWidget);
     await tap(
       tester,
@@ -2346,8 +2359,21 @@ void main() {
       tester.widget<FilterChip>(find.widgetWithText(FilterChip, '甲站')).selected,
       isTrue,
     );
-    await tap(tester, find.text('发现'));
-    await tap(tester, find.text('体验播放器交互'));
+    await tap(tester, find.text('设置'));
+    final Finder settingsScroll = find
+        .descendant(
+          of: find.byType(ListView).first,
+          matching: find.byType(Scrollable),
+        )
+        .first;
+    await tester.scrollUntilVisible(
+      find.text('播放器交互预览'),
+      280,
+      scrollable: settingsScroll,
+    );
+    await tester.drag(find.byType(ListView).first, const Offset(0, -160));
+    await tester.pumpAndSettle();
+    await tap(tester, find.text('播放器交互预览'));
     await tap(tester, find.byType(WavyProgressBar));
     await tap(tester, find.text('模拟流异常'));
     await tester.tap(find.text('切换其他片源'));
@@ -2368,7 +2394,21 @@ void main() {
     expect(find.byType(NavigationRail), findsOneWidget);
     expect(find.byType(FloatingGlassDock), findsNothing);
     await importSource(tester);
-    await tap(tester, find.text('体验播放器交互'));
+    await tap(tester, find.text('设置'));
+    final Finder wideSettingsScroll = find
+        .descendant(
+          of: find.byType(ListView).first,
+          matching: find.byType(Scrollable),
+        )
+        .first;
+    await tester.scrollUntilVisible(
+      find.text('播放器交互预览'),
+      280,
+      scrollable: wideSettingsScroll,
+    );
+    await tester.drag(find.byType(ListView).first, const Offset(0, -160));
+    await tester.pumpAndSettle();
+    await tap(tester, find.text('播放器交互预览'));
     expect(find.byType(NavigationRail), findsNothing);
     expect(tester.getTopLeft(find.text('选集')).dx, greaterThan(1280 * 2 / 3));
     expect(find.text('测试站'), findsOneWidget);

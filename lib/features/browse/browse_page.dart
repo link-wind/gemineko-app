@@ -139,9 +139,7 @@ class _BrowsePageState extends ConsumerState<BrowsePage> {
     final List<ManagedSource> enabled = sites.where((s) => s.enabled).toList();
     final String? current = enabled.any((s) => s.site.sourceKey == selected)
         ? selected
-        : enabled.length == 1
-        ? enabled.first.site.sourceKey
-        : null;
+        : enabled.firstOrNull?.site.sourceKey;
     final ParsedSourceSite? currentSite = current == null
         ? null
         : enabled.firstWhere((s) => s.site.sourceKey == current).site;
@@ -227,29 +225,55 @@ class _BrowsePageState extends ConsumerState<BrowsePage> {
                         ),
                       ),
                     ] else ...[
-                      Wrap(
-                        spacing: 8,
-                        runSpacing: 6,
-                        children: [
-                          for (final ManagedSource s in enabled)
-                            FilterChip(
-                              label: Text(
-                                s.site.name,
-                                overflow: TextOverflow.ellipsis,
+                      if (enabled.length <= 6)
+                        Wrap(
+                          spacing: 8,
+                          runSpacing: 6,
+                          children: [
+                            for (final ManagedSource s in enabled)
+                              FilterChip(
+                                label: Text(
+                                  s.site.name,
+                                  overflow: TextOverflow.ellipsis,
+                                ),
+                                selected: s.site.sourceKey == current,
+                                onSelected: (bool active) => setState(
+                                  () => selected = active
+                                      ? s.site.sourceKey
+                                      : null,
+                                ),
                               ),
-                              selected: s.site.sourceKey == current,
-                              onSelected: (bool active) => setState(
-                                () =>
-                                    selected = active ? s.site.sourceKey : null,
-                              ),
-                            ),
-                        ],
-                      ),
-                      const SizedBox(height: 18),
+                          ],
+                        )
+                      else
+                        SingleChildScrollView(
+                          scrollDirection: Axis.horizontal,
+                          child: Row(
+                            children: [
+                              for (final ManagedSource s in enabled)
+                                Padding(
+                                  padding: const EdgeInsets.only(right: 8),
+                                  child: FilterChip(
+                                    label: Text(
+                                      s.site.name,
+                                      overflow: TextOverflow.ellipsis,
+                                    ),
+                                    selected: s.site.sourceKey == current,
+                                    onSelected: (bool active) => setState(
+                                      () => selected = active
+                                          ? s.site.sourceKey
+                                          : null,
+                                    ),
+                                  ),
+                                ),
+                            ],
+                          ),
+                        ),
+                      const SizedBox(height: 14),
                       Text(
-                        '${labels[category]} · 已选 ${current == null ? enabled.length : 1} 个片源。',
+                        '${labels[category]} · ${currentSite?.name ?? '未选片源'}',
+                        style: Theme.of(context).textTheme.bodySmall,
                       ),
-                      if (current == null) const Text('选择片源后查看分类和海报。'),
                     ],
                   ],
                 ),
@@ -321,22 +345,31 @@ class _BrowsePageState extends ConsumerState<BrowsePage> {
                     children: [
                       if (category != 0 && matches.isEmpty)
                         const Text('片源未提供相应分类，当前显示全部作品。'),
-                      const SizedBox(height: 10),
-                      Wrap(
-                        spacing: 8,
-                        children: [
-                          ChoiceChip(
-                            label: const Text('全部分类'),
-                            selected: _loadedType == null,
-                            onSelected: (_) => _changeType(site, null),
-                          ),
-                          for (final c in categories)
-                            ChoiceChip(
-                              label: Text(c.name),
-                              selected: _loadedType == c.typeId,
-                              onSelected: (_) => _changeType(site, c.typeId),
+                      const SizedBox(height: 8),
+                      SingleChildScrollView(
+                        scrollDirection: Axis.horizontal,
+                        child: Row(
+                          children: [
+                            Padding(
+                              padding: const EdgeInsets.only(right: 8),
+                              child: ChoiceChip(
+                                label: const Text('全部分类'),
+                                selected: _loadedType == null,
+                                onSelected: (_) => _changeType(site, null),
+                              ),
                             ),
-                        ],
+                            for (final c in categories)
+                              Padding(
+                                padding: const EdgeInsets.only(right: 8),
+                                child: ChoiceChip(
+                                  label: Text(c.name),
+                                  selected: _loadedType == c.typeId,
+                                  onSelected: (_) =>
+                                      _changeType(site, c.typeId),
+                                ),
+                              ),
+                          ],
+                        ),
                       ),
                     ],
                   ),
