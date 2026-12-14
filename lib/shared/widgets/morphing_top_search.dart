@@ -13,7 +13,19 @@ import 'source_import_sheet.dart';
 
 class MorphingTopSearchController extends ValueNotifier<bool> {
   MorphingTopSearchController() : super(false);
-  void open() => value = true;
+  String keyword = '';
+  bool autoSearch = false;
+  void open() => openWithQuery('', autoSearch: false);
+  void openWithQuery(String keyword, {bool autoSearch = true}) {
+    this.keyword = keyword.trim();
+    this.autoSearch = autoSearch;
+    if (value) {
+      notifyListeners();
+    } else {
+      value = true;
+    }
+  }
+
   void close() => value = false;
 }
 
@@ -27,9 +39,12 @@ class MorphingTopSearchOverlay extends ConsumerStatefulWidget {
 
 class _MorphingTopSearchOverlayState
     extends ConsumerState<MorphingTopSearchOverlay> {
+  final input = TextEditingController();
+  final FocusNode overlayFocus = FocusNode();
+  final FocusNode inputFocus = FocusNode();
   String query = '';
   final hits = <SearchHit>[];
-  final errors = <SourceSearchStatus>[];
+  int failures = 0;
   int done = 0, total = 0;
   StreamSubscription<SourceSearchEvent>? subscription;
   @override
@@ -39,12 +54,36 @@ class _MorphingTopSearchOverlayState
   }
 
   void _visibility() {
-    if (!widget.controller.value) clear();
+    clear();
+    if (!widget.controller.value) {
+      if (overlayFocus.hasFocus) overlayFocus.unfocus();
+      if (inputFocus.hasFocus) inputFocus.unfocus();
+      return;
+    }
+    query = widget.controller.keyword;
+    input.value = TextEditingValue(
+      text: query,
+      selection: TextSelection.collapsed(offset: query.length),
+    );
+    if (widget.controller.autoSearch) {
+      // 日历自动搜片时聚焦覆盖层本身，既不弹移动端软键盘，又能确保桌面 Esc 立即关闭。
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted && widget.controller.value) overlayFocus.requestFocus();
+      });
+      search();
+    } else {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted && widget.controller.value) inputFocus.requestFocus();
+      });
+    }
   }
 
   @override
   void dispose() {
     widget.controller.removeListener(_visibility);
+    input.dispose();
+    overlayFocus.dispose();
+    inputFocus.dispose();
     clear();
     super.dispose();
   }
@@ -54,7 +93,7 @@ class _MorphingTopSearchOverlayState
     subscription = null;
     done = total = 0;
     hits.clear();
-    errors.clear();
+    failures = 0;
   }
 
   void search() {
@@ -64,7 +103,8 @@ class _MorphingTopSearchOverlayState
         .map((s) => s.site)
         .toList();
     if (query.isEmpty || sources.isEmpty) return;
-    FocusScope.of(context).unfocus();
+    if (inputFocus.hasFocus) inputFocus.unfocus();
+    overlayFocus.requestFocus();
     setState(() {
       clear();
       total = sources.length;
@@ -77,7 +117,7 @@ class _MorphingTopSearchOverlayState
           setState(() {
             done++;
             hits.addAll(event.hits);
-            if (event.status.status != 'OK') errors.add(event.status);
+            if (event.status.status != 'OK') failures++;
           });
         });
   }
@@ -96,8 +136,11 @@ class _MorphingTopSearchOverlayState
             const SingleActivator(LogicalKeyboardKey.escape):
                 widget.controller.close,
           },
-          child: LayoutBuilder(
-            builder: (context, box) {
+          child: Focus(
+            focusNode: overlayFocus,
+            canRequestFocus: open,
+            child: LayoutBuilder(
+              builder: (context, box) {
               final double width = (box.maxWidth - 36).clamp(48, 680);
               return Stack(
                 children: [
@@ -136,7 +179,9 @@ class _MorphingTopSearchOverlayState
                                 minWidth: width,
                                 maxWidth: width,
                                 child: TextField(
-                                  autofocus: true,
+                                  controller: input,
+                                  focusNode: inputFocus,
+                                  autofocus: !widget.controller.autoSearch,
                                   textInputAction: TextInputAction.search,
                                   onSubmitted: (_) => search(),
                                   onChanged: (String text) => setState(() {
@@ -206,19 +251,19 @@ class _MorphingTopSearchOverlayState
             },
           ),
         ),
+        ),
       );
     },
   );
 
   Widget matches(WidgetRef ref) {
     final List<ManagedSource> sites = ref.watch(importedSourcesProvider);
-    final List<ManagedSource> filtered = sites
-        .where(
-          (s) =>
-              s.site.name.toLowerCase().contains(query.toLowerCase()) ||
-              s.site.sourceKey.toLowerCase().contains(query.toLowerCase()),
-        )
-        .toList();
+    final keyword = query.toLowerCase();
+    final filtered = sites.where(
+      (s) =>
+          s.site.name.toLowerCase().contains(keyword) ||
+          s.site.sourceKey.toLowerCase().contains(keyword),
+    );
     final clusters = ref.watch(cinemaAggregatorProvider).clusterHits(hits);
     return ListView(
       shrinkWrap: true,
@@ -236,30 +281,15 @@ class _MorphingTopSearchOverlayState
             label: const Text('导入外部片源'),
           ),
         ] else ...[
-          if (sites.any((s) => s.enabled))
-            FilledButton.icon(
-              onPressed: query.isEmpty ? null : search,
-              icon: const Icon(Icons.search),
-              label: const Text('全源并发搜片'),
-            ),
           if (total > 0) ...[
-            const SizedBox(height: 12),
             Text('$done / $total 源'),
             LinearProgressIndicator(value: done / total),
-            if (errors.isNotEmpty)
-              ExpansionTile(
-                tilePadding: EdgeInsets.zero,
-                title: Text('${errors.length} 个片源超时或失败'),
-                children: [
-                  for (final error in errors)
-                    ListTile(
-                      title: Text(error.sourceName),
-                      subtitle: Text(error.error),
-                    ),
-                  TextButton(onPressed: search, child: const Text('重试')),
-                ],
-              ),
-            if (done == total && hits.isEmpty) const Text('没有找到匹配作品'),
+            if (done == total && hits.isEmpty)
+              if (failures == total) ...[
+                const Text('片源暂时无响应，请稍后重试'),
+                TextButton(onPressed: search, child: const Text('重试')),
+              ] else
+                const Text('没有找到匹配作品'),
             for (final cluster in clusters)
               Card(
                 child: ListTile(
@@ -287,17 +317,24 @@ class _MorphingTopSearchOverlayState
                   },
                 ),
               ),
+          ] else ...[
+            if (sites.any((s) => s.enabled))
+              FilledButton.icon(
+                onPressed: query.isEmpty ? null : search,
+                icon: const Icon(Icons.search),
+                label: const Text('全源并发搜片'),
+              ),
+            const SizedBox(height: 12),
+            const Text('本地片源'),
+            if (filtered.isEmpty) const ListTile(title: Text('未找到匹配片源')),
+            for (final ManagedSource source in filtered)
+              ListTile(
+                contentPadding: EdgeInsets.zero,
+                title: Text(source.site.name),
+                subtitle: Text(source.site.sourceKey),
+                trailing: Text(source.enabled ? '已启用' : '已停用'),
+              ),
           ],
-          const SizedBox(height: 12),
-          const Text('本地片源'),
-          if (filtered.isEmpty) const ListTile(title: Text('未找到匹配片源')),
-          for (final ManagedSource source in filtered)
-            ListTile(
-              contentPadding: EdgeInsets.zero,
-              title: Text(source.site.name),
-              subtitle: Text(source.site.sourceKey),
-              trailing: Text(source.enabled ? '已启用' : '已停用'),
-            ),
         ],
       ],
     );

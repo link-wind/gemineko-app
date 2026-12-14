@@ -2,6 +2,9 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 import 'package:material_ui/material_ui.dart';
 
+import '../../core/network/bounded_http.dart';
+import '../../data/sync/webdav_sync.dart';
+import '../../protocols/metadata/tmdb_client.dart';
 import '../../app/app_shell.dart';
 import '../../app/app_state.dart';
 import '../../app/motion.dart';
@@ -200,7 +203,10 @@ class SettingsPage extends ConsumerWidget {
               trailing: const Icon(Icons.chevron_right_rounded),
               onTap: () => context.push('/player'),
             ),
+            const _Heading('元数据增强'),
+            const _TmdbTile(),
             const _Heading('数据备份与同步'),
+            const _WebDavTile(),
             const ListTile(
               contentPadding: EdgeInsets.zero,
               title: Text('本地 JSON 备份与跨端同步'),
@@ -459,5 +465,397 @@ class _ProxyDialogState extends ConsumerState<_ProxyDialog> {
         child: const Text('保存'),
       ),
     ],
+  );
+}
+
+class _TmdbTile extends ConsumerWidget {
+  const _TmdbTile();
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final secrets = ref.watch(secretsProvider);
+    final key = secrets.value?.tmdbApiKey ?? '';
+    final suffix = key.length > 4 ? key.substring(key.length - 4) : '';
+    return ListTile(
+      contentPadding: EdgeInsets.zero,
+      title: const Text('TMDB 元数据 Key（可选）'),
+      subtitle: Text(
+        secrets.hasError
+            ? '读取失败，请重试'
+            : key.isEmpty
+            ? '未配置'
+            : '已配置（••••$suffix）',
+      ),
+      trailing: const Icon(Icons.key_outlined),
+      onTap: () async {
+        if (secrets.hasError) {
+          ref.invalidate(secretsProvider);
+          return;
+        }
+        String value = '';
+        String? inputError;
+        final result = await showDialog<String>(
+          context: context,
+          builder: (context) => StatefulBuilder(
+            builder: (context, setDialogState) => AlertDialog(
+              scrollable: true,
+              title: const Text('TMDB 元数据增强'),
+              content: TextField(
+                obscureText: true,
+                autocorrect: false,
+                enableSuggestions: false,
+                decoration: InputDecoration(
+                  labelText: 'v3 API Key 或 v4 Bearer Token',
+                  helperText: '仅保存在本机，开启后会向 TMDB 查询片名',
+                  helperMaxLines: 2,
+                  errorText: inputError,
+                  errorMaxLines: 3,
+                ),
+                onChanged: (v) {
+                  value = v.trim();
+                  if (inputError != null) {
+                    setDialogState(() => inputError = null);
+                  }
+                },
+              ),
+              actions: [
+                TextButton(
+                  onPressed: () => Navigator.pop(context),
+                  child: const Text('取消'),
+                ),
+                TextButton(
+                  onPressed: () => Navigator.pop(context, ''),
+                  child: const Text('清除'),
+                ),
+                FilledButton(
+                  onPressed: () {
+                    try {
+                      TmdbClient.classifyCredential(value);
+                      Navigator.pop(context, value);
+                    } on FormatException catch (e) {
+                      setDialogState(() => inputError = e.message);
+                    }
+                  },
+                  child: const Text('保存'),
+                ),
+              ],
+            ),
+          ),
+        );
+        if (result == null || !context.mounted) return;
+        final db = ref.read(appDatabaseProvider);
+        try {
+          await db.enqueue(() => LocalSecrets.update(db, tmdbApiKey: result));
+          if (context.mounted) ref.invalidate(secretsProvider);
+        } catch (_) {
+          if (context.mounted) {
+            ScaffoldMessenger.of(context)
+                .showSnackBar(const SnackBar(content: Text('凭据保存失败，请重试')));
+          }
+        }
+      },
+    );
+  }
+}
+
+class _WebDavTile extends ConsumerWidget {
+  const _WebDavTile();
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final current = ref.watch(webDavSettingsProvider);
+    final secrets = ref.watch(secretsProvider);
+    final settings = current.value;
+    final bool ready =
+        !current.isLoading &&
+        !current.hasError &&
+        !secrets.isLoading &&
+        !secrets.hasError &&
+        settings != null;
+    final last = settings?.lastSyncAt;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        ListTile(
+          contentPadding: EdgeInsets.zero,
+          title: const Text('WebDAV 跨端同步'),
+          subtitle: Text(
+            current.hasError || secrets.hasError
+                ? '配置读取失败，点击重试'
+                : current.isLoading || secrets.isLoading
+                ? '正在读取本机配置…'
+                : last != null
+                ? '上次同步 ${DateTime.fromMillisecondsSinceEpoch(last).toString().substring(0, 16)}\n${settings!.lastSyncMessage}'
+                : settings?.serverUrl.isNotEmpty == true
+                ? '已配置 · 尚未同步'
+                : '配置服务器与远端目录',
+          ),
+          trailing: const Icon(Icons.cloud_sync_outlined),
+          onTap: current.hasError || secrets.hasError
+              ? () {
+                  ref.invalidate(webDavSettingsProvider);
+                  ref.invalidate(secretsProvider);
+                }
+              : !ready
+              ? null
+              : () => showDialog<void>(
+                  context: context,
+                  builder: (_) => _WebDavDialog(settings),
+                  barrierDismissible: false,
+                ),
+        ),
+        if (settings != null && settings.serverUrl.isNotEmpty)
+          Wrap(
+            spacing: 12,
+            children: [
+              for (final sync in [false, true])
+                OutlinedButton(
+                  onPressed: !ready
+                      ? null
+                      : () => showDialog<void>(
+                          context: context,
+                          barrierDismissible: false,
+                          builder: (_) => _DavOperation(sync),
+                        ),
+                  child: Text(sync ? '立即同步' : '测试连接'),
+                ),
+            ],
+          ),
+      ],
+    );
+  }
+}
+
+class _WebDavDialog extends ConsumerStatefulWidget {
+  const _WebDavDialog(this.settings);
+  final WebDavSettings settings;
+  @override
+  ConsumerState<_WebDavDialog> createState() => _WebDavDialogState();
+}
+
+class _WebDavDialogState extends ConsumerState<_WebDavDialog> {
+  late String server = widget.settings.serverUrl,
+      username = widget.settings.username,
+      path = widget.settings.remoteDir;
+  late bool preserve = widget.settings.preserveLocalSurfaceMode;
+  String password = '';
+  String? error;
+  bool busy = false;
+  Future<void> save() async {
+    setState(() => busy = true);
+    try {
+      final same =
+          server == widget.settings.serverUrl &&
+          username == widget.settings.username;
+      if (!same && password.isEmpty) throw const FormatException('请输入新服务器的密码');
+      final keep = same && path == widget.settings.remoteDir;
+      final settings = WebDavSettings(
+        serverUrl: server,
+        username: username,
+        remoteDir: path,
+        preserveLocalSurfaceMode: preserve,
+        lastSyncAt: keep ? widget.settings.lastSyncAt : null,
+        lastSyncMessage: keep ? widget.settings.lastSyncMessage : '',
+      );
+      settings.validate();
+      final db = ref.read(appDatabaseProvider);
+      await db.enqueue(
+        () => db.transaction(() async {
+          await settings.save(db);
+          if (password.isNotEmpty) {
+            await LocalSecrets.update(db, webDavPassword: password);
+          }
+        }),
+      );
+      if (!mounted) return;
+      ref.invalidate(webDavSettingsProvider);
+      ref.invalidate(secretsProvider);
+      Navigator.pop(context);
+    } on FormatException catch (e) {
+      error = e.message;
+    } catch (_) {
+      error = '保存失败，请重试';
+    } finally {
+      if (mounted) setState(() => busy = false);
+    }
+  }
+
+  Future<void> clearConfig() async {
+    setState(() {
+      busy = true;
+      error = null;
+    });
+    try {
+      final db = ref.read(appDatabaseProvider);
+      await db.enqueue(() => WebDavSettings.clearAll(db));
+      if (!mounted) return;
+      ref.invalidate(webDavSettingsProvider);
+      ref.invalidate(secretsProvider);
+      Navigator.pop(context);
+    } catch (_) {
+      error = '移除失败，请重试';
+    } finally {
+      if (mounted) setState(() => busy = false);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) => PopScope(
+    canPop: !busy,
+    child: AlertDialog(
+      scrollable: true,
+      title: const Text('配置 WebDAV'),
+      content: SizedBox(
+        width: 400,
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            TextFormField(
+              initialValue: server,
+              decoration: const InputDecoration(labelText: '服务器地址'),
+              onChanged: (v) => server = v.trim(),
+            ),
+            TextFormField(
+              initialValue: username,
+              decoration: const InputDecoration(labelText: '用户名'),
+              onChanged: (v) => username = v.trim(),
+            ),
+            TextFormField(
+              obscureText: true,
+              autocorrect: false,
+              enableSuggestions: false,
+              decoration: InputDecoration(
+                labelText: '密码',
+                helperText: widget.settings.serverUrl.isEmpty
+                    ? null
+                    : '同一账号留空保留原密码',
+              ),
+              onChanged: (v) => password = v,
+            ),
+            TextFormField(
+              initialValue: path,
+              decoration: const InputDecoration(labelText: '远端目录'),
+              onChanged: (v) => path = v.trim(),
+            ),
+            SwitchListTile(
+              contentPadding: EdgeInsets.zero,
+              title: const Text('保留本机画布基底'),
+              value: preserve,
+              onChanged: (v) => setState(() => preserve = v),
+            ),
+            const Text('远端文件包含片源地址、收藏和历史。请使用可信 HTTPS 服务，HTTP 会明文传输凭据。'),
+            if (error != null)
+              Text(
+                error!,
+                style: TextStyle(color: Theme.of(context).colorScheme.error),
+              ),
+          ],
+        ),
+      ),
+      actions: [
+        if (widget.settings.serverUrl.isNotEmpty)
+          TextButton(
+            onPressed: busy ? null : clearConfig,
+            child: const Text('移除配置'),
+          ),
+        TextButton(
+          onPressed: busy ? null : () => Navigator.pop(context),
+          child: const Text('取消'),
+        ),
+        FilledButton(onPressed: busy ? null : save, child: const Text('保存')),
+      ],
+    ),
+  );
+}
+
+class _DavOperation extends ConsumerStatefulWidget {
+  const _DavOperation(this.sync);
+  final bool sync;
+  @override
+  ConsumerState<_DavOperation> createState() => _DavOperationState();
+}
+
+class _DavOperationState extends ConsumerState<_DavOperation> {
+  String? message;
+  bool failed = false;
+  @override
+  void initState() {
+    super.initState();
+    Future.microtask(run);
+  }
+
+  Future<void> run() async {
+    if (!mounted) return;
+    setState(() {
+      message = null;
+      failed = false;
+    });
+    final db = ref.read(appDatabaseProvider);
+    try {
+      final dio = ref.read(webDavDioProvider);
+      // 从同一数据库队列快照原子读取服务器地址与密码，杜绝换服刷新期间把新密码发给旧服务器。
+      final WebDavCredentials creds = await db.enqueue(
+        () => WebDavSettings.readWithPassword(db),
+      );
+      if (!mounted) return;
+      if (creds.settings.serverUrl.isEmpty) {
+        throw const FormatException('尚未配置 WebDAV 服务器');
+      }
+      final client = WebDavClient(
+        dio: dio,
+        settings: creds.settings,
+        password: creds.password,
+      );
+      if (widget.sync) {
+        ref.read(importedSourcesProvider.notifier).cancelChecks();
+        try {
+          message = await client.sync(db);
+        } on NetworkFailure catch (e) {
+          await db.enqueue(
+            () => creds.settings.saveSyncResultIfCurrent(db, e.message),
+          );
+          rethrow;
+        } on FormatException catch (e) {
+          await db.enqueue(
+            () => creds.settings.saveSyncResultIfCurrent(db, e.message),
+          );
+          rethrow;
+        } finally {
+          if (mounted) {
+            ref.invalidate(webDavSettingsProvider);
+            ref.invalidate(localDataProvider);
+            await ref.read(localDataProvider.future);
+          }
+        }
+      } else {
+        message = await client.testConnection();
+      }
+    } catch (e) {
+      failed = true;
+      message = e is NetworkFailure
+          ? e.message
+          : e is FormatException
+          ? e.message
+          : '本地读写失败，请重试';
+    }
+    if (mounted) setState(() {});
+  }
+
+  @override
+  Widget build(BuildContext context) => PopScope(
+    canPop: message != null,
+    child: AlertDialog(
+      title: Text(widget.sync ? 'WebDAV 同步' : 'WebDAV 连接测试'),
+      content: message == null
+          ? const LinearProgressIndicator()
+          : Text(message!),
+      actions: message == null
+          ? null
+          : [
+              if (failed) TextButton(onPressed: run, child: const Text('重试')),
+              FilledButton(
+                onPressed: () => Navigator.pop(context),
+                child: const Text('完成'),
+              ),
+            ],
+    ),
   );
 }

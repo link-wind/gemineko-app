@@ -6,6 +6,7 @@ import 'package:material_ui/material_ui.dart';
 import '../../app/app_state.dart';
 import '../../app/motion.dart';
 import '../../app/theme.dart';
+import '../../core/network/bounded_http.dart';
 import '../../data/db/app_database.dart';
 import '../../protocols/maccms/maccms_client.dart';
 import '../../protocols/maccms/subscription_parser.dart';
@@ -188,6 +189,13 @@ class _DetailPageState extends ConsumerState<DetailPage> {
     Widget Function(String) recovery,
     List<VodSummary> alternatives,
   ) {
+    final tmdbState = ref.watch(tmdbProvider((d.title, d.year)));
+    final extra = tmdbState.value;
+    final Object? tmdbError = tmdbState.hasError ? tmdbState.error : null;
+    final bool tmdbAuthFailed =
+        tmdbError is FormatException ||
+        (tmdbError is NetworkFailure &&
+            (tmdbError.statusCode == 401 || tmdbError.statusCode == 403));
     final saved = ref
         .watch(favoritesProvider)
         .any((f) => f.itemKey == d.itemKey);
@@ -265,6 +273,21 @@ class _DetailPageState extends ConsumerState<DetailPage> {
                     style: TextStyle(color: context.gemiColors.readableAccent),
                   ),
                   Text(d.sourceName, style: theme.bodySmall),
+                  if (extra != null) ...[
+                    if (extra.voteAverage > 0)
+                      Chip(
+                        label: Text(
+                          'TMDB ${extra.voteAverage.toStringAsFixed(1)}',
+                        ),
+                      ),
+                    if (extra.releaseDate.isNotEmpty)
+                      Text('首映 ${extra.releaseDate}', style: theme.bodySmall),
+                  ] else if (tmdbAuthFailed)
+                    ActionChip(
+                      avatar: const Icon(Icons.key_off_outlined, size: 16),
+                      label: const Text('TMDB 凭据无效，前往设置检查'),
+                      onPressed: () => context.go('/settings'),
+                    ),
                 ],
               ),
             ),
@@ -291,6 +314,13 @@ class _DetailPageState extends ConsumerState<DetailPage> {
           Padding(
             padding: const EdgeInsets.symmetric(vertical: 18),
             child: Text(d.summary),
+          ),
+        if (extra != null &&
+            extra.overview.isNotEmpty &&
+            extra.overview != d.summary)
+          Padding(
+            padding: const EdgeInsets.only(top: 8, bottom: 12),
+            child: Text(extra.overview),
           ),
         if (widget.resume && autoResume && !canResume && lines.isNotEmpty)
           const Text('上次观看的线路或剧集已变更，请重新选择。'),

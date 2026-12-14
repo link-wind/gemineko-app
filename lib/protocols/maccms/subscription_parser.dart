@@ -52,6 +52,31 @@ class SubscriptionParser {
   static final RegExp _keyCleanRe = RegExp(r'[^a-zA-Z0-9_-]+');
   static final RegExp _maccmsHintRe =
       RegExp(r'provide/vod|api\.php', caseSensitive: false);
+  static final RegExp _badUrlCharRe = RegExp(r'[\s\\]');
+
+  /// 统一规范化片源地址：仅折叠 scheme 与 host 大小写并去掉默认端口，
+  /// 保留区分大小写的 path 与 query 语义，避免误合并不同接口路径。
+  static String normalizeSourceApiUrl(String raw) {
+    final String trimmed = raw.trim();
+    if (trimmed.isEmpty || _badUrlCharRe.hasMatch(trimmed)) return '';
+    final Uri? uri = Uri.tryParse(trimmed);
+    if (uri == null ||
+        (uri.scheme != 'http' && uri.scheme != 'https') ||
+        uri.host.isEmpty ||
+        uri.port < 1 ||
+        uri.port > 65535) {
+      return '';
+    }
+    final bool isDefaultPort =
+        (uri.scheme == 'http' && uri.port == 80) ||
+        (uri.scheme == 'https' && uri.port == 443);
+    final Uri normalized = uri.replace(
+      scheme: uri.scheme.toLowerCase(),
+      host: uri.host.toLowerCase(),
+      port: isDefaultPort ? null : uri.port,
+    );
+    return normalized.toString();
+  }
 
   /// 解析用户粘贴的 JSON 或 Base58 订阅文本。
   static SubscriptionParseResult parseRaw(String rawInput) {
@@ -99,14 +124,11 @@ class SubscriptionParser {
         rejected.add(RejectedSourceSite(key: key, reason: '缺少 api 地址'));
         return;
       }
-      final Uri? uri = Uri.tryParse(api);
-      if (uri == null ||
-          (uri.scheme != 'http' && uri.scheme != 'https') ||
-          uri.host.isEmpty) {
-        rejected.add(RejectedSourceSite(key: key, reason: '仅支持标准 http/https 地址'));
+      final String normUrl = normalizeSourceApiUrl(api);
+      if (normUrl.isEmpty) {
+        rejected.add(RejectedSourceSite(key: key, reason: '仅支持不含空白或非法端口的标准 http/https 地址'));
         return;
       }
-      final String normUrl = uri.toString().toLowerCase();
       if (!seenUrls.add(normUrl)) {
         rejected.add(RejectedSourceSite(key: key, reason: '与同批次其他片源地址重复'));
         return;
@@ -216,12 +238,7 @@ class SubscriptionParser {
     return cleaned.length > 48 ? cleaned.substring(0, 48) : cleaned;
   }
 
-  static bool _isHttpUrl(String raw) {
-    final Uri? u = Uri.tryParse(raw.trim());
-    return u != null &&
-        (u.scheme == 'http' || u.scheme == 'https') &&
-        u.host.isNotEmpty;
-  }
+  static bool _isHttpUrl(String raw) => normalizeSourceApiUrl(raw).isNotEmpty;
 
   static bool _asBool(Object? val) {
     if (val is bool) return val;

@@ -1,10 +1,13 @@
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 import 'package:material_ui/material_ui.dart';
 
+import '../../app/app_state.dart';
 import '../../app/theme.dart';
 import '../../data/db/app_database.dart';
 import '../../protocols/maccms/cinema_aggregator.dart';
 import '../../protocols/maccms/maccms_client.dart';
+import 'proxied_image.dart';
 
 void openDetail(
   BuildContext context,
@@ -22,11 +25,11 @@ void openDetail(
   );
 }
 
-class Cover extends StatelessWidget {
+class Cover extends ConsumerWidget {
   const Cover(this.url, {super.key});
   final String url;
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context, WidgetRef ref) {
     final placeholder = ColoredBox(
       color: context.gemiColors.subtleSurface,
       child: Center(
@@ -37,21 +40,51 @@ class Cover extends StatelessWidget {
         ),
       ),
     );
+    Widget buildImage() {
+      if (MacCmsClient.sanitizeHttpUrl(url).isEmpty) return placeholder;
+      Widget frameBuilder(
+        BuildContext context,
+        Widget child,
+        int? frame,
+        bool sync,
+      ) => sync || frame != null ? child : placeholder;
+      Widget errorBuilder(
+        BuildContext context,
+        Object error,
+        StackTrace? stack,
+      ) => placeholder;
+      if (shouldProxyMetadataImage(url)) {
+        final prefs = ref.watch(playerPrefsProvider);
+        final proxyUrl = prefs.metadataProxyUrl.trim();
+        if (prefs.proxySplitEnabled && proxyUrl.isNotEmpty) {
+          return Image(
+            image: ResizeImage.resizeIfNeeded(
+              480,
+              null,
+              DioNetworkImage(
+                url,
+                dio: ref.watch(metadataDioProvider),
+                proxyKey: proxyUrl,
+              ),
+            ),
+            fit: BoxFit.cover,
+            frameBuilder: frameBuilder,
+            errorBuilder: errorBuilder,
+          );
+        }
+      }
+      return Image.network(
+        url,
+        fit: BoxFit.cover,
+        cacheWidth: 480,
+        frameBuilder: frameBuilder,
+        errorBuilder: errorBuilder,
+      );
+    }
+
     return ClipRRect(
       borderRadius: BorderRadius.circular(18),
-      child: AspectRatio(
-        aspectRatio: 2 / 3,
-        child: MacCmsClient.sanitizeHttpUrl(url).isEmpty
-            ? placeholder
-            : Image.network(
-                url,
-                fit: BoxFit.cover,
-                cacheWidth: 480,
-                frameBuilder: (_, child, frame, sync) =>
-                    sync || frame != null ? child : placeholder,
-                errorBuilder: (_, _, _) => placeholder,
-              ),
-      ),
+      child: AspectRatio(aspectRatio: 2 / 3, child: buildImage()),
     );
   }
 }
@@ -61,6 +94,25 @@ class SliverPosterGrid extends StatelessWidget {
   const SliverPosterGrid(this.items, {super.key, this.allItems});
   final List<VodSummary> items;
   final List<VodSummary>? allItems;
+
+  @override
+  Widget build(BuildContext context) {
+    return AdaptivePosterGrid(
+      itemCount: items.length,
+      itemBuilder: (context, i) =>
+          _PosterGridTile(item: items[i], allItems: allItems),
+    );
+  }
+}
+
+class AdaptivePosterGrid extends StatelessWidget {
+  const AdaptivePosterGrid({
+    super.key,
+    required this.itemCount,
+    required this.itemBuilder,
+  });
+  final int itemCount;
+  final IndexedWidgetBuilder itemBuilder;
 
   @override
   Widget build(BuildContext context) {
@@ -76,9 +128,8 @@ class SliverPosterGrid extends StatelessWidget {
             mainAxisSpacing: 16,
             mainAxisExtent: width * 1.5 + 54,
           ),
-          itemCount: items.length,
-          itemBuilder: (context, i) =>
-              _PosterGridTile(item: items[i], allItems: allItems),
+          itemCount: itemCount,
+          itemBuilder: itemBuilder,
         );
       },
     );

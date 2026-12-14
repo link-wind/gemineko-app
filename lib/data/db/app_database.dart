@@ -1,9 +1,13 @@
+import 'dart:convert';
 import 'dart:io';
+import 'dart:math';
 
 import 'package:drift/drift.dart';
 import 'package:drift/native.dart';
 import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
+
+import '../sync/tombstones.dart';
 
 part 'app_database.g.dart';
 
@@ -140,11 +144,75 @@ class AppDatabase extends _$AppDatabase {
     };
   }
 
-  Future<void> putSetting(String key, String value) {
-    final int now = DateTime.now().millisecondsSinceEpoch;
+  Future<MetaCacheData?> loadMetaCache(String cacheKey) => (select(
+    metaCache,
+  )..where((t) => t.cacheKey.equals(cacheKey))).getSingleOrNull();
+
+  Future<void> upsertMetaCache(MetaCacheCompanion row) =>
+      into(metaCache).insertOnConflictUpdate(row);
+
+  Future<int> purgeExpiredMetaCache(int nowMs) => (delete(
+    metaCache,
+  )..where((t) => t.staleUntil.isSmallerThanValue(nowMs))).go();
+
+  Future<Map<String, ({String value, int updatedAt})>>
+  loadSettingsWithTimestamp() async => {
+    for (final row in await select(appSettings).get())
+      row.key: (value: row.value, updatedAt: row.updatedAt),
+  };
+
+  Future<void> putSetting(String key, String value, {int? updatedAt}) {
+    final int now = updatedAt ?? DateTime.now().millisecondsSinceEpoch;
     return into(appSettings).insertOnConflictUpdate(
       AppSettingsCompanion.insert(key: key, value: value, updatedAt: now),
     );
+  }
+
+  Future<Tombstones> loadTombstones() async {
+    final row = await (select(
+      appSettings,
+    )..where((t) => t.key.equals(tombstoneKey))).getSingleOrNull();
+    return parseTombstones(
+      row?.value ?? '{}',
+      DateTime.now().millisecondsSinceEpoch,
+    );
+  }
+
+  Future<SourceAliases> loadSourceAliases() async {
+    final row = await (select(
+      appSettings,
+    )..where((t) => t.key.equals(sourceAliasKey))).getSingleOrNull();
+    return parseSourceAliases(
+      row?.value ?? '{}',
+      DateTime.now().millisecondsSinceEpoch,
+    );
+  }
+
+  // 与实际增删共用事务。同毫秒内删除也必须严格晚于被删行。
+  Future<Map<String, int>> trackChanges(
+    String table,
+    Map<String, int> removed,
+    Iterable<String> added,
+  ) async {
+    final marks = await loadTombstones();
+    final group = marks[table] ??= {};
+    final now = DateTime.now().millisecondsSinceEpoch;
+    final keys = added.toSet();
+    final restored = <String, int>{};
+    for (final e in removed.entries) {
+      if (keys.contains(e.key)) continue;
+      group[e.key] = max(now, e.value + 1);
+    }
+    // 重加旧记录（含手工导入）时，远端可能仍持有相同墓碑。
+    for (final key in keys) {
+      final deletedAt = group.remove(key);
+      if (deletedAt != null) restored[key] = max(now, deletedAt + 1);
+    }
+    marks.removeWhere((_, v) => v.isEmpty);
+    if (removed.isNotEmpty || restored.isNotEmpty) {
+      await putSetting(tombstoneKey, jsonEncode(marks));
+    }
+    return restored;
   }
 
   // ── Sources 操作 ──
@@ -157,15 +225,48 @@ class AppDatabase extends _$AppDatabase {
         .get();
   }
 
-  Future<void> replaceAllSources(List<SourcesCompanion> rows) {
+  Future<void> replaceAllSources(
+    List<SourcesCompanion> rows, {
+    Set<String> unchanged = const {},
+  }) {
     return transaction(() async {
+      final old = {for (final s in await loadAllSources()) s.sourceKey: s};
+      final keys = rows.map((r) => r.sourceKey.value).toSet();
+      final restored = await trackChanges('sources', {
+        for (final s in old.values)
+          if (!keys.contains(s.sourceKey)) s.sourceKey: s.updatedAt,
+      }, keys);
       await delete(sources).go();
       if (rows.isEmpty) return;
       await batch((Batch b) {
-        b.insertAllOnConflictUpdate(sources, rows);
+        b.insertAllOnConflictUpdate(sources, [
+          for (final row in rows)
+            if (unchanged.contains(row.sourceKey.value) &&
+                old.containsKey(row.sourceKey.value))
+              old[row.sourceKey.value]!.toCompanion(false)
+            else if ((restored[row.sourceKey.value] ?? -1) >
+                row.updatedAt.value)
+              row.copyWith(updatedAt: Value(restored[row.sourceKey.value]!))
+            else
+              row,
+        ]);
       });
     });
   }
+
+  /// 仅更新片源测活诊断字段，保留业务 `updated_at`，防止本机测活覆盖远端编辑或复活已删片源。
+  Future<void> updateSourceHealth({
+    required String sourceKey,
+    required String lastStatus,
+    required String lastError,
+    required int? lastLatencyMs,
+  }) => (update(sources)..where((t) => t.sourceKey.equals(sourceKey))).write(
+    SourcesCompanion(
+      lastStatus: Value(lastStatus),
+      lastError: Value(lastError),
+      lastLatencyMs: Value(lastLatencyMs),
+    ),
+  );
 
   // ── Favorites 操作 ──
 
@@ -182,15 +283,24 @@ class AppDatabase extends _$AppDatabase {
     return q.get();
   }
 
-  Future<void> upsertFavorite(FavoritesCompanion row) {
-    return into(favorites).insertOnConflictUpdate(row);
-  }
+  Future<void> upsertFavorite(FavoritesCompanion row) => transaction(() async {
+    final restored = await trackChanges('favorites', {}, [row.itemKey.value]);
+    final stamp = restored[row.itemKey.value];
+    await into(favorites).insertOnConflictUpdate(
+      stamp != null && stamp > row.updatedAt.value
+          ? row.copyWith(updatedAt: Value(stamp))
+          : row,
+    );
+  });
 
-  Future<void> deleteFavorite(String itemKey) {
-    return (delete(
+  Future<void> deleteFavorite(String itemKey) => transaction(() async {
+    final deleted = await (delete(
       favorites,
-    )..where(($FavoritesTable t) => t.itemKey.equals(itemKey))).go();
-  }
+    )..where((t) => t.itemKey.equals(itemKey))).goAndReturn();
+    await trackChanges('favorites', {
+      for (final row in deleted) row.itemKey: row.updatedAt,
+    }, []);
+  });
 
   // ── WatchProgress 操作 ──
 
@@ -203,17 +313,32 @@ class AppDatabase extends _$AppDatabase {
         .get();
   }
 
-  Future<void> upsertWatchProgress(WatchProgressCompanion row) {
-    return into(watchProgress).insertOnConflictUpdate(row);
-  }
+  Future<void> upsertWatchProgress(WatchProgressCompanion row) =>
+      transaction(() async {
+        final restored = await trackChanges('history', {}, [row.itemKey.value]);
+        final stamp = restored[row.itemKey.value];
+        await into(watchProgress).insertOnConflictUpdate(
+          stamp != null && stamp > row.updatedAt.value
+              ? row.copyWith(updatedAt: Value(stamp))
+              : row,
+        );
+      });
 
-  Future<void> deleteWatchProgress(String itemKey) {
-    return (delete(
+  Future<void> deleteWatchProgress(String itemKey) => transaction(() async {
+    final deleted = await (delete(
       watchProgress,
-    )..where(($WatchProgressTable t) => t.itemKey.equals(itemKey))).go();
-  }
+    )..where((t) => t.itemKey.equals(itemKey))).goAndReturn();
+    await trackChanges('history', {
+      for (final row in deleted) row.itemKey: row.updatedAt,
+    }, []);
+  });
 
   Future<void> clearWatchHistory() {
-    return delete(watchProgress).go();
+    return transaction(() async {
+      final rows = await delete(watchProgress).goAndReturn();
+      await trackChanges('history', {
+        for (final row in rows) row.itemKey: row.updatedAt,
+      }, []);
+    });
   }
 }

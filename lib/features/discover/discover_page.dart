@@ -6,8 +6,10 @@ import 'package:material_ui/material_ui.dart';
 import '../../app/app_shell.dart';
 import '../../app/app_state.dart';
 import '../../app/theme.dart';
+import '../../core/network/bounded_http.dart';
 import '../../protocols/maccms/cinema_aggregator.dart';
 import '../../protocols/maccms/maccms_client.dart';
+import '../../protocols/metadata/tmdb_client.dart';
 import '../../shared/widgets/catalog.dart';
 import '../../shared/widgets/expressive_buttons.dart';
 import '../../shared/widgets/moon_scene.dart';
@@ -32,11 +34,96 @@ class _DiscoverPageState extends ConsumerState<DiscoverPage> {
     final GemiNekoChannel channel = ref.watch(activeChannelProvider);
     final bool wide = MediaQuery.sizeOf(context).width >= 840;
     final bool empty = sites.isEmpty;
+    final bool hasTmdbKey =
+        ref.watch(secretsProvider).value?.tmdbApiKey.trim().isNotEmpty == true;
+    final bool showTmdb = channel == GemiNekoChannel.cinema && hasTmdbKey;
     final history = ref.watch(watchHistoryProvider);
     final TextTheme text = Theme.of(context).textTheme;
 
     return LayoutBuilder(
       builder: (context, box) {
+        final double bottom = wide ? 32 : 110;
+        if (!empty || channel == GemiNekoChannel.anime || hasTmdbKey) {
+          return Align(
+            alignment: Alignment.topCenter,
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: 1260),
+              child: CustomScrollView(
+                slivers: [
+                  SliverPadding(
+                    padding: const EdgeInsets.fromLTRB(
+                      16,
+                      kGemiNekoHeaderHeight + 12,
+                      16,
+                      0,
+                    ),
+                    sliver: SliverToBoxAdapter(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          if (!empty) _toolbar(context, enabled, current, wide),
+                          if (history.isNotEmpty) ...[
+                            Text('继续观看', style: text.titleLarge),
+                            SizedBox(
+                              height: 96,
+                              child: ListView.builder(
+                                scrollDirection: Axis.horizontal,
+                                itemCount: history.length,
+                                itemBuilder: (_, i) => SizedBox(
+                                  width: 258,
+                                  child: ResumeTile(history[i]),
+                                ),
+                              ),
+                            ),
+                          ],
+                          if (channel == GemiNekoChannel.anime)
+                            const _AnimeSchedule()
+                          else if (!hasTmdbKey)
+                            Row(
+                              children: [
+                                Expanded(
+                                  child: Text(
+                                    '配置 TMDB 凭据，解锁全球电影与剧集片库',
+                                    style: text.bodySmall,
+                                  ),
+                                ),
+                                TextButton(
+                                  onPressed: () => context.go('/settings'),
+                                  child: const Text('前往设置'),
+                                ),
+                              ],
+                            ),
+                          if (empty)
+                            TextButton.icon(
+                              onPressed: () => showSourceImportSheet(context),
+                              icon: const Icon(Icons.add),
+                              label: const Text('导入外部片源'),
+                            ),
+                          const SizedBox(height: 8),
+                        ],
+                      ),
+                    ),
+                  ),
+                  if (showTmdb)
+                    const SliverPadding(
+                      padding: EdgeInsets.fromLTRB(16, 0, 16, 20),
+                      sliver: _TmdbCatalog(),
+                    ),
+                  if (current != null)
+                    ..._buildLatestSlivers(
+                      context,
+                      ref,
+                      channel,
+                      bottom,
+                      showTmdb,
+                    )
+                  else
+                    SliverToBoxAdapter(child: SizedBox(height: bottom)),
+                ],
+              ),
+            ),
+          );
+        }
         final Widget scene = SizedBox(
           height: (box.maxHeight * (wide ? 0.57 : 0.39)).clamp(172, 360),
           width: double.infinity,
@@ -70,96 +157,46 @@ class _DiscoverPageState extends ConsumerState<DiscoverPage> {
             mainAxisSize: MainAxisSize.min,
             children: [
               Text(
-                empty ? '从这里开始观影' : '${channel.label}频道',
+                '从这里开始观影',
                 textAlign: TextAlign.center,
                 style: text.headlineMedium?.copyWith(
                   fontWeight: FontWeight.w800,
                 ),
               ),
               const SizedBox(height: 10),
-              if (empty) ...[
-                const Text('零内置源 · 纯本地客户端'),
-                const SizedBox(height: 24),
-                SquishPlayButton(
-                  '导入外部片源',
-                  icon: Icons.add_rounded,
-                  onPressed: () => showSourceImportSheet(context),
-                ),
-                const SizedBox(height: 18),
-                Wrap(
-                  spacing: 6,
-                  runSpacing: 6,
-                  alignment: WrapAlignment.center,
-                  children: [
-                    for (final String format in [
-                      'MoonTV',
-                      'TVBox',
-                      'LibreTV',
-                      'Base58',
-                    ])
-                      Container(
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 10,
-                          vertical: 5,
-                        ),
-                        decoration: BoxDecoration(
-                          color: context.gemiColors.subtleSurface,
-                          borderRadius: BorderRadius.circular(18),
-                        ),
-                        child: Text(format, style: text.labelMedium),
+
+              const Text('零内置源 · 纯本地客户端'),
+              const SizedBox(height: 24),
+              SquishPlayButton(
+                '导入外部片源',
+                icon: Icons.add_rounded,
+                onPressed: () => showSourceImportSheet(context),
+              ),
+              const SizedBox(height: 18),
+              Wrap(
+                spacing: 6,
+                runSpacing: 6,
+                alignment: WrapAlignment.center,
+                children: [
+                  for (final String format in [
+                    'MoonTV',
+                    'TVBox',
+                    'LibreTV',
+                    'Base58',
+                  ])
+                    Container(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 10,
+                        vertical: 5,
                       ),
-                  ],
-                ),
-              ] else ...[
-                Card(
-                  child: ListTile(
-                    leading: const Icon(Icons.dns_outlined),
-                    title: Text(
-                      current?.site.name ?? '所有片源已停用',
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
+                      decoration: BoxDecoration(
+                        color: context.gemiColors.subtleSurface,
+                        borderRadius: BorderRadius.circular(18),
+                      ),
+                      child: Text(format, style: text.labelMedium),
                     ),
-                    subtitle: Text(
-                      '外部片源 · 已启用 ${enabled.length} / ${sites.length}',
-                    ),
-                    trailing: enabled.length > 1
-                        ? IconButton(
-                            tooltip: '切换片源',
-                            icon: const Icon(Icons.swap_horiz_rounded),
-                            onPressed: () => setState(() {
-                              selected =
-                                  enabled[(enabled.indexOf(current!) + 1) %
-                                          enabled.length]
-                                      .site
-                                      .sourceKey;
-                            }),
-                          )
-                        : null,
-                    onTap: () => context.go('/settings'),
-                  ),
-                ),
-                const SizedBox(height: 14),
-                Wrap(
-                  alignment: WrapAlignment.center,
-                  crossAxisAlignment: WrapCrossAlignment.center,
-                  children: [
-                    FilledButton(
-                      onPressed: () =>
-                          context.go('/browse', extra: current?.site.sourceKey),
-                      child: const Text('进入片库'),
-                    ),
-                    TextButton(
-                      onPressed: () => context.go('/settings'),
-                      child: const Text('管理片源'),
-                    ),
-                    IconButton(
-                      tooltip: '导入订阅',
-                      onPressed: () => showSourceImportSheet(context),
-                      icon: const Icon(Icons.add_circle_outline),
-                    ),
-                  ],
-                ),
-              ],
+                ],
+              ),
               const SizedBox(height: 24),
               TextButton.icon(
                 onPressed: () => context.push('/player'),
@@ -169,60 +206,14 @@ class _DiscoverPageState extends ConsumerState<DiscoverPage> {
             ],
           ),
         );
-        final double bottom = wide ? 32 : 110;
-        if (!empty) {
-          return Align(
-            alignment: Alignment.topCenter,
-            child: ConstrainedBox(
-              constraints: const BoxConstraints(maxWidth: 1260),
-              child: CustomScrollView(
-                slivers: [
-                  SliverPadding(
-                    padding: const EdgeInsets.fromLTRB(
-                      16,
-                      kGemiNekoHeaderHeight + 12,
-                      16,
-                      0,
-                    ),
-                    sliver: SliverToBoxAdapter(
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          if (history.isNotEmpty) ...[
-                            Text('继续观看', style: text.titleLarge),
-                            SizedBox(
-                              height: 96,
-                              child: ListView.builder(
-                                scrollDirection: Axis.horizontal,
-                                itemCount: history.length,
-                                itemBuilder: (_, i) => SizedBox(
-                                  width: 258,
-                                  child: ResumeTile(history[i]),
-                                ),
-                              ),
-                            ),
-                          ],
-                          actions,
-                          const SizedBox(height: 20),
-                        ],
-                      ),
-                    ),
-                  ),
-                  if (current != null)
-                    ..._buildLatestSlivers(context, ref, channel, bottom)
-                  else
-                    SliverToBoxAdapter(child: SizedBox(height: bottom)),
-                ],
-              ),
-            ),
-          );
-        }
         return SingleChildScrollView(
           padding: EdgeInsets.fromLTRB(0, kGemiNekoHeaderHeight, 0, bottom),
           child: ConstrainedBox(
             constraints: BoxConstraints(
-              minHeight: (box.maxHeight - kGemiNekoHeaderHeight - bottom)
-                  .clamp(0, double.infinity),
+              minHeight: (box.maxHeight - kGemiNekoHeaderHeight - bottom).clamp(
+                0,
+                double.infinity,
+              ),
             ),
             child: Center(
               child: ConstrainedBox(
@@ -245,9 +236,79 @@ class _DiscoverPageState extends ConsumerState<DiscoverPage> {
       },
     );
   }
+
+  Widget _toolbar(
+    BuildContext context,
+    List<ManagedSource> enabled,
+    ManagedSource? current,
+    bool wide,
+  ) {
+    final source = Row(
+      children: [
+        Expanded(
+          child: Text(
+            current?.site.name ?? '所有片源已停用',
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: Theme.of(context).textTheme.titleMedium,
+          ),
+        ),
+        if (enabled.length > 1)
+          IconButton(
+            tooltip: '切换片源',
+            icon: const Icon(Icons.swap_horiz_rounded),
+            onPressed: () => setState(() {
+              selected =
+                  enabled[(enabled.indexOf(current!) + 1) % enabled.length]
+                      .site
+                      .sourceKey;
+            }),
+          ),
+        TextButton(
+          onPressed: () => context.go('/settings'),
+          child: const Text('管理片源'),
+        ),
+        IconButton(
+          tooltip: '导入订阅',
+          onPressed: () => showSourceImportSheet(context),
+          icon: const Icon(Icons.add_circle_outline),
+        ),
+      ],
+    );
+    final actions = Wrap(
+      spacing: 8,
+      crossAxisAlignment: WrapCrossAlignment.center,
+      children: [
+        FilledButton.tonal(
+          onPressed: () =>
+              context.go('/browse', extra: current?.site.sourceKey),
+          child: const Text('进入片库'),
+        ),
+        TextButton.icon(
+          onPressed: () => context.push('/player'),
+          icon: const Icon(Icons.play_circle_outline_rounded),
+          label: const Text('体验播放器交互'),
+        ),
+      ],
+    );
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 8),
+      child: wide
+          ? Row(
+              children: [
+                Expanded(child: source),
+                actions,
+              ],
+            )
+          : Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [source, actions],
+            ),
+    );
+  }
 }
 
-typedef _Feed = ({List<VodSummary> items, List<String> errors, int pending});
+typedef _Feed = ({List<VodSummary> items, bool allFailed, int pending});
 
 final _latestProvider = StreamProvider.autoDispose<_Feed>((ref) async* {
   // 测活只改变延迟和状态，无需重新请求海报。
@@ -257,33 +318,49 @@ final _latestProvider = StreamProvider.autoDispose<_Feed>((ref) async* {
           Object.hashAll(sources.where((s) => s.enabled).map((s) => s.site)),
     ),
   );
-  final sites = ref
+  final enabled = ref
       .read(importedSourcesProvider)
       .where((s) => s.enabled)
-      .map((s) => s.site)
       .toList();
+  // 同等测活结果保留导入顺序，未测活排在已知可用源之后。
+  final ranked = enabled.indexed.toList()
+    ..sort((a, b) {
+      final left = a.$2, right = b.$2;
+      if ((left.lastStatus == 'FAILED') != (right.lastStatus == 'FAILED')) {
+        return left.lastStatus == 'FAILED' ? 1 : -1;
+      }
+      final latency = (left.lastLatencyMs ?? 0x7fffffff).compareTo(
+        right.lastLatencyMs ?? 0x7fffffff,
+      );
+      return latency == 0 ? a.$1.compareTo(b.$1) : latency;
+    });
+  final sites = ranked.take(6).map((entry) => entry.$2.site).toList();
   final client = ref.watch(macCmsClientProvider);
   final token = CancelToken();
   ref.onDispose(() => token.cancel());
   final items = <VodSummary>[];
-  final errors = <String>[];
+  bool allFailed = true;
   int pending = sites.length;
-  await for (final result in concurrentSources(sites, (site, t) async {
-    try {
-      final page = await client.fetchLatest(site, cancelToken: t);
-      return (page.items, '');
-    } catch (e) {
-      return (
-        <VodSummary>[],
-        '${site.name} · ${MacCmsClient.safeErrorSummary(e)}',
-      );
+  await for (final result in concurrentSources(
+    sites,
+    (site, t) async {
+      try {
+        return (await client.fetchLatest(site, cancelToken: t)).items;
+      } catch (_) {
+        // 逐源诊断保留在设置页的测活入口。
+        return null;
+      }
+    },
+    maxConcurrency: 6,
+    cancelToken: token,
+  )) {
+    if (result != null) {
+      allFailed = false;
+      items.addAll(result);
     }
-  }, cancelToken: token)) {
-    items.addAll(result.$1);
-    if (result.$2.isNotEmpty) errors.add(result.$2);
     yield (
       items: List<VodSummary>.of(items),
-      errors: List<String>.of(errors),
+      allFailed: allFailed,
       pending: --pending,
     );
   }
@@ -301,6 +378,7 @@ List<Widget> _buildLatestSlivers(
   WidgetRef ref,
   GemiNekoChannel channel,
   double bottom,
+  bool showTmdb,
 ) {
   final aggregator = ref.watch(cinemaAggregatorProvider);
   final AsyncValue<_Feed> asyncFeed = ref.watch(_latestProvider);
@@ -312,22 +390,13 @@ List<Widget> _buildLatestSlivers(
         sliver: const SliverToBoxAdapter(child: LinearProgressIndicator()),
       ),
     ],
-    error: (e, _) => <Widget>[
-      SliverPadding(
-        padding: EdgeInsets.fromLTRB(16, 0, 16, bottom),
-        sliver: SliverToBoxAdapter(
-          child: Recovery(
-            MacCmsClient.safeErrorSummary(e),
-            retry: () => ref.invalidate(_latestProvider),
-          ),
-        ),
-      ),
-    ],
+    error: (_, _) => [SliverToBoxAdapter(child: SizedBox(height: bottom))],
     data: (feed) {
       final all = feed.items.where((v) {
         return channel == GemiNekoChannel.anime
             ? _animeRe.hasMatch(v.typeName)
-            : !_excludedRe.hasMatch(v.typeName) && _cinemaRe.hasMatch(v.typeName);
+            : !_excludedRe.hasMatch(v.typeName) &&
+                  _cinemaRe.hasMatch(v.typeName);
       }).toList();
       final items = aggregator.deduplicateLatest(all);
       return <Widget>[
@@ -340,14 +409,19 @@ List<Widget> _buildLatestSlivers(
                 Text('最近更新', style: Theme.of(context).textTheme.titleLarge),
                 const SizedBox(height: 12),
                 if (feed.pending > 0) const LinearProgressIndicator(),
-                if (feed.errors.isNotEmpty)
-                  Recovery(
-                    feed.errors.join('\n'),
-                    retry: () => ref.invalidate(_latestProvider),
-                    switchSource: () => context.go('/browse'),
-                  ),
-                if (items.isEmpty && feed.pending == 0 && feed.errors.isEmpty)
-                  const Text('当前频道暂无更新，可前往片库浏览全部分类。'),
+                if (items.isEmpty && feed.pending == 0)
+                  if (!feed.allFailed)
+                    const Text('当前频道暂无更新，可前往片库浏览全部分类。')
+                  else if (!showTmdb)
+                    Row(
+                      children: [
+                        const Expanded(child: Text('暂时无法刷新更新')),
+                        TextButton(
+                          onPressed: () => ref.invalidate(_latestProvider),
+                          child: const Text('重试'),
+                        ),
+                      ],
+                    ),
               ],
             ),
           ),
@@ -362,4 +436,496 @@ List<Widget> _buildLatestSlivers(
       ];
     },
   );
+}
+
+class _AnimeSchedule extends ConsumerStatefulWidget {
+  const _AnimeSchedule();
+  @override
+  ConsumerState<_AnimeSchedule> createState() => _AnimeScheduleState();
+}
+
+class _AnimeScheduleState extends ConsumerState<_AnimeSchedule>
+    with WidgetsBindingObserver {
+  DateTime _lastDate = DateTime.now();
+  late int weekday = _lastDate.weekday;
+  bool _userPickedDay = false;
+  int revision = 0;
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addObserver(this);
+  }
+
+  @override
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    super.dispose();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed) {
+      _syncWeekdayIfDateRolled();
+    }
+  }
+
+  void _syncWeekdayIfDateRolled() {
+    final DateTime now = DateTime.now();
+    if (now.year == _lastDate.year &&
+        now.month == _lastDate.month &&
+        now.day == _lastDate.day) {
+      return;
+    }
+    _lastDate = now;
+    if (!_userPickedDay && weekday != now.weekday && mounted) {
+      setState(() => weekday = now.weekday);
+    }
+  }
+
+  void refresh() {
+    _syncWeekdayIfDateRolled();
+    setState(() => revision++);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    _syncWeekdayIfDateRolled();
+    final calendar = ref.watch(calendarProvider(revision));
+    final text = Theme.of(context).textTheme;
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 24),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Expanded(
+                child: Text(
+                  '每日新番时刻表',
+                  style: text.titleLarge?.copyWith(fontWeight: FontWeight.w800),
+                ),
+              ),
+              Text('Bangumi', style: text.labelSmall),
+              IconButton(
+                tooltip: '刷新时刻表',
+                onPressed: calendar.isLoading ? null : refresh,
+                icon: const Icon(Icons.refresh_rounded),
+              ),
+            ],
+          ),
+          SpringSegments(
+            labels: const ['周一', '周二', '周三', '周四', '周五', '周六', '周日'],
+            index: weekday - 1,
+            onChanged: (i) => setState(() {
+              _userPickedDay = true;
+              weekday = i + 1;
+            }),
+          ),
+          const SizedBox(height: 14),
+          calendar.when(
+            loading: () => const LinearProgressIndicator(),
+            error: (e, _) => Row(
+              children: [
+                Expanded(
+                  child: Text(switch (e) {
+                    FormatException() => e.message,
+                    NetworkFailure() => e.message,
+                    _ => '无法读取新番时刻表，请重试',
+                  }, style: text.bodySmall),
+                ),
+                TextButton(onPressed: refresh, child: const Text('重试')),
+              ],
+            ),
+            data: (result) {
+              final items = result.data[weekday]!;
+              return Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  if (result.stale)
+                    const Padding(
+                      padding: EdgeInsets.only(bottom: 8),
+                      child: Text('暂时无法更新，正在显示上次缓存的时刻表'),
+                    ),
+                  if (items.isEmpty)
+                    const Text('这一天暂无新番排期')
+                  else
+                    SizedBox(
+                      height: 180 + MediaQuery.textScalerOf(context).scale(44),
+                      child: ListView.separated(
+                        key: ValueKey(weekday),
+                        scrollDirection: Axis.horizontal,
+                        itemCount: items.length,
+                        separatorBuilder: (_, _) => const SizedBox(width: 12),
+                        itemBuilder: (context, i) {
+                          final item = items[i];
+                          return SizedBox(
+                            width: 112,
+                            child: InkWell(
+                              borderRadius: BorderRadius.circular(18),
+                              onTap: () =>
+                                  GemiNekoShell.searchOf(context)
+                                      .openWithQuery(item.title),
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  Stack(
+                                    children: [
+                                      Cover(item.posterUrl),
+                                      if ((item.score ?? 0) > 0)
+                                        Positioned(
+                                          bottom: 8,
+                                          right: 8,
+                                          child: DecoratedBox(
+                                            decoration: BoxDecoration(
+                                              color: Colors.black87,
+                                              borderRadius:
+                                                  BorderRadius.circular(14),
+                                            ),
+                                            child: Padding(
+                                              padding:
+                                                  const EdgeInsets.symmetric(
+                                                    horizontal: 8,
+                                                    vertical: 3,
+                                                  ),
+                                              child: Text(
+                                                '★ ${item.score!.toStringAsFixed(1)}',
+                                                style: const TextStyle(
+                                                  color: Color(0xffffda84),
+                                                  fontSize: 12,
+                                                  fontWeight: FontWeight.w700,
+                                                ),
+                                              ),
+                                            ),
+                                          ),
+                                        ),
+                                    ],
+                                  ),
+                                  const SizedBox(height: 8),
+                                  Expanded(
+                                    child: Text(
+                                      item.title,
+                                      maxLines: 2,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: text.titleSmall?.copyWith(
+                                        fontWeight: FontWeight.w700,
+                                      ),
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
+                          );
+                        },
+                      ),
+                    ),
+                ],
+              );
+            },
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _TmdbCatalog extends ConsumerStatefulWidget {
+  const _TmdbCatalog();
+
+  @override
+  ConsumerState<_TmdbCatalog> createState() => _TmdbCatalogState();
+}
+
+class _TmdbCatalogState extends ConsumerState<_TmdbCatalog> {
+  String type = 'movie', feed = 'trending', sort = 'popularity';
+  int? genreId;
+  int page = 1, revision = 0;
+  // 仅在点击“加载更多”时保存前页，当前页由 Riverpod 负责取消、重试和更新。
+  final previous = <int, TmdbCatalogItem>{};
+  bool previousStale = false;
+
+  void reset({bool refresh = false}) {
+    page = 1;
+    previous.clear();
+    previousStale = false;
+    revision = refresh ? revision + 1 : 0;
+  }
+
+  void refresh() {
+    ref.invalidate(tmdbGenresProvider(type));
+    setState(() => reset(refresh: true));
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final tv = type == 'tv';
+    final genres = ref.watch(tmdbGenresProvider(type));
+    final names = {
+      for (final genre in genres.value ?? const <TmdbGenre>[])
+        genre.id: genre.name,
+    };
+    final provider = tmdbCatalogProvider(
+      TmdbCatalogQuery(
+        type: type,
+        feed: genreId == null ? feed : 'discover',
+        genreId: genreId,
+        sort: sort,
+        page: page,
+        revision: revision,
+      ),
+    );
+    final catalog = ref.watch(provider);
+    final result = catalog.asData?.value;
+    final merged = {
+      ...previous,
+      for (final item in result?.data.items ?? const <TmdbCatalogItem>[])
+        item.id: item,
+    };
+    final items = merged.values.toList();
+    final text = Theme.of(context).textTheme;
+    final stale = previousStale || result?.stale == true;
+    return SliverMainAxisGroup(
+      slivers: [
+        SliverToBoxAdapter(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Row(
+                children: [
+                  Expanded(
+                    child: Text(
+                      'TMDB 影片库',
+                      style: text.titleLarge?.copyWith(
+                        fontWeight: FontWeight.w800,
+                      ),
+                    ),
+                  ),
+                  Text('TMDB', style: text.labelSmall),
+                  IconButton(
+                    tooltip: '刷新影片库',
+                    onPressed: catalog.isLoading ? null : refresh,
+                    icon: const Icon(Icons.refresh_rounded),
+                  ),
+                ],
+              ),
+              SpringSegments(
+                labels: const ['电影', '剧集'],
+                index: tv ? 1 : 0,
+                onChanged: (i) => setState(() {
+                  type = i == 0 ? 'movie' : 'tv';
+                  feed = 'trending';
+                  genreId = null;
+                  sort = 'popularity';
+                  reset();
+                }),
+              ),
+              const SizedBox(height: 6),
+              _chips<String>(
+                {
+                  'trending': '本周热门',
+                  if (tv) 'on_the_air': '正在热播' else 'now_playing': '院线热映',
+                  'top_rated': '高分口碑',
+                },
+                genreId == null ? feed : null,
+                (value) => setState(() {
+                  feed = value;
+                  genreId = null;
+                  sort = 'popularity';
+                  reset();
+                }),
+              ),
+              if (names.isNotEmpty)
+                _chips<int?>(
+                  {null: '全部', ...names},
+                  genreId,
+                  (value) => setState(() {
+                    genreId = value;
+                    sort = 'popularity';
+                    reset();
+                  }),
+                ),
+              if (genreId != null)
+                _chips<String>(
+                  const {'popularity': '热门', 'rating': '高分', 'date': '最新'},
+                  sort,
+                  (value) => setState(() {
+                    sort = value;
+                    reset();
+                  }),
+                ),
+              if (genres.hasError && !catalog.hasError && !catalog.isLoading)
+                _failure(
+                  genres.error,
+                  () => ref.invalidate(tmdbGenresProvider(type)),
+                  genre: true,
+                ),
+              if (stale) Text('暂时无法更新，正在显示上次缓存的影片', style: text.bodySmall),
+              const SizedBox(height: 10),
+            ],
+          ),
+        ),
+        if (items.isNotEmpty)
+          AdaptivePosterGrid(
+            itemCount: items.length,
+            itemBuilder: (_, i) => _TmdbPoster(items[i], names),
+          ),
+        SliverToBoxAdapter(
+          child: catalog.when(
+            skipLoadingOnRefresh: false,
+            loading: () => const LinearProgressIndicator(),
+            error: (error, _) => _failure(error, () {
+              ref.invalidate(provider);
+              if (genres.hasError) ref.invalidate(tmdbGenresProvider(type));
+            }),
+            data: (value) {
+              if (page < value.data.totalPages && page < 500) {
+                return Center(
+                  child: TextButton(
+                    onPressed: () => setState(() {
+                      previous.addAll(merged);
+                      previousStale = stale;
+                      page++;
+                    }),
+                    child: const Text('加载更多'),
+                  ),
+                );
+              }
+              return items.isEmpty
+                  ? const Text('暂无匹配影片')
+                  : const SizedBox.shrink();
+            },
+          ),
+        ),
+      ],
+    );
+  }
+
+  Widget _failure(Object? error, VoidCallback retry, {bool genre = false}) {
+    final auth =
+        error is NetworkFailure &&
+        (error.statusCode == 401 || error.statusCode == 403);
+    return Row(
+      children: [
+        Expanded(
+          child: Text(
+            auth ? 'TMDB 凭据无效' : (genre ? '暂时无法加载题材' : '暂时无法加载影片'),
+            style: Theme.of(context).textTheme.bodySmall,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+          ),
+        ),
+        TextButton(onPressed: retry, child: const Text('重试')),
+        TextButton(
+          onPressed: () => context.go('/settings'),
+          child: const Text('前往设置'),
+        ),
+      ],
+    );
+  }
+
+  Widget _chips<T>(
+    Map<T, String> options,
+    T? selected,
+    ValueChanged<T> onChanged,
+  ) {
+    return SingleChildScrollView(
+      scrollDirection: Axis.horizontal,
+      child: Row(
+        children: [
+          for (final entry in options.entries)
+            Padding(
+              padding: const EdgeInsets.only(right: 6),
+              child: ChoiceChip(
+                showCheckmark: false,
+                visualDensity: VisualDensity.compact,
+                shape: const StadiumBorder(),
+                label: Text(entry.value),
+                selected: entry.key == selected,
+                onSelected: (active) {
+                  if (active) onChanged(entry.key);
+                },
+              ),
+            ),
+        ],
+      ),
+    );
+  }
+}
+
+class _TmdbPoster extends StatelessWidget {
+  const _TmdbPoster(this.item, this.names);
+  final TmdbCatalogItem item;
+  final Map<int, String> names;
+
+  @override
+  Widget build(BuildContext context) {
+    final type = item.mediaType == 'tv' ? '剧集' : '电影';
+    final genres = item.genreIds
+        .map((id) => names[id])
+        .whereType<String>()
+        .take(2);
+    final subtitle = [
+      if (genres.isEmpty) type else ...genres,
+      if (item.year.isNotEmpty) item.year,
+    ].join(' · ');
+    Widget badge(String label) => DecoratedBox(
+      decoration: BoxDecoration(
+        color: Colors.black87,
+        borderRadius: BorderRadius.circular(12),
+      ),
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 3),
+        child: Text(
+          label,
+          style: const TextStyle(
+            color: Colors.white,
+            fontSize: 12,
+            fontWeight: FontWeight.w700,
+          ),
+        ),
+      ),
+    );
+    return InkWell(
+      borderRadius: BorderRadius.circular(18),
+      onTap: () => GemiNekoShell.searchOf(context).openWithQuery(item.title),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Stack(
+            children: [
+              Cover(item.posterUrl),
+              Positioned(
+                left: 8,
+                top: 8,
+                child: badge(item.year.isEmpty ? type : item.year),
+              ),
+              if (item.voteAverage > 0)
+                Positioned(
+                  right: 8,
+                  bottom: 8,
+                  child: badge('★ ${item.voteAverage.toStringAsFixed(1)}'),
+                ),
+            ],
+          ),
+          const SizedBox(height: 6),
+          Flexible(
+            child: Text(
+              item.title,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: const TextStyle(fontWeight: FontWeight.w700),
+            ),
+          ),
+          Flexible(
+            child: Text(
+              subtitle,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: Theme.of(context).textTheme.bodySmall,
+            ),
+          ),
+        ],
+      ),
+    );
+  }
 }

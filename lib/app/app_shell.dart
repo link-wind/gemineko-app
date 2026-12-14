@@ -17,6 +17,10 @@ const double kGemiNekoHeaderHeight = 72;
 class GemiNekoShell extends ConsumerStatefulWidget {
   const GemiNekoShell({super.key, required this.navigationShell});
   final StatefulNavigationShell navigationShell;
+
+  static MorphingTopSearchController searchOf(BuildContext context) =>
+      context.findAncestorStateOfType<_GemiNekoShellState>()!.search;
+
   @override
   ConsumerState<GemiNekoShell> createState() => _GemiNekoShellState();
 }
@@ -240,9 +244,8 @@ class _Header extends StatelessWidget {
                 IgnorePointer(
                   child: Text(
                     const ['', '片库索引', '我的片架', '设置'][index],
-                    style: Theme.of(context).textTheme.headlineSmall?.copyWith(
-                      fontWeight: FontWeight.w800,
-                    ),
+                    style: Theme.of(context).textTheme.headlineSmall
+                        ?.copyWith(fontWeight: FontWeight.w800),
                   ),
                 ),
             ],

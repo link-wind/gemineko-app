@@ -3,7 +3,9 @@ import 'dart:convert';
 import '../../app/theme.dart';
 import '../../core/network/dio_factory.dart';
 import '../../protocols/maccms/maccms_client.dart';
+import '../../protocols/maccms/subscription_parser.dart';
 import '../db/app_database.dart';
+import '../sync/tombstones.dart';
 
 class PlayerAndNetworkPrefs {
   const PlayerAndNetworkPrefs({
@@ -62,19 +64,72 @@ class LocalBackup {
     );
   }
 
-  Future<void> restore(AppDatabase db) => db.transaction(() async {
-    await db.putSetting('theme', jsonEncode(LocalBackupCodec.themeJson(theme)));
+  Future<void> restore(
+    AppDatabase db, {
+    int? themeUpdatedAt,
+    int? playerUpdatedAt,
+    Tombstones? tombstones,
+    SourceAliases? sourceAliases,
+  }) => db.transaction(() async {
+    var restoredSources = sources;
+    var restoredFavorites = favorites;
+    var restoredHistory = history;
+    if (tombstones != null) {
+      await db.putSetting(tombstoneKey, jsonEncode(tombstones));
+    } else {
+      // 手工覆盖导入只为消失的记录创建墓碑，保留项清除旧墓碑。
+      final previous = await LocalBackup.read(db);
+      final sourcesTimes = await db.trackChanges('sources', {
+        for (final s in previous.sources) s.sourceKey: s.updatedAt,
+      }, sources.map((s) => s.sourceKey));
+      restoredSources = [
+        for (final r in sources)
+          if ((sourcesTimes[r.sourceKey] ?? -1) > r.updatedAt)
+            r.copyWith(updatedAt: sourcesTimes[r.sourceKey])
+          else
+            r,
+      ];
+      final favoritesTimes = await db.trackChanges('favorites', {
+        for (final f in previous.favorites) f.itemKey: f.updatedAt,
+      }, favorites.map((f) => f.itemKey));
+      restoredFavorites = [
+        for (final r in favorites)
+          if ((favoritesTimes[r.itemKey] ?? -1) > r.updatedAt)
+            r.copyWith(updatedAt: favoritesTimes[r.itemKey])
+          else
+            r,
+      ];
+      final historyTimes = await db.trackChanges('history', {
+        for (final h in previous.history) h.itemKey: h.updatedAt,
+      }, history.map((h) => h.itemKey));
+      restoredHistory = [
+        for (final r in history)
+          if ((historyTimes[r.itemKey] ?? -1) > r.updatedAt)
+            r.copyWith(updatedAt: historyTimes[r.itemKey])
+          else
+            r,
+      ];
+    }
+    if (sourceAliases != null) {
+      await db.putSetting(sourceAliasKey, encodeSourceAliases(sourceAliases));
+    }
+    await db.putSetting(
+      'theme',
+      jsonEncode(LocalBackupCodec.themeJson(theme)),
+      updatedAt: themeUpdatedAt,
+    );
     await db.putSetting(
       'player',
       jsonEncode(LocalBackupCodec.playerJson(prefs)),
+      updatedAt: playerUpdatedAt,
     );
     await db.delete(db.sources).go();
     await db.delete(db.favorites).go();
-    await db.clearWatchHistory();
+    await db.delete(db.watchProgress).go();
     await db.batch((batch) {
-      batch.insertAll(db.sources, sources);
-      batch.insertAll(db.favorites, favorites);
-      batch.insertAll(db.watchProgress, history);
+      batch.insertAll(db.sources, restoredSources);
+      batch.insertAll(db.favorites, restoredFavorites);
+      batch.insertAll(db.watchProgress, restoredHistory);
     });
   });
 }
@@ -98,14 +153,16 @@ abstract final class LocalBackupCodec {
     'skipIntroSeconds': p.skipIntroSeconds,
   };
 
-  static String exportJson(LocalBackup data) => jsonEncode({
+  static String exportJson(LocalBackup data) => jsonEncode(toMap(data));
+
+  static Map<String, dynamic> toMap(LocalBackup data) => {
     'version': 1,
     'theme': themeJson(data.theme),
     'player': playerJson(data.prefs),
     'sources': data.sources.map((s) => s.toJson()).toList(),
     'favorites': data.favorites.map((f) => f.toJson()).toList(),
     'history': data.history.map((h) => h.toJson()).toList(),
-  });
+  };
 
   static GemiNekoThemeConfig _theme(_Json m) {
     final preset = m['presetId'] as String;
@@ -182,6 +239,9 @@ abstract final class LocalBackupCodec {
         for (final raw in root[key] as List) {
           field = '$key 第 ${result.length + 1} 项';
           final row = parse(raw);
+          if ((raw['updatedAt'] as int) < 0) {
+            throw FormatException('$field 时间无效');
+          }
           if (!seen.add(id(row))) throw FormatException('$field 标识重复');
           result.add(row);
         }
@@ -191,11 +251,13 @@ abstract final class LocalBackupCodec {
       final keys = RegExp(r'^[a-zA-Z0-9_-]+$');
       final urls = <String>{};
       final sources = rows<Source>('sources', Source.fromJson, (s) {
+        final String normApi = SubscriptionParser.normalizeSourceApiUrl(s.apiUrl);
         if (!keys.hasMatch(s.sourceKey) ||
             s.name.trim().isEmpty ||
             s.protocol != 'maccms' ||
             MacCmsClient.sanitizeHttpUrl(s.apiUrl).isEmpty ||
-            !urls.add(s.apiUrl.toLowerCase()) ||
+            normApi.isEmpty ||
+            !urls.add(normApi) ||
             s.detailUrl.isNotEmpty &&
                 MacCmsClient.sanitizeHttpUrl(s.detailUrl).isEmpty) {
           throw FormatException('$field 片源标识、名称或地址无效或重复');

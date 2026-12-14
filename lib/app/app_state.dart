@@ -8,11 +8,15 @@ import 'package:material_ui/material_ui.dart';
 import '../core/hls/hls_local_proxy.dart';
 import '../core/network/dio_factory.dart';
 import '../data/backup/local_backup.dart';
+import '../data/cache/meta_cache_repository.dart';
 import '../data/db/app_database.dart';
+import '../data/sync/webdav_sync.dart';
 import '../features/player/playback_engine.dart';
 import '../protocols/maccms/cinema_aggregator.dart';
 import '../protocols/maccms/maccms_client.dart';
 import '../protocols/maccms/subscription_parser.dart';
+import '../protocols/metadata/bangumi_client.dart';
+import '../protocols/metadata/tmdb_client.dart';
 import 'theme.dart';
 
 export '../data/backup/local_backup.dart' show PlayerAndNetworkPrefs;
@@ -38,12 +42,14 @@ class ManagedSource {
     this.lastLatencyMs,
     this.lastStatus = '',
     this.lastError = '',
+    this.updatedAt,
   });
 
   final ParsedSourceSite site;
   final bool enabled;
   final int? lastLatencyMs;
   final String lastStatus, lastError;
+  final int? updatedAt;
   factory ManagedSource.fromRow(Source row) => ManagedSource(
     site: ParsedSourceSite(
       sourceKey: row.sourceKey,
@@ -56,8 +62,9 @@ class ManagedSource {
     lastStatus: row.lastStatus,
     lastError: row.lastError,
     lastLatencyMs: row.lastLatencyMs,
+    updatedAt: row.updatedAt,
   );
-  Source toRow(int priority) => Source(
+  Source toRow(int priority, {bool touchUpdatedAt = true}) => Source(
     sourceKey: site.sourceKey,
     name: site.name,
     apiUrl: site.apiUrl,
@@ -70,7 +77,9 @@ class ManagedSource {
     lastStatus: lastStatus,
     lastError: lastError,
     lastLatencyMs: lastLatencyMs,
-    updatedAt: DateTime.now().millisecondsSinceEpoch,
+    updatedAt: touchUpdatedAt
+        ? DateTime.now().millisecondsSinceEpoch
+        : (updatedAt ?? DateTime.now().millisecondsSinceEpoch),
   );
 
   ManagedSource copyWith({
@@ -79,6 +88,7 @@ class ManagedSource {
     int? lastLatencyMs,
     String? lastError,
     String? lastStatus,
+    int? updatedAt,
   }) {
     return ManagedSource(
       site: site ?? this.site,
@@ -86,6 +96,7 @@ class ManagedSource {
       lastLatencyMs: lastLatencyMs ?? this.lastLatencyMs,
       lastError: lastError ?? this.lastError,
       lastStatus: lastStatus ?? this.lastStatus,
+      updatedAt: updatedAt ?? this.updatedAt,
     );
   }
 }
@@ -190,11 +201,16 @@ class ImportedSourcesController extends Notifier<List<ManagedSource>> {
   }
 
   void _save(List<ManagedSource> value) {
+    final previous = state.toSet();
+    final unchanged = {
+      for (final s in value)
+        if (previous.contains(s)) s.site.sourceKey,
+    };
     state = value;
     final rows = [
       for (final (i, s) in value.indexed) s.toRow(i).toCompanion(false),
     ];
-    _write(ref, (db) => db.replaceAllSources(rows));
+    _write(ref, (db) => db.replaceAllSources(rows, unchanged: unchanged));
   }
 
   Future<void> checkAllSources() async {
@@ -222,10 +238,16 @@ class ImportedSourcesController extends Notifier<List<ManagedSource>> {
             lastLatencyMs: result.latencyMs,
           );
           state = List.unmodifiable([...state]..[i] = updated);
-          final row = updated.toRow(i);
-          _write(ref, (db) async {
-            await db.update(db.sources).replace(row);
-          });
+          // 测活只写诊断状态，不刷新 updatedAt，避免跨端同步时误覆盖远端编辑或复活已删片源。
+          _write(
+            ref,
+            (db) => db.updateSourceHealth(
+              sourceKey: updated.site.sourceKey,
+              lastStatus: updated.lastStatus,
+              lastError: updated.lastError,
+              lastLatencyMs: updated.lastLatencyMs,
+            ),
+          );
         }
         progress.update(++done, sites.length);
       }
@@ -297,8 +319,8 @@ class ImportedSourcesController extends Notifier<List<ManagedSource>> {
   }
 
   static String _normalizeApiUrl(String apiUrl) {
-    final String trimmed = apiUrl.trim();
-    return (Uri.tryParse(trimmed)?.toString() ?? trimmed).toLowerCase();
+    final String norm = SubscriptionParser.normalizeSourceApiUrl(apiUrl);
+    return norm.isEmpty ? apiUrl.trim() : norm;
   }
 
   void toggleEnabled(String sourceKey) {
@@ -421,10 +443,12 @@ final cinemaAggregatorProvider = Provider(
   (ref) => CinemaAggregator(ref.watch(macCmsClientProvider)),
 );
 final metadataDioProvider = Provider<Dio>((ref) {
-  final prefs = ref.watch(playerPrefsProvider);
-  final dio = DioFactory.create(
-    proxyUrl: prefs.proxySplitEnabled ? prefs.metadataProxyUrl : null,
+  final proxy = ref.watch(
+    playerPrefsProvider.select(
+      (prefs) => prefs.proxySplitEnabled ? prefs.metadataProxyUrl : null,
+    ),
   );
+  final dio = DioFactory.create(proxyUrl: proxy);
   ref.onDispose(() => dio.close(force: true));
   return dio;
 });
@@ -574,3 +598,138 @@ final hlsLocalProxyProvider = Provider.autoDispose<HlsLocalProxy>((ref) {
 final playbackEngineFactoryProvider = Provider<PlaybackEngine Function()>(
   (ref) => MediaKitPlaybackEngine.new,
 );
+
+final secretsProvider = FutureProvider<LocalSecrets>((ref) {
+  final db = ref.watch(appDatabaseProvider);
+  return db.enqueue(() => LocalSecrets.read(db));
+}, retry: (_, _) => null);
+
+final webDavSettingsProvider = FutureProvider<WebDavSettings>((ref) {
+  final db = ref.watch(appDatabaseProvider);
+  return db.enqueue(() => WebDavSettings.read(db));
+}, retry: (_, _) => null);
+
+final webDavDioProvider = Provider<Dio>((ref) {
+  final dio = DioFactory.create();
+  ref.onDispose(() => dio.close(force: true));
+  return dio;
+});
+
+final metaCacheProvider = Provider(
+  (ref) => MetaCacheRepository(ref.watch(appDatabaseProvider)),
+);
+
+final calendarProvider = FutureProvider.autoDispose
+    .family<CacheResult<AnimeCalendar>, int>((ref, refresh) {
+      final client = BangumiClient(dio: ref.watch(metadataDioProvider));
+      final token = CancelToken();
+      ref.onDispose(token.cancel);
+      return ref
+          .watch(metaCacheProvider)
+          .getOrFetch(
+            cacheKey: 'bangumi:calendar:v1',
+            ttl: const Duration(hours: 6),
+            staleTtl: const Duration(days: 7),
+            forceRefresh: refresh > 0,
+            fetcher: () => client.fetchCalendar(cancelToken: token),
+            parse: BangumiClient.parse,
+          );
+    }, retry: (_, _) => null);
+
+final tmdbProvider = FutureProvider.autoDispose
+    .family<TmdbEnrichment?, (String, String)>((ref, item) async {
+      final key = ref.watch(secretsProvider).value?.tmdbApiKey.trim() ?? '';
+      if (key.isEmpty) return null;
+      final client = TmdbClient(dio: ref.watch(metadataDioProvider));
+      final token = CancelToken();
+      ref.onDispose(token.cancel);
+      final result = await ref
+          .watch(metaCacheProvider)
+          .getOrFetch(
+            cacheKey: 'tmdb:multi:v1:${jsonEncode([item.$1, item.$2])}',
+            ttl: const Duration(days: 7),
+            staleTtl: const Duration(days: 30),
+            fetcher: () =>
+                client.search(item.$1, apiKey: key, cancelToken: token),
+            parse: (raw) => TmdbClient.parse(raw, item.$1, item.$2),
+          );
+      return result.data;
+    }, retry: (_, _) => null);
+
+class TmdbCatalogQuery {
+  const TmdbCatalogQuery({
+    required this.type,
+    this.feed = 'trending',
+    this.genreId,
+    this.year,
+    this.sort = 'popularity',
+    this.page = 1,
+    this.revision = 0,
+  });
+  final String type, feed, sort;
+  final int? genreId, year;
+  final int page, revision;
+
+  // 刷新次数只区分 Riverpod 请求，磁盘上同一页始终覆盖原记录。
+  String get cacheKey =>
+      'tmdb:catalog:v1:${jsonEncode([type, feed, genreId, year, sort, page])}';
+  @override
+  bool operator ==(Object other) =>
+      other is TmdbCatalogQuery &&
+      type == other.type &&
+      feed == other.feed &&
+      genreId == other.genreId &&
+      year == other.year &&
+      sort == other.sort &&
+      page == other.page &&
+      revision == other.revision;
+  @override
+  int get hashCode =>
+      Object.hash(type, feed, genreId, year, sort, page, revision);
+}
+
+final tmdbGenresProvider = FutureProvider.autoDispose
+    .family<List<TmdbGenre>, String>((ref, type) async {
+      final cache = ref.watch(metaCacheProvider);
+      final client = TmdbClient(dio: ref.watch(metadataDioProvider));
+      final token = CancelToken();
+      ref.onDispose(token.cancel);
+      final key = (await ref.watch(secretsProvider.future)).tmdbApiKey;
+      TmdbClient.classifyCredential(key);
+      final result = await cache.getOrFetch(
+        cacheKey: 'tmdb:genres:v1:$type',
+        ttl: const Duration(hours: 24),
+        staleTtl: const Duration(days: 7),
+        fetcher: () =>
+            client.fetchGenres(apiKey: key, type: type, cancelToken: token),
+        parse: TmdbClient.parseGenres,
+      );
+      return result.data;
+    }, retry: (_, _) => null);
+
+final tmdbCatalogProvider = FutureProvider.autoDispose
+    .family<CacheResult<TmdbCatalogPage>, TmdbCatalogQuery>((ref, query) async {
+      final cache = ref.watch(metaCacheProvider);
+      final client = TmdbClient(dio: ref.watch(metadataDioProvider));
+      final token = CancelToken();
+      ref.onDispose(token.cancel);
+      final key = (await ref.watch(secretsProvider.future)).tmdbApiKey;
+      TmdbClient.classifyCredential(key);
+      return cache.getOrFetch(
+        cacheKey: query.cacheKey,
+        ttl: const Duration(minutes: 30),
+        staleTtl: const Duration(days: 7),
+        forceRefresh: query.revision > 0,
+        fetcher: () => client.fetchCatalog(
+          apiKey: key,
+          type: query.type,
+          feed: query.feed,
+          genreId: query.genreId,
+          year: query.year,
+          sort: query.sort,
+          page: query.page,
+          cancelToken: token,
+        ),
+        parse: (raw) => TmdbClient.parseCatalog(raw, query.type),
+      );
+    }, retry: (_, _) => null);

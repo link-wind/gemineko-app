@@ -52,23 +52,47 @@ class _GemiNekoAppState extends ConsumerState<GemiNekoApp> {
         ref.watch(themeConfigProvider),
         activeChannel: ref.watch(activeChannelProvider),
       ),
-      builder: (context, child) => data.when(
-        skipLoadingOnRefresh: false,
-        data: (_) => ThemeWaveOverlay(child: child!),
-        loading: () =>
-            const Scaffold(body: Center(child: CircularProgressIndicator())),
-        error: (_, _) => Scaffold(
-          body: Center(
-            child: FilledButton(
-              onPressed: () {
-                ref.invalidate(appDatabaseProvider);
-                ref.invalidate(localDataProvider);
-              },
-              child: const Text('无法读取本地数据库，点击重试'),
+      builder: (context, child) {
+        // 首次冷启动完成前显示全屏加载页；已有数据刷新（如同步/恢复后重读）保持路由树存活，
+        // 避免卸载正在显示的同步弹窗、结果提示与页面状态。
+        if (data.hasValue) {
+          return Stack(
+            fit: StackFit.expand,
+            children: [
+              ThemeWaveOverlay(child: child!),
+              if (data.isLoading)
+                const Positioned(
+                  top: 0,
+                  left: 0,
+                  right: 0,
+                  child: IgnorePointer(
+                    child: SafeArea(
+                      bottom: false,
+                      child: LinearProgressIndicator(minHeight: 2),
+                    ),
+                  ),
+                ),
+            ],
+          );
+        }
+        return data.when(
+          skipLoadingOnRefresh: false,
+          data: (_) => ThemeWaveOverlay(child: child!),
+          loading: () =>
+              const Scaffold(body: Center(child: CircularProgressIndicator())),
+          error: (_, _) => Scaffold(
+            body: Center(
+              child: FilledButton(
+                onPressed: () {
+                  ref.invalidate(appDatabaseProvider);
+                  ref.invalidate(localDataProvider);
+                },
+                child: const Text('无法读取本地数据库，点击重试'),
+              ),
             ),
           ),
-        ),
-      ),
+        );
+      },
     );
   }
 }

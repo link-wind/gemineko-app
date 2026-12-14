@@ -1,0 +1,535 @@
+import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
+
+import 'package:dio/dio.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:gemineko_app/app/app_state.dart';
+import 'package:gemineko_app/core/network/bounded_http.dart';
+import 'package:gemineko_app/core/network/dio_factory.dart';
+import 'package:gemineko_app/data/cache/meta_cache_repository.dart';
+import 'package:gemineko_app/data/db/app_database.dart';
+import 'package:gemineko_app/protocols/metadata/bangumi_client.dart';
+import 'package:gemineko_app/protocols/metadata/tmdb_client.dart';
+
+import 'package:gemineko_app/shared/widgets/proxied_image.dart';
+import 'package:gemineko_app/data/sync/webdav_sync.dart';
+
+import 'mock_adapter.dart';
+
+void main() {
+  const base = 'https://metadata.example.test';
+  final String secret = DateTime.now().microsecondsSinceEpoch
+      .toRadixString(16)
+      .padLeft(32, 'a')
+      .substring(0, 32);
+  final String v4Bearer =
+      '${secret.substring(0, 16)}.${secret.substring(8, 24)}.${secret.substring(16, 32)}';
+  test('缓存边界命中、强制刷新、解析失败不污染、过期网络兜底和清理', () async {
+    final db = AppDatabase.memory();
+    addTearDown(db.close);
+    int now = 0, requests = 0;
+    final cache = MetaCacheRepository(db, clock: () => now);
+    Future<CacheResult<int>> load({
+      bool force = false,
+      bool fail = false,
+      bool corrupt = false,
+    }) => cache.getOrFetch(
+      cacheKey: 'test',
+      ttl: const Duration(milliseconds: 10),
+      staleTtl: const Duration(milliseconds: 20),
+      forceRefresh: force,
+      fetcher: () async {
+        requests++;
+        if (fail) throw TimeoutException('offline');
+        return corrupt ? 'x' : requests.toString();
+      },
+      parse: int.parse,
+    );
+    expect((await load()).fromCache, isFalse);
+    now = 10;
+    expect((await load()).fromCache, isTrue);
+    expect(requests, 1);
+    expect((await load(force: true)).data, 2);
+    now = 21;
+    expect((await load()).data, 3);
+    now = 32;
+    await expectLater(load(corrupt: true), throwsFormatException);
+    expect((await db.loadMetaCache('test'))!.payloadJson, '3');
+    // 401/403 等不可重试错误绝不回退旧缓存，防止掩盖认证失败
+    await expectLater(
+      cache.getOrFetch(
+        cacheKey: 'test',
+        ttl: const Duration(milliseconds: 10),
+        staleTtl: const Duration(milliseconds: 20),
+        forceRefresh: true,
+        fetcher: () async => throw const NetworkFailure(
+          '认证失败（HTTP 401）',
+          statusCode: 401,
+          retryable: false,
+        ),
+        parse: int.parse,
+      ),
+      throwsA(isA<NetworkFailure>().having((e) => e.statusCode, '状态码', 401)),
+    );
+    // 预先写入损坏缓存后自动忽略损坏条目并重新拉取自愈
+    await db.upsertMetaCache(
+      MetaCacheCompanion.insert(
+        cacheKey: 'corrupt-key',
+        payloadJson: 'not-an-int',
+        expiresAt: now + 1000,
+        staleUntil: now + 2000,
+      ),
+    );
+    final healed = await cache.getOrFetch(
+      cacheKey: 'corrupt-key',
+      ttl: const Duration(milliseconds: 10),
+      staleTtl: const Duration(milliseconds: 20),
+      fetcher: () async => '42',
+      parse: int.parse,
+    );
+    expect(healed.fromCache, isFalse);
+    expect(healed.data, 42);
+    now = 41;
+    final old = await load(fail: true);
+    expect(old.stale && old.fromCache, isTrue);
+    expect(old.data, 3);
+    expect(await db.purgeExpiredMetaCache(now), 0);
+    now++;
+    await expectLater(load(fail: true), throwsA(isA<TimeoutException>()));
+    expect(await db.purgeExpiredMetaCache(now), 1);
+  });
+
+  test('Bangumi 七日解析、海报过滤和请求标识', () async {
+    late RequestOptions request;
+    final client = BangumiClient(
+      baseUrl: base,
+      dio: mockDio((r) {
+        request = r;
+        return jsonBody([
+          for (int i = 7; i > 0; i--)
+            {
+              'weekday': {'id': i},
+              'items': [
+                {
+                  'id': i,
+                  'name': '原名',
+                  'name_cn': i == 1 ? '' : '星河',
+                  'air_date': '2025-05-05',
+                  'rating': {'score': 8.1},
+                  'rank': 55,
+                  'images': {
+                    'large': i == 1
+                        ? 'file:///private'
+                        : 'https://img.example.test/poster',
+                  },
+                },
+              ],
+            },
+        ]);
+      }),
+    );
+    final calendar = BangumiClient.parse(await client.fetchCalendar());
+    expect(request.uri.path, '/calendar');
+    expect(request.headers['User-Agent'], 'GemiNeko/1.0');
+    expect(calendar.length, 7);
+    expect(calendar[1]!.single.title, '原名');
+    expect(calendar[1]!.single.posterUrl, isEmpty);
+    final item = calendar[7]!.single;
+    expect(
+      [item.title, item.rank, item.score, item.airDate, item.posterUrl],
+      ['星河', 55, 8.1, '2025-05-05', 'https://img.example.test/poster'],
+    );
+    expect(() => BangumiClient.parse('[]'), throwsFormatException);
+  });
+
+  test('Bangumi 取消、2 MiB 上限与 HTTP 错误脱敏', () async {
+    BangumiClient client(Respond respond) =>
+        BangumiClient(baseUrl: base, dio: mockDio(respond));
+    final token = CancelToken()..cancel(secret);
+    await expectLater(
+      client((_) => jsonBody([])).fetchCalendar(cancelToken: token),
+      throwsA(isA<NetworkFailure>().having((e) => e.cancelled, '取消', isTrue)),
+    );
+    await expectLater(
+      client((_) => ResponseBody.fromString('x' * (maxJsonBytes + 1), 200))
+          .fetchCalendar(),
+      throwsFormatException,
+    );
+    await expectLater(
+      client((_) => ResponseBody.fromString(secret, 503)).fetchCalendar(),
+      throwsA(
+        predicate(
+          (e) => e.toString().contains('503') && !e.toString().contains(secret),
+        ),
+      ),
+    );
+  });
+
+  test('TMDB v3 与 v4 不混用凭据，按片名、类型与年份匹配，异常无凭据', () async {
+    final requests = <RequestOptions>[];
+    final client = TmdbClient(
+      baseUrl: base,
+      dio: mockDio((r) {
+        requests.add(r);
+        return jsonBody({
+          'results': [
+            {'media_type': 'person', 'name': '星河'},
+            {
+              'media_type': 'movie',
+              'id': 1,
+              'title': '星河',
+              'release_date': '2000-01-01',
+            },
+            {
+              'media_type': 'tv',
+              'id': 2,
+              'name': '星河',
+              'original_name': 'Sky',
+              'first_air_date': '2025-01-01',
+              'overview': '星河简介',
+              'vote_average': 8.5,
+              'poster_path': '/x.jpg',
+            },
+          ],
+        });
+      }),
+    );
+    // 截断或非法格式 Token 在本地即拒绝，绝不误入 api_key 查询参数发起请求
+    for (final String badKey in <String>[
+      '',
+      'short-key',
+      'truncated.jwt',
+      'Bearer not-a-jwt',
+      'abc def',
+    ]) {
+      await expectLater(
+        client.search('星河', apiKey: badKey),
+        throwsFormatException,
+      );
+    }
+    expect(requests, isEmpty);
+    final raw = await client.search('星河', apiKey: secret);
+    final bearer = v4Bearer;
+    await client.search('星河', apiKey: bearer);
+    await client.search('星河', apiKey: 'Bearer $bearer');
+    expect(requests.length, 3);
+    expect(requests.first.uri.path, '/3/search/multi');
+    expect(requests.first.queryParameters, {
+      'api_key': secret,
+      'language': 'zh-CN',
+      'query': '星河',
+    });
+    expect(requests.first.headers.containsKey('Authorization'), isFalse);
+    for (final r in requests.skip(1)) {
+      expect(r.headers['Authorization'] == 'Bearer $bearer', isTrue);
+      expect(r.uri.queryParameters.containsKey('api_key'), isFalse);
+    }
+    final match = TmdbClient.parse(raw, '星河', '2025')!;
+    expect(match.id, 2);
+    expect(match.voteAverage, 8.5);
+    expect(match.posterUrl, endsWith('/x.jpg'));
+    expect(TmdbClient.parse(raw, '星河', '2023'), isNull);
+    expect(TmdbClient.parse(raw, '未知', ''), isNull);
+    for (final token in [secret, bearer]) {
+      final broken = TmdbClient(
+        baseUrl: base,
+        dio: mockDio((r) => throw Exception('$token ${r.uri} ${r.headers}')),
+      );
+      await expectLater(
+        broken.search('星河', apiKey: token),
+        throwsA(
+          predicate(
+            (e) => e is NetworkFailure && !e.toString().contains(secret),
+          ),
+        ),
+      );
+    }
+  });
+
+  test('TMDB 题材、榜单、筛选分页使用统一鉴权并安全解析海报', () async {
+    final requests = <RequestOptions>[];
+    final client = TmdbClient(
+      baseUrl: base,
+      dio: mockDio((r) {
+        requests.add(r);
+        if (r.uri.path.contains('/genre/')) {
+          return jsonBody({
+            'genres': [
+              {'id': 7, 'name': '科幻'},
+            ],
+          });
+        }
+        return jsonBody({
+          'page': 2,
+          'total_pages': 4,
+          'total_results': 8,
+          'results': [
+            {
+              'id': 11,
+              'title': '星辰',
+              'name': '星河',
+              'original_name': 'Sky',
+              'release_date': '2025-01-01',
+              'first_air_date': '2024-01-01',
+              'poster_path': '/one.jpg',
+              'backdrop_path': '/two.jpg',
+              'genre_ids': [7, 0],
+              'vote_average': 8.4,
+            },
+            {
+              'id': 12,
+              'title': '云',
+              'name': '风',
+              'poster_path': '/../x',
+              'backdrop_path': '/..',
+            },
+          ],
+        });
+      }),
+    );
+    final genres = TmdbClient.parseGenres(
+      await client.fetchGenres(apiKey: secret, type: 'movie'),
+    );
+    expect(genres.single.name, '科幻');
+    expect(requests.single.uri.path, '/3/genre/movie/list');
+    expect(requests.single.queryParameters, {
+      'language': 'zh-CN',
+      'api_key': secret,
+    });
+    for (final (type, feed, path) in [
+      ('movie', 'trending', 'trending/movie/week'),
+      ('movie', 'now_playing', 'movie/now_playing'),
+      ('tv', 'on_the_air', 'tv/on_the_air'),
+      ('tv', 'top_rated', 'tv/top_rated'),
+    ]) {
+      final result = TmdbClient.parseCatalog(
+        await client.fetchCatalog(
+          apiKey: v4Bearer,
+          type: type,
+          feed: feed,
+          page: 2,
+        ),
+        type,
+      );
+      final r = requests.last;
+      expect(r.uri.path, '/3/$path');
+      expect(r.queryParameters, {'language': 'zh-CN', 'page': '2'});
+      expect(r.headers['Authorization'] == 'Bearer $v4Bearer', isTrue);
+      expect(r.followRedirects, isFalse);
+      expect([result.page, result.totalPages, result.totalResults], [2, 4, 8]);
+      final item = result.items.first;
+      expect(item.title, type == 'tv' ? '星河' : '星辰');
+      expect(item.year, type == 'tv' ? '2024' : '2025');
+      expect(item.genreIds, [7]);
+      expect(item.voteAverage, 8.4);
+      expect(item.posterUrl, 'https://image.tmdb.org/t/p/w500/one.jpg');
+      expect(item.backdropUrl, endsWith('/w1280/two.jpg'));
+      expect(result.items.last.posterUrl, isEmpty);
+      expect(result.items.last.backdropUrl, isEmpty);
+    }
+    await client.fetchCatalog(
+      apiKey: secret,
+      type: 'movie',
+      genreId: 7,
+      year: 2025,
+      sort: 'rating',
+      page: 500,
+    );
+    expect(requests.last.uri.path, '/3/discover/movie');
+    expect(requests.last.queryParameters, {
+      'language': 'zh-CN',
+      'api_key': secret,
+      'sort_by': 'vote_average.desc',
+      'vote_count.gte': '100',
+      'with_genres': '7',
+      'primary_release_year': '2025',
+      'page': '500',
+    });
+    await client.fetchCatalog(
+      apiKey: secret,
+      type: 'tv',
+      year: 2024,
+      sort: 'date',
+    );
+    expect(requests.last.uri.path, '/3/discover/tv');
+    expect(requests.last.queryParameters['first_air_date_year'], '2024');
+    expect(requests.last.queryParameters['sort_by'], 'first_air_date.desc');
+    expect(
+      requests.last.queryParameters.containsKey('vote_count.gte'),
+      isFalse,
+    );
+    await client.fetchCatalog(
+      apiKey: secret,
+      type: 'movie',
+      feed: 'discover',
+      sort: 'date',
+    );
+    expect(
+      requests.last.queryParameters['sort_by'],
+      'primary_release_date.desc',
+    );
+    await client.fetchCatalog(apiKey: secret, type: 'tv', genreId: 7);
+    expect(requests.last.queryParameters['sort_by'], 'popularity.desc');
+  });
+
+  test('TMDB 非法参数本地拦截，凭据回显与超限响应不进入缓存', () async {
+    int requests = 0;
+    final client = TmdbClient(
+      baseUrl: base,
+      dio: mockDio((r) {
+        requests++;
+        return jsonBody({
+          'echo': r.headers['Authorization'] ?? r.queryParameters['api_key'],
+        });
+      }),
+    );
+    await expectLater(
+      client.fetchGenres(apiKey: secret, type: 'other'),
+      throwsFormatException,
+    );
+    for (final query in const [
+      TmdbCatalogQuery(type: 'other'),
+      TmdbCatalogQuery(type: 'movie', feed: 'xxx', genreId: 1),
+      TmdbCatalogQuery(type: 'tv', sort: 'bad'),
+      TmdbCatalogQuery(type: 'movie', page: 0),
+      TmdbCatalogQuery(type: 'tv', page: 501),
+    ]) {
+      await expectLater(
+        client.fetchCatalog(
+          apiKey: secret,
+          type: query.type,
+          feed: query.feed,
+          sort: query.sort,
+          page: query.page,
+          genreId: query.genreId,
+        ),
+        throwsFormatException,
+      );
+    }
+    expect(requests, 0);
+    await expectLater(
+      client.fetchCatalog(apiKey: secret, type: 'movie'),
+      throwsFormatException,
+    );
+    await expectLater(
+      client.fetchGenres(apiKey: v4Bearer, type: 'tv'),
+      throwsFormatException,
+    );
+    expect(requests, 2);
+    final large = TmdbClient(
+      baseUrl: base,
+      dio: mockDio(
+        (_) => ResponseBody.fromString('x' * (maxJsonBytes + 1), 200),
+      ),
+    );
+    await expectLater(
+      large.fetchCatalog(apiKey: secret, type: 'tv'),
+      throwsFormatException,
+    );
+  });
+
+  test('TMDB 影片库刷新 401/403 不回退已缓存页，503 可回退', () async {
+    final db = AppDatabase.memory();
+    addTearDown(db.close);
+    int status = 200;
+    final c = ProviderContainer(
+      overrides: [
+        appDatabaseProvider.overrideWithValue(db),
+        metadataDioProvider.overrideWithValue(
+          mockDio(
+            (r) => status == 200
+                ? jsonBody({
+                    'page': 1,
+                    'total_pages': 1,
+                    'total_results': 0,
+                    'results': [],
+                  })
+                : ResponseBody.fromString('', status),
+          ),
+        ),
+      ],
+    );
+    addTearDown(c.dispose);
+    await LocalSecrets.update(db, tmdbApiKey: secret);
+    Future<CacheResult<TmdbCatalogPage>> load(int revision) => c
+        .listen(
+          tmdbCatalogProvider(
+            TmdbCatalogQuery(type: 'movie', revision: revision),
+          ).future,
+          (_, _) {},
+        )
+        .read();
+    expect((await load(0)).fromCache, isFalse);
+    for (status in [401, 403]) {
+      await expectLater(
+        load(status),
+        throwsA(
+          isA<NetworkFailure>().having((e) => e.statusCode, '状态码', status),
+        ),
+      );
+    }
+    status = 503;
+    expect((await load(503)).stale, isTrue);
+  });
+
+  test('图片分流严格匹配元数据域名，缓存键区分代理', () {
+    for (final url in [
+      'https://image.tmdb.org/a',
+      'http://bgm.tv/a',
+      'https://lain.bgm.tv/a',
+    ]) {
+      expect(shouldProxyMetadataImage(url), isTrue);
+    }
+    for (final url in [
+      'https://img.example.test/a',
+      'https://bgm.tv.example.test/a',
+      'https://fakebgm.tv/a',
+      'https://image.tmdb.org@cdn.example.test/a',
+      'file://lain.bgm.tv/a',
+      'invalid',
+    ]) {
+      expect(shouldProxyMetadataImage(url), isFalse);
+    }
+    DioNetworkImage image(String proxy) => DioNetworkImage(
+      '$base/a',
+      dio: mockDio((_) => jsonBody([])),
+      proxyKey: proxy,
+    );
+    expect(image('a'), image('a'));
+    expect(image('a').hashCode, image('a').hashCode);
+    expect(image('a'), isNot(image('b')));
+  });
+
+  test('metadataDioProvider 通过回环代理请求，关闭分流后直连', () async {
+    final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+    addTearDown(() => server.close(force: true));
+    final seen = <bool>[];
+    server.listen((req) async {
+      seen.add(req.uri.hasAuthority);
+      req.response.write(jsonEncode({'results': []}));
+      await req.response.close();
+    });
+    final db = AppDatabase.memory();
+    addTearDown(db.close);
+    final c = ProviderContainer(
+      overrides: [appDatabaseProvider.overrideWithValue(db)],
+    );
+    addTearDown(c.dispose);
+    await c.read(localDataProvider.future);
+    final url = 'http://127.0.0.1:${server.port}';
+    expect(DioFactory.proxyDirective(url), 'PROXY 127.0.0.1:${server.port}');
+    final prefs = c.read(playerPrefsProvider.notifier);
+    prefs.setMetadataProxyUrl(url);
+    for (final split in [true, false]) {
+      prefs.toggleProxySplit(split);
+      await TmdbClient(
+        dio: c.read(metadataDioProvider),
+        baseUrl: url,
+      ).search('星河', apiKey: secret);
+    }
+    await db.flush();
+    expect(seen, [true, false]);
+  });
+}

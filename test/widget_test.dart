@@ -1,6 +1,7 @@
 import 'dart:async';
+import 'dart:convert';
 
-import 'package:dio/dio.dart' show RequestOptions, ResponseBody;
+import 'package:dio/dio.dart' show RequestOptions, ResponseBody, ResponseType;
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -16,15 +17,24 @@ import 'package:gemineko_app/protocols/maccms/subscription_parser.dart';
 import 'package:gemineko_app/shared/widgets/ad_shield_switch.dart';
 import 'package:gemineko_app/shared/widgets/floating_glass_dock.dart';
 import 'package:gemineko_app/shared/widgets/wavy_progress_bar.dart';
+import 'package:gemineko_app/shared/widgets/proxied_image.dart';
 import 'package:material_ui/material_ui.dart';
 
+import 'package:gemineko_app/data/sync/webdav_sync.dart';
+
+import 'app_database_test.dart' show site, fav, row;
 import 'fake_playback_engine.dart';
 import 'mock_adapter.dart';
 
 const String subscription =
     '{"api_site":{"demo":{"name":"测试站","api":"https://demo.example.test/api.php/provide/vod"},"empty":{}}}';
 
-Widget offlineApp([Respond? respond, List<FakePlaybackEngine>? engines]) {
+Widget offlineApp([
+  Respond? respond,
+  List<FakePlaybackEngine>? engines,
+  Respond? metadata,
+  Respond? dav,
+]) {
   final db = AppDatabase.memory();
   final client = MacCmsClient(
     dio: mockDio(
@@ -49,6 +59,12 @@ Widget offlineApp([Respond? respond, List<FakePlaybackEngine>? engines]) {
       }),
       appDatabaseProvider.overrideWithValue(db),
       macCmsClientProvider.overrideWithValue(client),
+      metadataDioProvider.overrideWithValue(
+        mockDio(metadata ?? (_) => ResponseBody.fromString('', 503)),
+      ),
+      webDavDioProvider.overrideWithValue(
+        mockDio(dav ?? (_) => ResponseBody.fromString('', 503)),
+      ),
     ],
     child: const GemiNekoApp(),
   );
@@ -133,6 +149,270 @@ Future<ProviderContainer> launchCatalog(
 }
 
 void main() {
+  Future<ProviderContainer> launchM2(
+    WidgetTester tester, {
+    Respond? metadata,
+    Respond? dav,
+    Respond? catalog,
+  }) async {
+    tester.view.physicalSize = const Size(420, 900);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    await tester.pumpWidget(
+      offlineApp(catalog ?? catalogResponse, null, metadata, dav),
+    );
+    await tester.pumpAndSettle();
+    return ProviderScope.containerOf(
+      tester.element(find.byType(GemiNekoApp)),
+      listen: false,
+    );
+  }
+
+  Future<void> settingsEnd(WidgetTester tester) async {
+    await tap(tester, find.text('设置'));
+    await tester.drag(find.byType(ListView).first, const Offset(0, -1600));
+    await tester.pumpAndSettle();
+  }
+
+  testWidgets('M2 番剧按星期切换、刷新失败回退缓存，空源引导与导入后自动搜片', (tester) async {
+    int calls = 0, searches = 0;
+    final c = await launchM2(
+      tester,
+      metadata: (_) {
+        if (++calls > 1) return ResponseBody.fromString('', 503);
+        return jsonBody([
+          for (int i = 1; i <= 7; i++)
+            {
+              'weekday': {'id': i},
+              'items': [
+                {
+                  'id': i,
+                  'name': '原名',
+                  'name_cn': '星河$i',
+                  'rating': {'score': 8.2},
+                },
+              ],
+            },
+        ]);
+      },
+      catalog: (r) {
+        if (r.uri.queryParameters['wd'] == '星河2') searches++;
+        return catalogResponse(r);
+      },
+    );
+    await tap(tester, find.text('番剧'));
+    expect(find.text('每日新番时刻表'), findsOneWidget);
+    expect(find.text('星河${DateTime.now().weekday}'), findsOneWidget);
+    await tap(tester, find.text('周一'));
+    await tap(tester, find.text('星河1'));
+    expect(find.text('尚未导入外部片源'), findsOneWidget);
+    expect(
+      tester.widget<TextField>(find.byType(TextField)).controller!.text,
+      '星河1',
+    );
+    await tap(tester, find.byTooltip('关闭搜索'));
+    c.read(importedSourcesProvider.notifier).importSites([site]);
+    await tester.pumpAndSettle();
+    await tap(tester, find.text('周二'));
+    await tap(tester, find.byTooltip('刷新时刻表'));
+    expect(find.textContaining('上次缓存'), findsOneWidget);
+    await tap(tester, find.text('星河2'));
+    expect(searches, 1);
+    expect(find.text('1 / 1 源'), findsOneWidget);
+    // 自动搜片后搜索覆盖层持有焦点，按 Esc 可直接关闭
+    await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+    await tester.pumpAndSettle();
+    expect(find.text('1 / 1 源'), findsNothing);
+  });
+
+  testWidgets('M2 设置脱敏 TMDB、格式校验、详情增强、401 非阻塞提示与明文备份凭据隔离', (tester) async {
+    final String secret = DateTime.now().microsecondsSinceEpoch
+        .toRadixString(16)
+        .padLeft(32, 'b')
+        .substring(0, 32);
+    final password = secret.split('').reversed.join();
+    bool rejectAuth = false;
+    final c = await launchM2(
+      tester,
+      metadata: (r) {
+        if (rejectAuth) return ResponseBody.fromString('', 401);
+        if (r.uri.path.contains('/genre/')) return jsonBody({'genres': []});
+        if (!r.uri.path.contains('/search/')) {
+          return jsonBody({
+            'page': 1,
+            'total_pages': 0,
+            'total_results': 0,
+            'results': [],
+          });
+        }
+        return jsonBody({
+          'results': [
+            {
+              'id': 9,
+              'media_type': 'movie',
+              'title': '星河',
+              'overview': '星河补充简介',
+              'release_date': '2025-05-08',
+              'vote_average': 8.5,
+            },
+          ],
+        });
+      },
+    );
+    final db = c.read(appDatabaseProvider);
+    await LocalSecrets.update(db, webDavPassword: password);
+    c.read(importedSourcesProvider.notifier).importSites([site]);
+    await tester.pumpAndSettle();
+    await settingsEnd(tester);
+    await tap(tester, find.text('TMDB 元数据 Key（可选）'));
+    expect(
+      tester.widget<TextField>(find.byType(TextField)).obscureText,
+      isTrue,
+    );
+    // 非法截断凭据在弹窗内直接提示错误，不允许保存
+    await tester.enterText(find.byType(TextField), 'bad-token');
+    await tap(tester, find.text('保存'));
+    expect(find.textContaining('格式无效'), findsOneWidget);
+    await tester.enterText(find.byType(TextField), secret);
+    await tap(tester, find.text('保存'));
+    expect(
+      find.text('已配置（••••${secret.substring(secret.length - 4)}）'),
+      findsOneWidget,
+    );
+    expect((await LocalSecrets.read(db)).webDavPassword == password, isTrue);
+    await tap(tester, find.text('导出备份'));
+    final exported = tester
+        .widget<TextField>(find.byType(TextField))
+        .controller!
+        .text;
+    expect(exported.contains(secret) || exported.contains(password), isFalse);
+    expect(LocalBackupCodec.importJson(exported).sources, hasLength(1));
+    await tap(tester, find.text('取消'));
+    await tap(tester, find.text('发现'));
+    await tap(tester, find.text('星河'));
+    expect(find.text('TMDB 8.5'), findsOneWidget);
+    expect(find.text('首映 2025-05-08'), findsOneWidget);
+    expect(find.text('星河补充简介'), findsOneWidget);
+    expect(find.text('晴朗的夜空'), findsOneWidget);
+    expect(find.text('播放'), findsOneWidget);
+
+    // 清理缓存并模拟 TMDB 401：详情页不阻塞播放，给出脱敏非阻塞提示
+    await tap(tester, find.byTooltip('返回'));
+    await db.delete(db.metaCache).go();
+    rejectAuth = true;
+    await tap(tester, find.text('星河'));
+    expect(find.text('TMDB 凭据无效，前往设置检查'), findsOneWidget);
+    expect(find.text('播放'), findsOneWidget);
+  });
+
+  for (final fail in [false, true]) {
+    testWidgets('M2 WebDAV 设置、测试连接和同步后刷新收藏与进度，上传失败=$fail', (tester) async {
+      final password = DateTime.now().microsecondsSinceEpoch.toRadixString(16);
+      final remote = LocalBackupCodec.exportJson(
+        LocalBackup(
+          theme: const GemiNekoThemeConfig(),
+          prefs: const PlayerAndNetworkPrefs(),
+          sources: [],
+          favorites: [fav.copyWith(title: '远端收藏')],
+          history: [
+            row.copyWith(title: '远端进度', positionMs: 20000, durationMs: 80000),
+          ],
+        ),
+      );
+      String? upload;
+      final c = await launchM2(
+        tester,
+        dav: (r) {
+          switch (r.method) {
+            case 'PROPFIND':
+              return ResponseBody.fromString('', 207);
+            case 'MKCOL':
+              return ResponseBody.fromString('', 201);
+            case 'GET':
+              return ResponseBody.fromString(remote, 200);
+            case 'PUT':
+              upload = r.data as String;
+              return ResponseBody.fromString('', fail ? 403 : 201);
+            default:
+              throw StateError('未知请求');
+          }
+        },
+      );
+      c.read(importedSourcesProvider.notifier).importSites([site]);
+      await tester.pumpAndSettle();
+      await settingsEnd(tester);
+      await tap(tester, find.text('WebDAV 跨端同步'));
+      final fields = find.byType(TextFormField);
+      await tester.enterText(fields.at(0), 'https://dav.example.test');
+      await tester.enterText(fields.at(1), 'user');
+      await tester.enterText(fields.at(2), password);
+      await tap(tester, find.text('保存'));
+      await tap(tester, find.text('测试连接'));
+      expect(find.text('WebDAV 连接成功'), findsOneWidget);
+      await tap(tester, find.text('完成'));
+      await tap(tester, find.text('立即同步'));
+      expect(
+        find.textContaining(fail ? '本地已合并远端更新' : '已同步 · 片源 1'),
+        findsWidgets,
+      );
+      expect(upload!.contains(password), isFalse);
+      expect(
+        LocalBackupCodec.importJson(upload!).sources.single.sourceKey,
+        site.sourceKey,
+      );
+      await tap(tester, find.text('完成'));
+      // 测试移除 WebDAV 配置后恢复未配置状态且保留 TMDB Key
+      if (!fail) {
+        final db = c.read(appDatabaseProvider);
+        final String tmdbKey = 'a' * 32;
+        await LocalSecrets.update(db, tmdbApiKey: tmdbKey);
+        await tap(tester, find.text('WebDAV 跨端同步'));
+        await tap(tester, find.text('移除配置'));
+        expect(find.text('测试连接'), findsNothing);
+        expect((await LocalSecrets.read(db)).webDavPassword, isEmpty);
+        expect((await LocalSecrets.read(db)).tmdbApiKey, tmdbKey);
+      }
+      await tap(tester, find.text('片架'));
+      expect(find.text('远端收藏'), findsOneWidget);
+      await tap(tester, find.text('历史'));
+      expect(find.text('远端进度'), findsOneWidget);
+      expect(find.textContaining('0:20'), findsOneWidget);
+    });
+  }
+
+  testWidgets('M2 窄屏 360x640 软键盘弹出时 WebDAV 与 TMDB 配置弹窗可滚动不溢出', (tester) async {
+    tester.view.physicalSize = const Size(360, 640);
+    tester.view.devicePixelRatio = 1;
+    tester.view.padding = const FakeViewPadding(top: 28, bottom: 24);
+    addTearDown(tester.view.reset);
+    await tester.pumpWidget(offlineApp(catalogResponse));
+    await tester.pumpAndSettle();
+    await tap(tester, find.text('设置'));
+    final Finder list = find.byType(ListView).first;
+    for (int i = 0; i < 6; i++) {
+      await tester.drag(list, const Offset(0, -320));
+      await tester.pumpAndSettle();
+    }
+    await tap(tester, find.text('WebDAV 跨端同步'));
+    tester.view.viewInsets = const FakeViewPadding(bottom: 260);
+    await tester.pumpAndSettle();
+    expect(tester.takeException(), isNull);
+    await tester.ensureVisible(find.text('取消'));
+    await tap(tester, find.text('取消'));
+    tester.view.viewInsets = FakeViewPadding.zero;
+    await tester.pumpAndSettle();
+
+    await tap(tester, find.text('TMDB 元数据 Key（可选）'));
+    tester.view.viewInsets = const FakeViewPadding(bottom: 260);
+    await tester.pumpAndSettle();
+    expect(tester.takeException(), isNull);
+    await tester.ensureVisible(find.text('取消'));
+    await tap(tester, find.text('取消'));
+    tester.view.viewInsets = FakeViewPadding.zero;
+    await tester.pumpAndSettle();
+    expect(tester.takeException(), isNull);
+  });
+
   Future<ProviderContainer> startPlayer(
     WidgetTester tester,
     List<FakePlaybackEngine> engines, {
@@ -380,7 +660,10 @@ void main() {
     engines.last.endings.add(true);
     await tester.pumpAndSettle();
     expect(find.textContaining('正在恢复原片源'), findsOneWidget);
-    expect(proxy.upstreamFor(engines.last.url), 'https://v.example.test/1.m3u8');
+    expect(
+      proxy.upstreamFor(engines.last.url),
+      'https://v.example.test/1.m3u8',
+    );
     expect(engines.last.start, const Duration(seconds: 25));
   });
 
@@ -652,11 +935,257 @@ void main() {
     tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
   });
 
-  testWidgets('搜索部分失败时保留成功结果，展开原因后重试可恢复聚类', (tester) async {
-    bool bad = true;
+  testWidgets('封面拒绝重定向、空响应和分块超限，分别取消底层请求', (tester) async {
+    final responses = [
+      ResponseBody.fromString('redirect', 302),
+      ResponseBody.fromBytes([], 200),
+      ResponseBody(
+        Stream.fromIterable([Uint8List(5 * 1024 * 1024), Uint8List(1)]),
+        200,
+      ),
+    ];
+    final cancelled = <int>[];
+    final errors = <Object>[];
+    for (final (index, response) in responses.indexed) {
+      final dio = cancelAwareMockDio((options, cancel) {
+        expect(options.followRedirects, isFalse);
+        expect(options.responseType, ResponseType.stream);
+        cancel!.then((_) => cancelled.add(index));
+        return response;
+      });
+      await tester.pumpWidget(
+        Image(
+          image: DioNetworkImage(
+            'https://img.example.test/$index',
+            dio: dio,
+            proxyKey: 'mock',
+          ),
+          errorBuilder: (_, error, _) {
+            errors.add(error);
+            return const SizedBox.shrink();
+          },
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(errors.last, isA<FormatException>());
+      expect(cancelled, contains(index));
+    }
+  });
+
+  testWidgets('发现页部分片源失败不展示错误，最近更新只取六个源并去重', (tester) async {
+    final requested = <String>[];
+    final c = await launchM2(
+      tester,
+      catalog: (r) {
+        requested.add(r.uri.host);
+        if (r.uri.host.startsWith('s0.')) {
+          return ResponseBody.fromString('', 503);
+        }
+        return catalogResponse(r);
+      },
+    );
+    c.read(importedSourcesProvider.notifier).importSites([
+      for (int i = 0; i < 35; i++)
+        ParsedSourceSite(
+          sourceKey: 's$i',
+          name: '站$i',
+          apiUrl: 'https://s$i.example.test/vod',
+        ),
+    ]);
+    await tester.pumpAndSettle();
+    expect(
+      requested,
+      unorderedEquals([for (int i = 0; i < 6; i++) 's$i.example.test']),
+    );
+    expect(find.text('星河'), findsOneWidget);
+    expect(find.textContaining('HTTP 503'), findsNothing);
+    expect(find.text('暂时无法刷新更新'), findsNothing);
+    expect(find.text('配置 TMDB 凭据，解锁全球电影与剧集片库'), findsOneWidget);
+  });
+
+  testWidgets('发现页所有片源失败仅给出温和重试入口', (tester) async {
+    bool failed = true;
+    await launchCatalog(
+      tester,
+      (r) => failed ? ResponseBody.fromString('', 503) : catalogResponse(r),
+    );
+    expect(find.text('暂时无法刷新更新'), findsOneWidget);
+    expect(find.textContaining('HTTP 503'), findsNothing);
+    failed = false;
+    await tap(tester, find.text('重试'));
+    expect(find.text('星河'), findsOneWidget);
+  });
+
+  Future<void> configureTmdb(WidgetTester tester, ProviderContainer c) async {
+    final secret = DateTime.now().microsecondsSinceEpoch
+        .toRadixString(16)
+        .padLeft(32, 'b');
+    await LocalSecrets.update(c.read(appDatabaseProvider), tmdbApiKey: secret);
+    c.invalidate(secretsProvider);
+    await tester.pumpAndSettle();
+  }
+
+  testWidgets('影视零片源可逛 TMDB，点海报引导导入，认证失败不阻塞最近更新', (tester) async {
+    bool reject = false;
+    final c = await launchM2(
+      tester,
+      metadata: (r) {
+        if (reject) return ResponseBody.fromString('', 401);
+        if (r.uri.path.contains('/genre/')) return jsonBody({'genres': []});
+        return jsonBody({
+          'page': 1,
+          'total_pages': 1,
+          'total_results': 1,
+          'results': [
+            {'title': '云端', 'id': 1, 'release_date': '2025'},
+          ],
+        });
+      },
+    );
+    await configureTmdb(tester, c);
+    expect(find.text('TMDB 影片库'), findsOneWidget);
+    await tap(tester, find.text('云端'));
+    expect(find.text('尚未导入外部片源'), findsOneWidget);
+    await tap(tester, find.byTooltip('关闭搜索'));
+    c.read(importedSourcesProvider.notifier).importSites([site]);
+    await tester.pumpAndSettle();
+    reject = true;
+    await tap(tester, find.byTooltip('刷新影片库'));
+    expect(find.text('TMDB 凭据无效'), findsOneWidget);
+    expect(find.text('前往设置'), findsOneWidget);
+    expect(find.text('云端'), findsNothing);
+    expect(find.text('星河'), findsOneWidget);
+    reject = false;
+    await tap(tester, find.text('重试'));
+    expect(find.text('云端'), findsOneWidget);
+  });
+
+  testWidgets('发现页影视 TMDB 影片库窄屏分流封面、筛选分页、刷新和自动全源搜片', (tester) async {
+    final calls = <RequestOptions>[];
+    final images = <RequestOptions>[];
+    final searches = <String>[];
+    final c = await launchM2(
+      tester,
+      catalog: (r) {
+        final query = r.uri.queryParameters['wd'];
+        if (query != null) searches.add(query);
+        return catalogResponse(r);
+      },
+      metadata: (r) {
+        if (r.uri.host == 'image.tmdb.org') {
+          images.add(r);
+          return ResponseBody.fromBytes(
+            base64Decode(
+              'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=',
+            ),
+            200,
+          );
+        }
+        if (r.uri.path.contains('/genre/')) {
+          return jsonBody({
+            'genres': [
+              {'id': 7, 'name': '科幻'},
+            ],
+          });
+        }
+        calls.add(r);
+        final tv = r.uri.path.contains('/tv');
+        final page = int.parse(r.uri.queryParameters['page']!);
+        return jsonBody({
+          'page': page,
+          'total_pages': 2,
+          'total_results': 2,
+          'results': [
+            {
+              'id': 1,
+              if (tv) 'name': '银河剧场' else 'title': '星光电影',
+              'first_air_date': '2024-01-01',
+              'release_date': '2025-01-01',
+              'genre_ids': [7],
+              'vote_average': 8.4,
+              'poster_path': '/mock-cover.png',
+            },
+            if (page == 2)
+              {'id': 2, 'name': '下页剧场', 'first_air_date': '2023-01-01'},
+          ],
+        });
+      },
+    );
+    tester.view.physicalSize = const Size(360, 640);
+    c.read(importedSourcesProvider.notifier).importSites([
+      site,
+      const ParsedSourceSite(
+        sourceKey: 'second',
+        name: '乙',
+        apiUrl: 'https://b.example.test/vod',
+      ),
+    ]);
+    const proxy = 'http://proxy.example.test:8888';
+    c.read(playerPrefsProvider.notifier)
+      ..setMetadataProxyUrl(proxy)
+      ..toggleProxySplit(true);
+    await configureTmdb(tester, c);
+    expect(find.text('TMDB 影片库'), findsOneWidget);
+    expect(find.text('星光电影'), findsOneWidget);
+    expect(find.text('★ 8.4'), findsOneWidget);
+    expect(find.text('科幻 · 2025'), findsOneWidget);
+    expect(images.single.uri.path, '/t/p/w500/mock-cover.png');
+    final image = tester.widget<Image>(
+      find.byWidgetPredicate(
+        (widget) =>
+            widget is Image &&
+            widget.image is ResizeImage &&
+            (widget.image as ResizeImage).imageProvider is DioNetworkImage,
+      ),
+    );
+    final resized = image.image as ResizeImage;
+    expect(resized.width, 480);
+    final network = resized.imageProvider as DioNetworkImage;
+    expect(network.proxyKey, proxy);
+    expect(network.dio, same(c.read(metadataDioProvider)));
+    expect(calls.last.uri.path, '/3/trending/movie/week');
+    await tap(tester, find.text('院线热映'));
+    expect(calls.last.uri.path, '/3/movie/now_playing');
+    await tap(tester, find.text('剧集'));
+    expect(calls.last.uri.path, '/3/trending/tv/week');
+    expect(find.text('星光电影'), findsNothing);
+    await tap(tester, find.text('正在热播'));
+    expect(calls.last.uri.path, '/3/tv/on_the_air');
+    await tap(tester, find.text('高分口碑'));
+    expect(calls.last.uri.path, '/3/tv/top_rated');
+    await tap(tester, find.text('科幻'));
+    expect(calls.last.uri.path, '/3/discover/tv');
+    expect(calls.last.uri.queryParameters['with_genres'], '7');
+    await tap(tester, find.text('高分'));
+    expect(calls.last.uri.queryParameters['sort_by'], 'vote_average.desc');
+    await tester.drag(
+      find.byType(CustomScrollView).first,
+      const Offset(0, -290),
+    );
+    await tester.pumpAndSettle();
+    await tap(tester, find.text('加载更多'));
+    expect(calls.last.uri.queryParameters['page'], '2');
+    expect(find.text('银河剧场'), findsOneWidget);
+    expect(find.text('下页剧场'), findsOneWidget);
+    await tap(tester, find.text('下页剧场'));
+    expect(searches, ['下页剧场', '下页剧场']);
+    expect(find.text('2 / 2 源'), findsOneWidget);
+    await tap(tester, find.byTooltip('关闭搜索'));
+    await tester.drag(
+      find.byType(CustomScrollView).first,
+      const Offset(0, 600),
+    );
+    await tester.pumpAndSettle();
+    await tap(tester, find.byTooltip('刷新影片库'));
+    expect(calls.last.uri.queryParameters['page'], '1');
+    expect(find.text('下页剧场'), findsNothing);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('搜索部分失败时保留成功结果，全部失败才提示并可重试恢复聚类', (tester) async {
+    int failures = 1;
     await launchCatalog(tester, (r) {
-      if (bad &&
-          r.uri.host.startsWith('b') &&
+      if ((failures == 2 || failures == 1 && r.uri.host.startsWith('b')) &&
           r.uri.queryParameters.containsKey('wd')) {
         return ResponseBody.fromString('', 503);
       }
@@ -667,9 +1196,17 @@ void main() {
     await tester.pump();
     await tap(tester, find.text('全源并发搜片'));
     expect(find.text('1 源'), findsOneWidget);
-    await tap(tester, find.text('1 个片源超时或失败'));
-    expect(find.textContaining('HTTP 503'), findsOneWidget);
-    bad = false;
+    expect(find.textContaining('个片源超时或失败'), findsNothing);
+    expect(find.textContaining('HTTP 503'), findsNothing);
+    expect(find.text('本地片源'), findsNothing);
+    expect(find.text('全源并发搜片'), findsNothing);
+    failures = 2;
+    await tester.enterText(find.byType(TextField), '星河2');
+    await tester.pump();
+    await tap(tester, find.text('全源并发搜片'));
+    expect(find.text('片源暂时无响应，请稍后重试'), findsOneWidget);
+    expect(find.text('没有找到匹配作品'), findsNothing);
+    failures = 0;
     await tap(tester, find.text('重试'));
     expect(find.text('2 源'), findsOneWidget);
     expect(find.textContaining('HTTP 503'), findsNothing);
