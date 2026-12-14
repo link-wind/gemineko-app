@@ -1,5 +1,7 @@
+import 'dart:math' as math;
 import 'dart:ui' as ui show FragmentShader, ImageFilter;
 
+import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../app/motion.dart';
@@ -17,79 +19,186 @@ const destinations = [
 /// 对称 4 等分液态玻璃悬浮底岛（发现 / 片库 / 片架 / 设置）。
 ///
 /// 采用中性水晶光学玻璃壳体 + 可滑动内嵌透明折射透镜，无荧光彩边阴影，
-/// 保持对称 4 格移动端布局；搜索入口保持在顶部右上角。
+/// 保持对称 4 格移动端布局；支持 iOS 26 风格的向下滚动自动收拢为紧凑玻璃胶囊，
+/// 向上滚动或轻点胶囊即时弹簧展开。
 class FloatingGlassDock extends StatelessWidget {
   const FloatingGlassDock({
     super.key,
     required this.index,
     required this.onChanged,
     this.visible = true,
+    this.minimized = false,
+    this.onExpand,
   });
 
   static const double dockHeight = 62;
+  static const double compactHeight = 46;
   static const double dockPadding = 5;
   static const double dockRadius = 31;
+  static const double compactRadius = 23;
 
   final int index;
   final ValueChanged<int> onChanged;
   final bool visible;
+  final bool minimized;
+  final VoidCallback? onExpand;
 
   @override
-  Widget build(BuildContext context) => IgnorePointer(
-    ignoring: !visible,
-    child: AnimatedSlide(
-      offset: visible ? Offset.zero : const Offset(0, 2),
-      duration: GemiNekoMotion.medium,
-      curve: GemiNekoMotion.smoothOut,
-      child: RepaintBoundary(
-        child: ConstrainedBox(
-          constraints: const BoxConstraints(maxWidth: 420),
-          child: GlassPanel(
-            radius: dockRadius,
-            refractionStrength: 1.0,
-            rimStrength: 1.05,
-            elevated: true,
-            child: Padding(
-              padding: const EdgeInsets.all(dockPadding),
-              child: SlidingSelection(
-                index: index,
-                height: dockHeight - dockPadding * 2,
-                liquidPill: true,
-                draggable: true,
-                onChanged: onChanged,
-                children: [
-                  for (int i = 0; i < destinations.length; i++)
-                    FittedBox(
-                      fit: BoxFit.scaleDown,
-                      child: Column(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          Icon(
-                            i == index
-                                ? destinations[i].$3
-                                : destinations[i].$2,
-                            size: 22,
-                          ),
-                          const SizedBox(height: 2),
-                          Text(
-                            destinations[i].$1,
-                            style: const TextStyle(
-                              fontSize: 11,
-                              fontWeight: FontWeight.w700,
-                              letterSpacing: -0.1,
+  Widget build(BuildContext context) {
+    final GemiNekoSemanticColors gemi = context.gemiColors;
+    final bool isDark = Theme.of(context).brightness == Brightness.dark;
+    final bool translucentLens =
+        !gemi.reducedTransparency && gemi.glassIntensity > 0.02;
+    final Color activeColor = translucentLens
+        ? GemiNekoTheme.glassActiveAccent(gemi.accent, isDark: isDark)
+        : gemi.readableAccent;
+    final Color subtleColor = isDark
+        ? Colors.white.withValues(alpha: 0.64)
+        : const Color(0xFF141821).withValues(alpha: 0.62);
+    final int safeIndex = index.clamp(0, destinations.length - 1);
+    final (String label, IconData _, IconData activeIcon) =
+        destinations[safeIndex];
+    final Duration morphDuration = GemiNekoMotion.resolve(
+      context,
+      GemiNekoMotion.medium,
+    );
+    final Duration switchDuration = GemiNekoMotion.resolve(
+      context,
+      const Duration(milliseconds: 180),
+    );
+
+    return IgnorePointer(
+      ignoring: !visible,
+      child: AnimatedSlide(
+        offset: visible ? Offset.zero : const Offset(0, 2),
+        duration: morphDuration,
+        curve: GemiNekoMotion.smoothOut,
+        child: RepaintBoundary(
+          child: LayoutBuilder(
+            builder: (BuildContext context, BoxConstraints box) {
+              final double expandedWidth = math.min(box.maxWidth, 420.0);
+              final double compactWidth = math.min(box.maxWidth, 146.0);
+              final double targetWidth = minimized
+                  ? compactWidth
+                  : expandedWidth;
+              final double targetHeight = minimized
+                  ? compactHeight
+                  : dockHeight;
+
+              return AnimatedContainer(
+                duration: morphDuration,
+                curve: GemiNekoMotion.springOvershoot,
+                width: targetWidth,
+                height: targetHeight,
+                child: GlassPanel(
+                  radius: minimized ? compactRadius : dockRadius,
+                  refractionStrength: 1.0,
+                  rimStrength: 1.05,
+                  elevated: true,
+                  child: AnimatedSwitcher(
+                    duration: switchDuration,
+                    switchInCurve: GemiNekoMotion.smoothOut,
+                    switchOutCurve: Curves.easeOut,
+                    child: minimized
+                        ? Semantics(
+                            key: const Key('dock-minimized-pill'),
+                            button: true,
+                            label: '展开导航栏',
+                            child: Tooltip(
+                              message: '展开导航栏',
+                              child: InkWell(
+                                borderRadius: BorderRadius.circular(
+                                  compactRadius,
+                                ),
+                                onTap: () {
+                                  HapticFeedback.selectionClick();
+                                  onExpand?.call();
+                                },
+                                child: Center(
+                                  child: Padding(
+                                    padding: const EdgeInsets.symmetric(
+                                      horizontal: 14,
+                                    ),
+                                    child: Row(
+                                      mainAxisSize: MainAxisSize.min,
+                                      children: [
+                                        Icon(
+                                          activeIcon,
+                                          size: 19,
+                                          color: activeColor,
+                                        ),
+                                        const SizedBox(width: 6),
+                                        Flexible(
+                                          child: Text(
+                                            label,
+                                            maxLines: 1,
+                                            overflow: TextOverflow.ellipsis,
+                                            style: TextStyle(
+                                              fontSize: 13,
+                                              fontWeight: FontWeight.w800,
+                                              color: activeColor,
+                                            ),
+                                          ),
+                                        ),
+                                        const SizedBox(width: 2),
+                                        Icon(
+                                          Icons.keyboard_arrow_up_rounded,
+                                          size: 16,
+                                          color: subtleColor,
+                                        ),
+                                      ],
+                                    ),
+                                  ),
+                                ),
+                              ),
+                            ),
+                          )
+                        : Padding(
+                            key: const Key('dock-expanded-tabs'),
+                            padding: const EdgeInsets.all(dockPadding),
+                            child: SlidingSelection(
+                              index: safeIndex,
+                              height: dockHeight - dockPadding * 2,
+                              liquidPill: true,
+                              draggable: true,
+                              onChanged: onChanged,
+                              children: [
+                                for (int i = 0; i < destinations.length; i++)
+                                  FittedBox(
+                                    fit: BoxFit.scaleDown,
+                                    child: Column(
+                                      mainAxisSize: MainAxisSize.min,
+                                      children: [
+                                        Icon(
+                                          i == safeIndex
+                                              ? destinations[i].$3
+                                              : destinations[i].$2,
+                                          size: 22,
+                                        ),
+                                        const SizedBox(height: 2),
+                                        Text(
+                                          destinations[i].$1,
+                                          style: const TextStyle(
+                                            fontSize: 11,
+                                            fontWeight: FontWeight.w700,
+                                            letterSpacing: -0.1,
+                                          ),
+                                        ),
+                                      ],
+                                    ),
+                                  ),
+                              ],
                             ),
                           ),
-                        ],
-                      ),
-                    ),
-                ],
-              ),
-            ),
+                  ),
+                ),
+              );
+            },
           ),
         ),
       ),
-    ),
-  );
+    );
+  }
 }
 
 /// 光学液态玻璃（Liquid Glass）容器：

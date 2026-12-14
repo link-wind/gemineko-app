@@ -9,6 +9,7 @@ import '../shared/widgets/expressive_buttons.dart';
 import '../shared/widgets/floating_glass_dock.dart';
 import '../shared/widgets/morphing_top_search.dart';
 import 'app_state.dart';
+import 'motion.dart';
 import 'theme.dart';
 
 /// 顶部浮空导航栏高度；各一级页面顶部留出等高滚动内边距，
@@ -28,15 +29,84 @@ class GemiNekoShell extends ConsumerStatefulWidget {
 
 class _GemiNekoShellState extends ConsumerState<GemiNekoShell> {
   final MorphingTopSearchController search = MorphingTopSearchController();
+  bool _dockMinimized = false;
+  double _scrollAccum = 0;
+
+  @override
+  void initState() {
+    super.initState();
+    search.addListener(_onSearchToggled);
+  }
+
+  void _onSearchToggled() {
+    if (search.value && _dockMinimized) {
+      setState(() {
+        _dockMinimized = false;
+        _scrollAccum = 0;
+      });
+    }
+  }
+
   @override
   void dispose() {
+    search.removeListener(_onSearchToggled);
     search.dispose();
     super.dispose();
   }
 
   void select(int index) {
     search.close();
+    if (_dockMinimized || _scrollAccum != 0) {
+      setState(() {
+        _dockMinimized = false;
+        _scrollAccum = 0;
+      });
+    }
     widget.navigationShell.goBranch(index);
+  }
+
+  void _expandDock() {
+    if (!_dockMinimized) return;
+    setState(() {
+      _dockMinimized = false;
+      _scrollAccum = 0;
+    });
+  }
+
+  bool _handleShellScroll(ScrollNotification notification, bool wide) {
+    if (wide) return false;
+    if (notification.depth != 0 ||
+        notification.metrics.axis != Axis.vertical) {
+      return false;
+    }
+    if (notification is! ScrollUpdateNotification) return false;
+    final double delta = notification.scrollDelta ?? 0;
+    if (delta == 0) return false;
+
+    final ScrollMetrics metrics = notification.metrics;
+    if (metrics.maxScrollExtent < 64) {
+      if (_dockMinimized) _expandDock();
+      return false;
+    }
+    if (metrics.pixels <= 20) {
+      _scrollAccum = 0;
+      if (_dockMinimized) _expandDock();
+      return false;
+    }
+
+    if ((delta > 0 && _scrollAccum < 0) || (delta < 0 && _scrollAccum > 0)) {
+      _scrollAccum = 0;
+    }
+    _scrollAccum += delta;
+
+    if (_scrollAccum > 28 && metrics.pixels > 48 && !_dockMinimized) {
+      _scrollAccum = 0;
+      setState(() => _dockMinimized = true);
+    } else if (_scrollAccum < -18 && _dockMinimized) {
+      _scrollAccum = 0;
+      setState(() => _dockMinimized = false);
+    }
+    return false;
   }
 
   @override
@@ -186,7 +256,13 @@ class _GemiNekoShellState extends ConsumerState<GemiNekoShell> {
                   child: Stack(
                     fit: StackFit.expand,
                     children: [
-                      Positioned.fill(child: widget.navigationShell),
+                      Positioned.fill(
+                        child: NotificationListener<ScrollNotification>(
+                          onNotification: (ScrollNotification n) =>
+                              _handleShellScroll(n, wide),
+                          child: widget.navigationShell,
+                        ),
+                      ),
                       Positioned(
                         top: 0,
                         left: 0,
@@ -195,17 +271,26 @@ class _GemiNekoShellState extends ConsumerState<GemiNekoShell> {
                         child: _Header(index: index, wide: wide),
                       ),
                       if (!wide)
-                        Positioned(
+                        AnimatedPositioned(
+                          duration: GemiNekoMotion.resolve(
+                            context,
+                            GemiNekoMotion.medium,
+                          ),
+                          curve: GemiNekoMotion.smoothOut,
                           left: 16,
                           right: 16,
-                          bottom: safeBottom > 0
-                              ? math.max(safeBottom - 10, 12)
-                              : 14,
+                          bottom:
+                              (safeBottom > 0
+                                  ? math.max(safeBottom - 10, 12)
+                                  : 14) -
+                              (_dockMinimized ? 4 : 0),
                           child: Center(
                             child: FloatingGlassDock(
                               index: index,
                               onChanged: select,
                               visible: ModalRoute.isCurrentOf(context) ?? true,
+                              minimized: _dockMinimized,
+                              onExpand: _expandDock,
                             ),
                           ),
                         ),

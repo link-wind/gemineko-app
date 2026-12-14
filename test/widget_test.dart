@@ -1638,6 +1638,9 @@ void main() {
       LocalBackupCodec.exportJson(await LocalBackup.read(db)),
     );
     expect(snapshot.prefs.skipIntroSeconds, 30);
+    if (find.byKey(const Key('dock-minimized-pill')).evaluate().isNotEmpty) {
+      await tap(tester, find.byKey(const Key('dock-minimized-pill')));
+    }
     await tap(tester, find.text('发现'));
     await tap(tester, find.text('星河'));
     await tap(tester, find.text('播放'));
@@ -1671,6 +1674,7 @@ void main() {
     await tester.pumpAndSettle();
     await tester.tap(screen);
     await tester.pump(const Duration(milliseconds: 400));
+    await tester.pump(const Duration(milliseconds: 120));
     expect(find.byType(WavyProgressBar), findsNothing);
     await tester.tap(screen);
     await tester.pump(const Duration(milliseconds: 400));
@@ -1691,6 +1695,7 @@ void main() {
     await tester.pump();
     expect(e.calls.last, 'play');
     await tester.pump(const Duration(seconds: 5));
+    await tester.pump(const Duration(milliseconds: 120));
     expect(find.byTooltip('暂停'), findsNothing);
     e.positions.add(const Duration(seconds: 73));
     await tester.pump();
@@ -2322,6 +2327,9 @@ void main() {
         matching: find.byType(Switch),
       ),
     );
+    if (find.byKey(const Key('dock-minimized-pill')).evaluate().isNotEmpty) {
+      await tap(tester, find.byKey(const Key('dock-minimized-pill')));
+    }
     await tap(tester, find.text('片库'));
     expect(find.textContaining('所有片源均已停用'), findsOneWidget);
     await tap(tester, find.text('设置'));

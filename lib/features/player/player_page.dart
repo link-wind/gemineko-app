@@ -573,6 +573,13 @@ class _PlayerPageState extends ConsumerState<PlayerPage>
   void shutdown() {
     if (leaving) return;
     leaving = true;
+    if (fullscreen) {
+      unawaited(
+        SystemChrome.setEnabledSystemUIMode(
+          SystemUiMode.edgeToEdge,
+        ).catchError((Object _) {}),
+      );
+    }
     resolving?.cancel();
     generation++;
     switching?.cancel();
@@ -653,7 +660,15 @@ class _PlayerPageState extends ConsumerState<PlayerPage>
     session?.run((e) => e.setRate(rate));
   }
 
-  void toggleFullscreen() => setState(() => fullscreen = !fullscreen);
+  void toggleFullscreen() {
+    final bool next = !fullscreen;
+    setState(() => fullscreen = next);
+    unawaited(
+      SystemChrome.setEnabledSystemUIMode(
+        next ? SystemUiMode.immersiveSticky : SystemUiMode.edgeToEdge,
+      ).catchError((Object _) {}),
+    );
+  }
 
   void simulate(bool value) {
     if (value) play(false);

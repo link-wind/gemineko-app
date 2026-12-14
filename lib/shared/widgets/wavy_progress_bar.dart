@@ -24,10 +24,14 @@ class WavyProgressBar extends StatefulWidget {
     required this.isPlaying,
     required this.onChanged,
     this.onChangeEnd,
+    this.bufferedValue = 0.0,
+    this.compact = false,
   });
   final double value;
+  final double bufferedValue;
   final Duration duration;
   final bool isPlaying;
+  final bool compact;
   final ValueChanged<double> onChanged;
   final ValueChanged<double>? onChangeEnd;
 
@@ -136,7 +140,7 @@ class _WavyProgressBarState extends State<WavyProgressBar>
               bubble.reverse();
             },
             child: SizedBox(
-              height: 58,
+              height: widget.compact ? 44 : 58,
               child: Stack(
                 fit: StackFit.expand,
                 children: [
@@ -144,7 +148,7 @@ class _WavyProgressBarState extends State<WavyProgressBar>
                     left: 0,
                     right: 0,
                     bottom: 0,
-                    height: 30,
+                    height: widget.compact ? 24 : 30,
                     child: RepaintBoundary(
                       child: CustomPaint(
                         painter: _WavePainter(
@@ -152,14 +156,18 @@ class _WavyProgressBarState extends State<WavyProgressBar>
                           phase,
                           amplitude,
                           value,
+                          widget.bufferedValue.clamp(0.0, 1.0),
                           context.gemiColors.accent,
                         ),
                       ),
                     ),
                   ),
                   Positioned(
-                    top: 2,
-                    left: ((box.maxWidth - 68) * value),
+                    top: widget.compact ? 0 : 2,
+                    left: ((box.maxWidth - 68) * value).clamp(
+                      0.0,
+                      math.max(0.0, box.maxWidth - 68),
+                    ),
                     width: 68,
                     child: FadeTransition(
                       opacity: bubble,
@@ -205,16 +213,19 @@ class _WavePainter extends CustomPainter {
     this.phase,
     this.amplitude,
     this.value,
+    this.bufferedValue,
     this.color,
   ) : super(repaint: repaint);
   final Animation<double> phase;
   final Animation<double> amplitude;
   final double value;
+  final double bufferedValue;
   final Color color;
   @override
   void paint(Canvas canvas, Size size) {
     final double middle = size.height / 2;
     final double end = value * size.width;
+    final double bufferedEnd = bufferedValue * size.width;
     final Paint brush = Paint()
       ..strokeWidth = 4
       ..strokeCap = StrokeCap.round
@@ -226,6 +237,13 @@ class _WavePainter extends CustomPainter {
         Offset(size.width, middle),
         brush,
       );
+      if (bufferedEnd > end + 10) {
+        canvas.drawLine(
+          Offset(end + 10, middle),
+          Offset(math.min(bufferedEnd, size.width), middle),
+          brush..color = Colors.white54,
+        );
+      }
     }
     final Path line = Path()..moveTo(0, middle);
     for (double x = 2; x < end; x += 3) {
@@ -249,5 +267,7 @@ class _WavePainter extends CustomPainter {
 
   @override
   bool shouldRepaint(_WavePainter old) =>
-      old.value != value || old.color != color;
+      old.value != value ||
+      old.bufferedValue != bufferedValue ||
+      old.color != color;
 }
