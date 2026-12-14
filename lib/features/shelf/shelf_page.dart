@@ -39,16 +39,17 @@ class _ShelfPageState extends ConsumerState<ShelfPage> {
         .where((OfflineEpisodeTask t) => t.isCompleted)
         .length;
 
+    final bool wide = MediaQuery.sizeOf(context).width >= 840;
     return Align(
       alignment: Alignment.topCenter,
       child: ConstrainedBox(
         constraints: const BoxConstraints(maxWidth: 720),
         child: ListView(
-          padding: const EdgeInsets.fromLTRB(
+          padding: EdgeInsets.fromLTRB(
             20,
             kGemiNekoHeaderHeight + 12,
             20,
-            120,
+            wide ? 32 : 120,
           ),
           children: [
             SpringSegments(
@@ -91,7 +92,10 @@ class _ShelfPageState extends ConsumerState<ShelfPage> {
                 for (final OfflineEpisodeTask task in offlineTasks)
                   Card(
                     child: ListTile(
-                      leading: Cover(task.coverUrl),
+                      leading: SizedBox(
+                        width: 42,
+                        child: Cover(task.coverUrl, radius: 10),
+                      ),
                       title: Text(
                         '${task.title} · ${task.episodeLabel}',
                         maxLines: 1,
@@ -169,16 +173,29 @@ class _ShelfPageState extends ConsumerState<ShelfPage> {
               ),
             ] else if (index == 2) ...[
               for (final h in history)
-                ResumeTile(
-                  h,
-                  onDelete: () =>
-                      ref.read(watchHistoryProvider.notifier).remove(h.itemKey),
+                Padding(
+                  padding: const EdgeInsets.only(bottom: 10),
+                  child: ResumeTile(
+                    h,
+                    onDelete: () => ref
+                        .read(watchHistoryProvider.notifier)
+                        .remove(h.itemKey),
+                  ),
                 ),
             ] else ...[
               for (final f in favorites)
                 ListTile(
                   contentPadding: EdgeInsets.zero,
-                  leading: Cover(f.coverUrl),
+                  leading: SizedBox(
+                    width: 42,
+                    child: Cover(
+                      f.coverUrl,
+                      radius: 10,
+                      placeholderIcon: f.channel == 'manga'
+                          ? Icons.menu_book_outlined
+                          : Icons.movie_filter_outlined,
+                    ),
+                  ),
                   title: Text(
                     f.title,
                     maxLines: 2,

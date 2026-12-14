@@ -214,6 +214,7 @@ class _SheetState extends ConsumerState<_DanmakuSheet> {
               onChanged: (v) => save(c.copyWith(enabled: v)),
             ),
             if (widget.onLoad != null) ...[
+              const SizedBox(height: 8),
               TextField(
                 controller: input,
                 minLines: 1,
@@ -224,11 +225,12 @@ class _SheetState extends ConsumerState<_DanmakuSheet> {
                   labelText: '粘贴 XML / JSON 弹幕',
                   errorText: error,
                   errorMaxLines: 3,
-                  border: const OutlineInputBorder(),
                 ),
               ),
+              const SizedBox(height: 10),
               Wrap(
                 spacing: 8,
+                runSpacing: 8,
                 children: [
                   FilledButton(
                     onPressed: () {
@@ -252,7 +254,11 @@ class _SheetState extends ConsumerState<_DanmakuSheet> {
                 ],
               ),
             ],
-            Text('透明度  ${(c.opacity * 100).round()}%'),
+            const SizedBox(height: 16),
+            Text(
+              '透明度  ${(c.opacity * 100).round()}%',
+              style: Theme.of(context).textTheme.titleSmall,
+            ),
             Slider(
               value: c.opacity,
               min: .2,
@@ -260,7 +266,11 @@ class _SheetState extends ConsumerState<_DanmakuSheet> {
               divisions: 16,
               onChanged: (v) => save(c.copyWith(opacity: v)),
             ),
-            Text('字号  ${c.fontSize.round()}'),
+            const SizedBox(height: 6),
+            Text(
+              '字号  ${c.fontSize.round()}',
+              style: Theme.of(context).textTheme.titleSmall,
+            ),
             Slider(
               value: c.fontSize,
               min: 12,
@@ -268,9 +278,15 @@ class _SheetState extends ConsumerState<_DanmakuSheet> {
               divisions: 16,
               onChanged: (v) => save(c.copyWith(fontSize: v)),
             ),
-            Text('显示区域  ${(c.areaRatio * 100).round()}%'),
+            const SizedBox(height: 8),
+            Text(
+              '显示区域  ${(c.areaRatio * 100).round()}%',
+              style: Theme.of(context).textTheme.titleSmall,
+            ),
+            const SizedBox(height: 8),
             Wrap(
-              spacing: 6,
+              spacing: 8,
+              runSpacing: 8,
               children: [
                 for (final ratio in [.25, .5, .75, 1.0])
                   ChoiceChip(
@@ -280,9 +296,12 @@ class _SheetState extends ConsumerState<_DanmakuSheet> {
                   ),
               ],
             ),
-            const Text('滚动速度'),
+            const SizedBox(height: 14),
+            Text('滚动速度', style: Theme.of(context).textTheme.titleSmall),
+            const SizedBox(height: 8),
             Wrap(
               spacing: 8,
+              runSpacing: 8,
               children: [
                 for (final (name, seconds) in const [
                   ('慢', 12.0),
@@ -296,8 +315,12 @@ class _SheetState extends ConsumerState<_DanmakuSheet> {
                   ),
               ],
             ),
+            const SizedBox(height: 14),
+            Text('可见弹幕类型', style: Theme.of(context).textTheme.titleSmall),
+            const SizedBox(height: 8),
             Wrap(
-              spacing: 6,
+              spacing: 8,
+              runSpacing: 8,
               children: [
                 FilterChip(
                   label: const Text('滚动'),
@@ -316,6 +339,7 @@ class _SheetState extends ConsumerState<_DanmakuSheet> {
                 ),
               ],
             ),
+            const SizedBox(height: 16),
             TextField(
               controller: keyword,
               onSubmitted: (_) => add(),
@@ -330,20 +354,24 @@ class _SheetState extends ConsumerState<_DanmakuSheet> {
                 ),
               ),
             ),
-            Wrap(
-              spacing: 6,
-              children: [
-                for (final word in c.blockKeywords)
-                  InputChip(
-                    label: Text(word, overflow: TextOverflow.ellipsis),
-                    onDeleted: () => save(
-                      c.copyWith(
-                        blockKeywords: [...c.blockKeywords]..remove(word),
+            if (c.blockKeywords.isNotEmpty) ...[
+              const SizedBox(height: 10),
+              Wrap(
+                spacing: 6,
+                runSpacing: 6,
+                children: [
+                  for (final word in c.blockKeywords)
+                    InputChip(
+                      label: Text(word, overflow: TextOverflow.ellipsis),
+                      onDeleted: () => save(
+                        c.copyWith(
+                          blockKeywords: [...c.blockKeywords]..remove(word),
+                        ),
                       ),
                     ),
-                  ),
-              ],
-            ),
+                ],
+              ),
+            ],
           ],
         ),
       ),

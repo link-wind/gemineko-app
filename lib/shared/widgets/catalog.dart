@@ -1,12 +1,15 @@
+import 'package:dio/dio.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../app/app_state.dart';
+import '../../app/motion.dart';
 import '../../app/theme.dart';
 import '../../data/db/app_database.dart';
 import '../../protocols/maccms/cinema_aggregator.dart';
 import '../../protocols/maccms/maccms_client.dart';
+import 'gemi_surfaces.dart';
 import 'proxied_image.dart';
 
 void openDetail(
@@ -26,17 +29,35 @@ void openDetail(
 }
 
 class Cover extends ConsumerWidget {
-  const Cover(this.url, {super.key});
+  const Cover(
+    this.url, {
+    super.key,
+    this.radius = 18,
+    this.aspectRatio = 2 / 3,
+    this.placeholderIcon = Icons.movie_filter_outlined,
+    this.dio,
+    this.proxyKey,
+    this.headers = const <String, String>{},
+  });
+
   final String url;
+  final double radius;
+  final double aspectRatio;
+  final IconData placeholderIcon;
+  final Dio? dio;
+  final String? proxyKey;
+  final Map<String, String> headers;
+
   @override
   Widget build(BuildContext context, WidgetRef ref) {
-    final placeholder = ColoredBox(
+    final bool reduced = MediaQuery.disableAnimationsOf(context);
+    final Widget placeholder = ColoredBox(
       color: context.gemiColors.subtleSurface,
       child: Center(
         child: Icon(
-          Icons.movie_filter_outlined,
-          size: 36,
-          color: context.gemiColors.readableAccent,
+          placeholderIcon,
+          size: radius <= 12 ? 20 : 32,
+          color: context.gemiColors.readableAccent.withValues(alpha: 0.72),
         ),
       ),
     );
@@ -47,12 +68,49 @@ class Cover extends ConsumerWidget {
         Widget child,
         int? frame,
         bool sync,
-      ) => sync || frame != null ? child : placeholder;
+      ) {
+        if (sync || reduced) {
+          return frame != null || sync ? child : placeholder;
+        }
+        return Stack(
+          fit: StackFit.expand,
+          children: [
+            placeholder,
+            AnimatedOpacity(
+              opacity: frame == null ? 0 : 1,
+              duration: GemiNekoMotion.fast,
+              curve: GemiNekoMotion.smoothOut,
+              child: child,
+            ),
+          ],
+        );
+      }
+
       Widget errorBuilder(
         BuildContext context,
         Object error,
         StackTrace? stack,
       ) => placeholder;
+
+      if (dio != null) {
+        return Image(
+          image: ResizeImage.resizeIfNeeded(
+            480,
+            null,
+            DioNetworkImage(
+              url,
+              dio: dio!,
+              proxyKey: proxyKey ?? 'custom',
+              headers: headers,
+            ),
+          ),
+          fit: BoxFit.cover,
+          gaplessPlayback: true,
+          frameBuilder: frameBuilder,
+          errorBuilder: errorBuilder,
+        );
+      }
+
       if (shouldProxyMetadataImage(url)) {
         final prefs = ref.watch(playerPrefsProvider);
         final proxyUrl = prefs.metadataProxyUrl.trim();
@@ -68,6 +126,7 @@ class Cover extends ConsumerWidget {
               ),
             ),
             fit: BoxFit.cover,
+            gaplessPlayback: true,
             frameBuilder: frameBuilder,
             errorBuilder: errorBuilder,
           );
@@ -77,14 +136,109 @@ class Cover extends ConsumerWidget {
         url,
         fit: BoxFit.cover,
         cacheWidth: 480,
+        gaplessPlayback: true,
         frameBuilder: frameBuilder,
         errorBuilder: errorBuilder,
       );
     }
 
     return ClipRRect(
-      borderRadius: BorderRadius.circular(18),
-      child: AspectRatio(aspectRatio: 2 / 3, child: buildImage()),
+      borderRadius: BorderRadius.circular(radius),
+      child: AspectRatio(aspectRatio: aspectRatio, child: buildImage()),
+    );
+  }
+}
+
+/// 全频道统一海报卡片（2:3 海报 + 可选角标 + 2 行完整片名 + 按压缩放与桌面悬停反馈）。
+class MediaPosterCard extends StatelessWidget {
+  const MediaPosterCard({
+    super.key,
+    required this.title,
+    required this.coverUrl,
+    required this.onTap,
+    this.subtitle = '',
+    this.badge = '',
+    this.badgeIcon,
+    this.badgeAccent = false,
+    this.placeholderIcon = Icons.movie_filter_outlined,
+    this.dio,
+    this.proxyKey,
+    this.headers = const <String, String>{},
+    this.heroTag,
+  });
+
+  final String title;
+  final String coverUrl;
+  final String subtitle;
+  final String badge;
+  final IconData? badgeIcon;
+  final bool badgeAccent;
+  final IconData placeholderIcon;
+  final Dio? dio;
+  final String? proxyKey;
+  final Map<String, String> headers;
+  final String? heroTag;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final Widget coverWidget = Cover(
+      coverUrl,
+      placeholderIcon: placeholderIcon,
+      dio: dio,
+      proxyKey: proxyKey,
+      headers: headers,
+    );
+    final Widget framedCover = heroTag == null
+        ? coverWidget
+        : Hero(tag: heroTag!, child: coverWidget);
+
+    return GemiInteractiveSurface(
+      borderRadius: 18,
+      onTap: onTap,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Stack(
+            children: [
+              framedCover,
+              if (badge.isNotEmpty)
+                Positioned(
+                  top: 8,
+                  right: 8,
+                  left: 8,
+                  child: Align(
+                    alignment: Alignment.topRight,
+                    child: GemiMediaBadge(
+                      badge,
+                      icon: badgeIcon,
+                      accent: badgeAccent,
+                    ),
+                  ),
+                ),
+            ],
+          ),
+          const SizedBox(height: 7),
+          Text(
+            title,
+            maxLines: 2,
+            overflow: TextOverflow.ellipsis,
+            style: Theme.of(context).textTheme.titleSmall?.copyWith(
+              height: 1.24,
+              fontWeight: FontWeight.w700,
+            ),
+          ),
+          if (subtitle.isNotEmpty) ...[
+            const SizedBox(height: 2),
+            Text(
+              subtitle,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: Theme.of(context).textTheme.bodySmall,
+            ),
+          ],
+        ],
+      ),
     );
   }
 }
@@ -116,6 +270,9 @@ class AdaptivePosterGrid extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final double textScale = MediaQuery.textScalerOf(
+      context,
+    ).scale(1.0).clamp(1.0, 1.5);
     return SliverLayoutBuilder(
       builder: (context, constraints) {
         final double extent = constraints.crossAxisExtent;
@@ -126,7 +283,7 @@ class AdaptivePosterGrid extends StatelessWidget {
             crossAxisCount: columns,
             crossAxisSpacing: 12,
             mainAxisSpacing: 16,
-            mainAxisExtent: width * 1.5 + 54,
+            mainAxisExtent: width * 1.5 + 64 * textScale,
           ),
           itemCount: itemCount,
           itemBuilder: itemBuilder,
@@ -143,8 +300,15 @@ class _PosterGridTile extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return InkWell(
-      borderRadius: BorderRadius.circular(18),
+    final String badge = item.remarks.trim();
+    final String subtitle = item.typeName.isNotEmpty
+        ? item.typeName
+        : item.sourceName;
+    return MediaPosterCard(
+      title: item.title,
+      coverUrl: item.cover,
+      badge: badge,
+      subtitle: subtitle,
       onTap: () {
         final String title = CinemaAggregator.normalizeTitleForMatch(
           item.title,
@@ -161,29 +325,6 @@ class _PosterGridTile extends StatelessWidget {
           alternatives: alternatives,
         );
       },
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Cover(item.cover),
-          const SizedBox(height: 6),
-          Flexible(
-            child: Text(
-              item.title,
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              style: const TextStyle(fontWeight: FontWeight.w700),
-            ),
-          ),
-          Flexible(
-            child: Text(
-              item.remarks.isEmpty ? item.typeName : item.remarks,
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              style: Theme.of(context).textTheme.bodySmall,
-            ),
-          ),
-        ],
-      ),
     );
   }
 }
@@ -202,15 +343,20 @@ class Recovery extends StatelessWidget {
   @override
   Widget build(BuildContext context) => Padding(
     padding: const EdgeInsets.symmetric(vertical: 14),
-    child: Column(
+    child: GemiSectionCard(
+      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
       children: [
         Text(
           reason,
+          textAlign: TextAlign.center,
           style: TextStyle(color: Theme.of(context).colorScheme.error),
         ),
+        const SizedBox(height: 8),
         Wrap(
+          alignment: WrapAlignment.center,
+          spacing: 8,
           children: [
-            TextButton(onPressed: retry, child: const Text('重试')),
+            FilledButton.tonal(onPressed: retry, child: const Text('重试')),
             TextButton(
               onPressed: switchSource ?? () => context.go('/settings'),
               child: Text(switchLabel),
@@ -226,52 +372,114 @@ class ResumeTile extends ConsumerWidget {
   const ResumeTile(this.row, {super.key, this.onDelete});
   final WatchProgressData row;
   final VoidCallback? onDelete;
+
   @override
   Widget build(BuildContext context, WidgetRef ref) {
+    final GemiNekoSemanticColors gemi = context.gemiColors;
     final bool isManga = ref
         .watch(importedSourcesProvider)
-        .any((ManagedSource s) => s.site.sourceKey == row.sourceKey && s.site.isManga);
+        .any(
+          (ManagedSource s) =>
+              s.site.sourceKey == row.sourceKey && s.site.isManga,
+        );
     final String episodeText = row.episodeLabel.isEmpty
         ? (isManga ? '第${row.episodeOrdinal}话' : '第${row.episodeOrdinal}集')
         : row.episodeLabel;
     final String progressText = isManga
         ? '$episodeText · 第 ${row.positionMs} / ${row.durationMs} 页'
         : '$episodeText · ${row.positionMs ~/ 60000}:${(row.positionMs ~/ 1000 % 60).toString().padLeft(2, '0')}';
+    final double ratio = row.durationMs > 0
+        ? (row.positionMs / row.durationMs).clamp(0.0, 1.0)
+        : 0.0;
 
-    return ListTile(
-      onTap: () => isManga
-          ? context.push(
-              Uri(
-                pathSegments: ['', 'manga', 'detail', row.sourceKey, row.vodId],
-              ).toString(),
-            )
-          : openDetail(context, row.sourceKey, row.vodId, resume: true),
-      leading: Cover(row.coverUrl),
-      title: Text(row.title, maxLines: 1, overflow: TextOverflow.ellipsis),
-      subtitle: Column(
-        mainAxisSize: MainAxisSize.min,
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Text(
-            progressText,
-            maxLines: 1,
-            overflow: TextOverflow.ellipsis,
-          ),
-          const SizedBox(height: 5),
-          LinearProgressIndicator(
-            value: row.durationMs > 0
-                ? (row.positionMs / row.durationMs).clamp(0.0, 1.0)
-                : 0,
-          ),
-        ],
+    return Material(
+      color: gemi.elevatedSurface,
+      clipBehavior: Clip.antiAlias,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(16),
+        side: BorderSide(
+          color: gemi.glassBorder.withValues(alpha: 0.65),
+          width: 0.8,
+        ),
       ),
-      trailing: onDelete == null
-          ? null
-          : IconButton(
-              tooltip: '删除记录',
-              onPressed: onDelete,
-              icon: const Icon(Icons.delete_outline),
-            ),
+      child: GemiInteractiveSurface(
+        borderRadius: 16,
+        enableHoverLift: false,
+        onTap: () => isManga
+            ? context.push(
+                Uri(
+                  pathSegments: [
+                    '',
+                    'manga',
+                    'detail',
+                    row.sourceKey,
+                    row.vodId,
+                  ],
+                ).toString(),
+              )
+            : openDetail(context, row.sourceKey, row.vodId, resume: true),
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+          child: Row(
+            children: [
+              SizedBox(
+                width: 46,
+                child: Cover(
+                  row.coverUrl,
+                  radius: 10,
+                  placeholderIcon: isManga
+                      ? Icons.menu_book_outlined
+                      : Icons.movie_filter_outlined,
+                ),
+              ),
+              const SizedBox(width: 12),
+              Expanded(
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      row.title,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: Theme.of(context).textTheme.titleSmall,
+                    ),
+                    const SizedBox(height: 3),
+                    Text(
+                      progressText,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                        fontFeatures: const <FontFeature>[
+                          FontFeature.tabularFigures(),
+                        ],
+                      ),
+                    ),
+                    const SizedBox(height: 7),
+                    ClipRRect(
+                      borderRadius: BorderRadius.circular(4),
+                      child: LinearProgressIndicator(
+                        value: ratio,
+                        minHeight: 3.5,
+                        backgroundColor: gemi.subtleSurface,
+                        color: gemi.readableAccent,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              if (onDelete != null) ...[
+                const SizedBox(width: 4),
+                IconButton(
+                  tooltip: '删除记录',
+                  onPressed: onDelete,
+                  icon: const Icon(Icons.delete_outline, size: 20),
+                ),
+              ],
+            ],
+          ),
+        ),
+      ),
     );
   }
 }

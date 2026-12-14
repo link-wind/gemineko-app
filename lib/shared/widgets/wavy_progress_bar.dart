@@ -5,8 +5,16 @@ import 'package:material_ui/material_ui.dart';
 import '../../app/motion.dart';
 import '../../app/theme.dart';
 
-String playbackTime(Duration duration) =>
-    '${duration.inMinutes.toString().padLeft(2, '0')}:${(duration.inSeconds % 60).toString().padLeft(2, '0')}';
+String playbackTime(Duration duration) {
+  final int totalSec = duration.inSeconds.abs();
+  final int hours = totalSec ~/ 3600;
+  final int minutes = (totalSec % 3600) ~/ 60;
+  final int seconds = totalSec % 60;
+  if (hours > 0) {
+    return '$hours:${minutes.toString().padLeft(2, '0')}:${seconds.toString().padLeft(2, '0')}';
+  }
+  return '${minutes.toString().padLeft(2, '0')}:${seconds.toString().padLeft(2, '0')}';
+}
 
 class WavyProgressBar extends StatefulWidget {
   const WavyProgressBar({
@@ -41,6 +49,10 @@ class _WavyProgressBarState extends State<WavyProgressBar>
     vsync: this,
     duration: GemiNekoMotion.fast,
   );
+  late final Listenable _waveRepaint = Listenable.merge(<Listenable>[
+    phase,
+    amplitude,
+  ]);
 
   @override
   void initState() {
@@ -136,6 +148,7 @@ class _WavyProgressBarState extends State<WavyProgressBar>
                     child: RepaintBoundary(
                       child: CustomPaint(
                         painter: _WavePainter(
+                          _waveRepaint,
                           phase,
                           amplitude,
                           value,
@@ -167,6 +180,9 @@ class _WavyProgressBarState extends State<WavyProgressBar>
                               fontSize: 12,
                               fontWeight: FontWeight.w600,
                               color: Colors.white,
+                              fontFeatures: <FontFeature>[
+                                FontFeature.tabularFigures(),
+                              ],
                             ),
                           ),
                         ),
@@ -184,8 +200,13 @@ class _WavyProgressBarState extends State<WavyProgressBar>
 }
 
 class _WavePainter extends CustomPainter {
-  _WavePainter(this.phase, this.amplitude, this.value, this.color)
-    : super(repaint: Listenable.merge([phase, amplitude]));
+  _WavePainter(
+    Listenable repaint,
+    this.phase,
+    this.amplitude,
+    this.value,
+    this.color,
+  ) : super(repaint: repaint);
   final Animation<double> phase;
   final Animation<double> amplitude;
   final double value;
@@ -207,7 +228,7 @@ class _WavePainter extends CustomPainter {
       );
     }
     final Path line = Path()..moveTo(0, middle);
-    for (double x = 1; x < end; x++) {
+    for (double x = 2; x < end; x += 3) {
       final double taper = math.min(1.0, math.min(x, end - x) / 10);
       line.lineTo(
         x,

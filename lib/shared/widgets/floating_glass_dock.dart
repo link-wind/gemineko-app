@@ -108,7 +108,6 @@ class GlassPanel extends StatefulWidget {
     this.refractionStrength = 1.0,
     this.rimStrength = 1.0,
     this.elevated = false,
-    this.tintAccent = false,
     this.forceDark = false,
   });
 
@@ -118,7 +117,6 @@ class GlassPanel extends StatefulWidget {
   final double refractionStrength;
   final double rimStrength;
   final bool elevated;
-  final bool tintAccent;
   final bool forceDark;
 
   @override

@@ -254,11 +254,21 @@ class _PlayerStageState extends State<_PlayerStage> {
               IgnorePointer(
                 child: Align(
                   alignment: const Alignment(0, -.4),
-                  child: AnimatedScale(
-                    scale: p.rate == 2 ? 1 : 0,
+                  child: AnimatedSwitcher(
                     duration: GemiNekoMotion.fast,
-                    curve: GemiNekoMotion.springOvershoot,
-                    child: capsule('2.0x 涡轮倍速'),
+                    switchInCurve: GemiNekoMotion.springOvershoot,
+                    switchOutCurve: GemiNekoMotion.smoothOut,
+                    child: p.rate == 2
+                        ? AnimatedScale(
+                            key: const ValueKey<String>('turbo-2x'),
+                            scale: 1,
+                            duration: GemiNekoMotion.fast,
+                            curve: GemiNekoMotion.springOvershoot,
+                            child: capsule('2.0x 涡轮倍速'),
+                          )
+                        : const SizedBox.shrink(
+                            key: ValueKey<String>('turbo-idle'),
+                          ),
                   ),
                 ),
               ),

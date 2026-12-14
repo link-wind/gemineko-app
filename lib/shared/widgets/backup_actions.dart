@@ -118,25 +118,33 @@ class _BackupDialogState extends ConsumerState<_BackupDialog> {
         width: 480,
         child: Column(
           mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
             Text(
               widget.importing
                   ? '仅导入可信 JSON，将覆盖本地片源、偏好、收藏与历史。'
                   : '备份包含片源地址和代理配置，请妥善保管。',
+              style: Theme.of(context).textTheme.bodySmall,
             ),
-            if (busy) const LinearProgressIndicator(),
+            const SizedBox(height: 12),
+            if (busy) ...[
+              const LinearProgressIndicator(),
+              const SizedBox(height: 12),
+            ],
             TextField(
               controller: input,
               readOnly: !widget.importing || busy,
               minLines: 3,
               maxLines: 7,
-              decoration: const InputDecoration(hintText: '备份 JSON'),
+              decoration: const InputDecoration(hintText: '粘贴或查看备份 JSON'),
             ),
-            if (error != null)
+            if (error != null) ...[
+              const SizedBox(height: 10),
               Text(
                 error!,
                 style: TextStyle(color: Theme.of(context).colorScheme.error),
               ),
+            ],
           ],
         ),
       ),

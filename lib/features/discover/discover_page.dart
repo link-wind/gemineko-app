@@ -12,7 +12,9 @@ import '../../protocols/maccms/maccms_client.dart';
 import '../../protocols/metadata/tmdb_client.dart';
 import '../../shared/widgets/catalog.dart';
 import '../../shared/widgets/expressive_buttons.dart';
+import '../../shared/widgets/gemi_surfaces.dart';
 import '../../shared/widgets/moon_scene.dart';
+import '../../shared/widgets/shimmer_skeleton.dart';
 import '../../shared/widgets/source_import_sheet.dart';
 import '../manga/manga_discover_section.dart';
 
@@ -55,15 +57,7 @@ class _DiscoverPageState extends ConsumerState<DiscoverPage> {
             alignment: Alignment.topCenter,
             child: ConstrainedBox(
               constraints: const BoxConstraints(maxWidth: 1260),
-              child: ListView(
-                padding: EdgeInsets.fromLTRB(
-                  16,
-                  kGemiNekoHeaderHeight + 12,
-                  16,
-                  bottom,
-                ),
-                children: const <Widget>[MangaDiscoverSection()],
-              ),
+              child: MangaDiscoverSection(bottomPadding: bottom),
             ),
           );
         }
@@ -88,17 +82,21 @@ class _DiscoverPageState extends ConsumerState<DiscoverPage> {
                           if (!empty) _toolbar(context, enabled, current, wide),
                           if (history.isNotEmpty) ...[
                             Text('继续观看', style: text.titleLarge),
+                            const SizedBox(height: 8),
                             SizedBox(
-                              height: 96,
-                              child: ListView.builder(
+                              height: 88,
+                              child: ListView.separated(
                                 scrollDirection: Axis.horizontal,
                                 itemCount: history.length,
+                                separatorBuilder: (_, _) =>
+                                    const SizedBox(width: 10),
                                 itemBuilder: (_, i) => SizedBox(
-                                  width: 258,
+                                  width: 268,
                                   child: ResumeTile(history[i]),
                                 ),
                               ),
                             ),
+                            const SizedBox(height: 12),
                           ],
                           if (channel == GemiNekoChannel.anime)
                             const _AnimeSchedule()
@@ -422,7 +420,7 @@ List<Widget> _buildLatestSlivers(
     loading: () => <Widget>[
       SliverPadding(
         padding: EdgeInsets.fromLTRB(16, 0, 16, bottom),
-        sliver: const SliverToBoxAdapter(child: LinearProgressIndicator()),
+        sliver: const SliverPosterGridSkeleton(itemCount: 8),
       ),
     ],
     error: (_, _) => [SliverToBoxAdapter(child: SizedBox(height: bottom))],
@@ -559,7 +557,7 @@ class _AnimeScheduleState extends ConsumerState<_AnimeSchedule>
           ),
           const SizedBox(height: 14),
           calendar.when(
-            loading: () => const LinearProgressIndicator(),
+            loading: () => const CalendarSkeleton(),
             error: (e, _) => Row(
               children: [
                 Expanded(
@@ -803,11 +801,18 @@ class _TmdbCatalogState extends ConsumerState<_TmdbCatalog> {
           AdaptivePosterGrid(
             itemCount: items.length,
             itemBuilder: (_, i) => _TmdbPoster(items[i], names),
-          ),
+          )
+        else if (catalog.isLoading)
+          const SliverPosterGridSkeleton(itemCount: 8),
         SliverToBoxAdapter(
           child: catalog.when(
             skipLoadingOnRefresh: false,
-            loading: () => const LinearProgressIndicator(),
+            loading: () => items.isEmpty
+                ? const SizedBox.shrink()
+                : const Padding(
+                    padding: EdgeInsets.symmetric(vertical: 12),
+                    child: LinearProgressIndicator(),
+                  ),
             error: (error, _) => _failure(error, () {
               ref.invalidate(provider);
               if (genres.hasError) ref.invalidate(tmdbGenresProvider(type));
@@ -903,25 +908,8 @@ class _TmdbPoster extends StatelessWidget {
       if (genres.isEmpty) type else ...genres,
       if (item.year.isNotEmpty) item.year,
     ].join(' · ');
-    Widget badge(String label) => DecoratedBox(
-      decoration: BoxDecoration(
-        color: Colors.black87,
-        borderRadius: BorderRadius.circular(12),
-      ),
-      child: Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 3),
-        child: Text(
-          label,
-          style: const TextStyle(
-            color: Colors.white,
-            fontSize: 12,
-            fontWeight: FontWeight.w700,
-          ),
-        ),
-      ),
-    );
-    return InkWell(
-      borderRadius: BorderRadius.circular(18),
+    return GemiInteractiveSurface(
+      borderRadius: 18,
       onTap: () => GemiNekoShell.searchOf(context).openWithQuery(item.title),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
@@ -932,32 +920,34 @@ class _TmdbPoster extends StatelessWidget {
               Positioned(
                 left: 8,
                 top: 8,
-                child: badge(item.year.isEmpty ? type : item.year),
+                child: GemiMediaBadge(item.year.isEmpty ? type : item.year),
               ),
               if (item.voteAverage > 0)
                 Positioned(
                   right: 8,
                   bottom: 8,
-                  child: badge('★ ${item.voteAverage.toStringAsFixed(1)}'),
+                  child: GemiMediaBadge(
+                    '★ ${item.voteAverage.toStringAsFixed(1)}',
+                  ),
                 ),
             ],
           ),
-          const SizedBox(height: 6),
-          Flexible(
-            child: Text(
-              item.title,
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              style: const TextStyle(fontWeight: FontWeight.w700),
+          const SizedBox(height: 7),
+          Text(
+            item.title,
+            maxLines: 2,
+            overflow: TextOverflow.ellipsis,
+            style: Theme.of(context).textTheme.titleSmall?.copyWith(
+              height: 1.24,
+              fontWeight: FontWeight.w700,
             ),
           ),
-          Flexible(
-            child: Text(
-              subtitle,
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              style: Theme.of(context).textTheme.bodySmall,
-            ),
+          const SizedBox(height: 2),
+          Text(
+            subtitle,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: Theme.of(context).textTheme.bodySmall,
           ),
         ],
       ),

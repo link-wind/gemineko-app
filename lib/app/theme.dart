@@ -532,16 +532,102 @@ class GemiNekoTheme {
           isDark ? const Color(0xFFFBBF24) : const Color(0xFFB45309),
     );
 
+    final TextTheme baseText =
+        (isDark ? ThemeData.dark() : ThemeData.light()).textTheme;
+    final TextTheme textTheme = baseText.copyWith(
+      headlineMedium: baseText.headlineMedium?.copyWith(
+        fontSize: 26,
+        height: 1.24,
+        fontWeight: FontWeight.w800,
+        letterSpacing: -0.5,
+      ),
+      headlineSmall: baseText.headlineSmall?.copyWith(
+        fontSize: 21,
+        height: 1.28,
+        fontWeight: FontWeight.w800,
+        letterSpacing: -0.3,
+      ),
+      titleLarge: baseText.titleLarge?.copyWith(
+        fontSize: 18,
+        height: 1.32,
+        fontWeight: FontWeight.w800,
+        letterSpacing: -0.2,
+      ),
+      titleMedium: baseText.titleMedium?.copyWith(
+        fontSize: 15.5,
+        height: 1.35,
+        fontWeight: FontWeight.w700,
+        letterSpacing: -0.1,
+      ),
+      titleSmall: baseText.titleSmall?.copyWith(
+        fontSize: 13.5,
+        height: 1.35,
+        fontWeight: FontWeight.w700,
+      ),
+      bodyLarge: baseText.bodyLarge?.copyWith(fontSize: 15, height: 1.5),
+      bodyMedium: baseText.bodyMedium?.copyWith(fontSize: 14, height: 1.48),
+      bodySmall: baseText.bodySmall?.copyWith(
+        fontSize: 12.5,
+        height: 1.4,
+        color: scheme.onSurface.withValues(alpha: isDark ? 0.68 : 0.62),
+      ),
+      labelLarge: baseText.labelLarge?.copyWith(
+        fontSize: 13.5,
+        fontWeight: FontWeight.w700,
+      ),
+      labelMedium: baseText.labelMedium?.copyWith(
+        fontSize: 12,
+        fontWeight: FontWeight.w600,
+      ),
+    );
+
+    final OutlineInputBorder restingInputBorder = OutlineInputBorder(
+      borderRadius: BorderRadius.circular(16),
+      borderSide: BorderSide(
+        color: glassBorder.withValues(alpha: isDark ? 0.55 : 0.72),
+        width: 0.9,
+      ),
+    );
+
     return ThemeData(
       useMaterial3: true,
       brightness: isDark ? Brightness.dark : Brightness.light,
       colorScheme: scheme,
+      textTheme: textTheme,
       scaffoldBackgroundColor: canvas,
       appBarTheme: AppBarTheme(
         backgroundColor: Colors.transparent,
         surfaceTintColor: Colors.transparent,
         elevation: 0,
         foregroundColor: scheme.onSurface,
+      ),
+      dividerTheme: DividerThemeData(
+        color: glassBorder.withValues(alpha: 0.6),
+        thickness: 0.6,
+        space: 1,
+      ),
+      dialogTheme: DialogThemeData(
+        backgroundColor: elevatedSurface,
+        surfaceTintColor: Colors.transparent,
+        elevation: 10,
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(24),
+          side: BorderSide(color: glassBorder.withValues(alpha: 0.75)),
+        ),
+      ),
+      bottomSheetTheme: BottomSheetThemeData(
+        backgroundColor: elevatedSurface,
+        surfaceTintColor: Colors.transparent,
+        shape: const RoundedRectangleBorder(
+          borderRadius: BorderRadius.vertical(top: Radius.circular(28)),
+        ),
+      ),
+      chipTheme: ChipThemeData(
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+        side: BorderSide(color: glassBorder.withValues(alpha: 0.65), width: 0.8),
+        backgroundColor: subtleSurface,
+        selectedColor: seed.withValues(alpha: isDark ? 0.24 : 0.16),
+        labelStyle: textTheme.labelMedium,
       ),
       textButtonTheme: TextButtonThemeData(
         style: TextButton.styleFrom(foregroundColor: readableAccent),
@@ -552,8 +638,25 @@ class GemiNekoTheme {
         selectionColor: readableAccent.withValues(alpha: 0.24),
       ),
       inputDecorationTheme: InputDecorationTheme(
+        filled: true,
+        fillColor: subtleSurface,
+        contentPadding: const EdgeInsets.symmetric(
+          horizontal: 14,
+          vertical: 12,
+        ),
+        border: restingInputBorder,
+        enabledBorder: restingInputBorder,
         focusedBorder: OutlineInputBorder(
-          borderSide: BorderSide(color: readableAccent, width: 1.8),
+          borderRadius: BorderRadius.circular(16),
+          borderSide: BorderSide(color: readableAccent, width: 1.6),
+        ),
+        errorBorder: OutlineInputBorder(
+          borderRadius: BorderRadius.circular(16),
+          borderSide: BorderSide(color: scheme.error, width: 1.2),
+        ),
+        focusedErrorBorder: OutlineInputBorder(
+          borderRadius: BorderRadius.circular(16),
+          borderSide: BorderSide(color: scheme.error, width: 1.6),
         ),
         floatingLabelStyle: TextStyle(color: readableAccent),
       ),
@@ -562,8 +665,8 @@ class GemiNekoTheme {
         color: elevatedSurface,
         margin: EdgeInsets.zero,
         shape: RoundedRectangleBorder(
-          borderRadius: BorderRadius.circular(22),
-          side: BorderSide(color: glassBorder),
+          borderRadius: BorderRadius.circular(20),
+          side: BorderSide(color: glassBorder.withValues(alpha: 0.75)),
         ),
       ),
       filledButtonTheme: FilledButtonThemeData(

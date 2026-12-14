@@ -1,4 +1,4 @@
-/// 发现页「漫画」频道专属视图（零内置漫画源，支持声明式 HTML/JSON 漫画源热门流、搜索与本地矢量演示阅读）。
+/// 发现页「漫画」频道专属 Sliver 视图（零内置漫画源，懒加载海报网格，无 shrinkWrap 性能陷阱）。
 library;
 
 import 'dart:async';
@@ -8,18 +8,20 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 import 'package:material_ui/material_ui.dart';
 
+import '../../app/app_shell.dart';
 import '../../app/app_state.dart';
 import '../../app/theme.dart';
 import '../../protocols/maccms/cinema_aggregator.dart';
 import '../../protocols/maccms/maccms_client.dart';
 import '../../protocols/maccms/subscription_parser.dart';
 import '../../protocols/manga/manga_client.dart';
+import '../../shared/widgets/catalog.dart';
 import '../../shared/widgets/expressive_buttons.dart';
-import '../../shared/widgets/proxied_image.dart';
+import '../../shared/widgets/shimmer_skeleton.dart';
 import '../../shared/widgets/source_import_sheet.dart';
 import 'manga_reader_page.dart';
 
-final _mangaRankProvider = FutureProvider.autoDispose
+final mangaRankProvider = FutureProvider.autoDispose
     .family<List<MangaSummary>, int>((ref, refresh) async {
       final List<ParsedSourceSite> rankSources = ref
           .watch(importedSourcesProvider)
@@ -78,7 +80,9 @@ final _mangaRankProvider = FutureProvider.autoDispose
     }, retry: (_, _) => null);
 
 class MangaDiscoverSection extends ConsumerStatefulWidget {
-  const MangaDiscoverSection({super.key});
+  const MangaDiscoverSection({super.key, this.bottomPadding = 110});
+
+  final double bottomPadding;
 
   @override
   ConsumerState<MangaDiscoverSection> createState() =>
@@ -171,48 +175,56 @@ class _MangaDiscoverSectionState extends ConsumerState<MangaDiscoverSection> {
     final PlayerAndNetworkPrefs prefs = ref.watch(playerPrefsProvider);
 
     if (mangaSources.isEmpty) {
-      return Padding(
-        padding: const EdgeInsets.symmetric(vertical: 28, horizontal: 8),
-        child: Column(
-          children: [
-            Icon(
-              Icons.auto_stories_outlined,
-              size: 56,
-              color: context.gemiColors.readableAccent,
-            ),
-            const SizedBox(height: 14),
-            Text(
-              '漫画阅读器',
-              style: text.headlineSmall?.copyWith(fontWeight: FontWeight.w800),
-            ),
-            const SizedBox(height: 8),
-            Text(
-              '零内置漫画源 · 支持导入声明式 JSON / Base58 漫画规则，阅读条漫、单页与日漫双页 RTL。',
-              textAlign: TextAlign.center,
-              style: text.bodyMedium,
-            ),
-            const SizedBox(height: 20),
-            Wrap(
-              spacing: 12,
-              runSpacing: 10,
-              alignment: WrapAlignment.center,
+      return Center(
+        child: SingleChildScrollView(
+          padding: EdgeInsets.fromLTRB(
+            24,
+            kGemiNekoHeaderHeight + 28,
+            24,
+            widget.bottomPadding,
+          ),
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 460),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
               children: [
-                SquishPlayButton(
-                  '导入漫画规则源',
-                  icon: Icons.add_rounded,
-                  onPressed: () => showSourceImportSheet(context),
+                Icon(
+                  Icons.auto_stories_outlined,
+                  size: 56,
+                  color: context.gemiColors.readableAccent,
                 ),
-                OutlinedButton.icon(
-                  onPressed: () => context.push(
-                    '/manga/read',
-                    extra: const MangaReaderLaunchArgs.demo(),
-                  ),
-                  icon: const Icon(Icons.menu_book_rounded),
-                  label: const Text('体验漫画阅读器'),
+                const SizedBox(height: 14),
+                Text('漫画阅读器', style: text.headlineSmall),
+                const SizedBox(height: 8),
+                Text(
+                  '零内置漫画源 · 支持导入声明式 HTML / JSON API / Base58 漫画规则，阅读条漫、单页与日漫双页 RTL。',
+                  textAlign: TextAlign.center,
+                  style: text.bodyMedium,
+                ),
+                const SizedBox(height: 22),
+                Wrap(
+                  spacing: 12,
+                  runSpacing: 10,
+                  alignment: WrapAlignment.center,
+                  children: [
+                    SquishPlayButton(
+                      '导入漫画规则源',
+                      icon: Icons.add_rounded,
+                      onPressed: () => showSourceImportSheet(context),
+                    ),
+                    OutlinedButton.icon(
+                      onPressed: () => context.push(
+                        '/manga/read',
+                        extra: const MangaReaderLaunchArgs.demo(),
+                      ),
+                      icon: const Icon(Icons.menu_book_rounded),
+                      label: const Text('体验漫画阅读器'),
+                    ),
+                  ],
                 ),
               ],
             ),
-          ],
+          ),
         ),
       );
     }
@@ -220,252 +232,207 @@ class _MangaDiscoverSectionState extends ConsumerState<MangaDiscoverSection> {
     final bool hasRankSources = mangaSources.any(
       (ParsedSourceSite s) => s.mangaRule.rankURL.isNotEmpty,
     );
+    final AsyncValue<List<MangaSummary>>? rank = hasRankSources && !_hasSearched
+        ? ref.watch(mangaRankProvider(_rankRefresh))
+        : null;
 
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        Row(
-          children: [
-            Expanded(
-              child: Text(
-                '漫画书库（${mangaSources.length} 个已启用漫画源）',
-                style: text.titleLarge?.copyWith(fontWeight: FontWeight.w800),
-              ),
+    return RefreshIndicator(
+      onRefresh: () async {
+        if (hasRankSources) {
+          setState(() => _rankRefresh++);
+        }
+      },
+      child: CustomScrollView(
+        slivers: [
+          SliverPadding(
+            padding: const EdgeInsets.fromLTRB(
+              16,
+              kGemiNekoHeaderHeight + 12,
+              16,
+              12,
             ),
-            TextButton.icon(
-              onPressed: () => context.push(
-                '/manga/read',
-                extra: const MangaReaderLaunchArgs.demo(),
-              ),
-              icon: const Icon(Icons.menu_book_outlined, size: 18),
-              label: const Text('演示阅读器'),
-            ),
-            IconButton(
-              tooltip: '导入漫画源',
-              onPressed: () => showSourceImportSheet(context),
-              icon: const Icon(Icons.add_circle_outline),
-            ),
-          ],
-        ),
-        const SizedBox(height: 10),
-        Row(
-          children: [
-            Expanded(
-              child: TextField(
-                controller: _controller,
-                textInputAction: TextInputAction.search,
-                onSubmitted: (_) => _search(mangaSources),
-                decoration: InputDecoration(
-                  hintText: '搜索漫画名称…',
-                  prefixIcon: const Icon(Icons.search_rounded),
-                  suffixIcon: _hasSearched
-                      ? IconButton(
-                          tooltip: '清空搜索',
-                          onPressed: _clearSearch,
-                          icon: const Icon(Icons.close_rounded, size: 18),
-                        )
-                      : null,
-                  border: const OutlineInputBorder(),
-                  isDense: true,
-                ),
-              ),
-            ),
-            const SizedBox(width: 8),
-            FilledButton(
-              onPressed: _searching ? null : () => _search(mangaSources),
-              child: const Text('搜漫画'),
-            ),
-          ],
-        ),
-        const SizedBox(height: 14),
-        if (_searching) const LinearProgressIndicator(),
-        if (_hasSearched) ...[
-          if (!_searching && _results.isEmpty)
-            _allFailed
-                ? Row(
+            sliver: SliverToBoxAdapter(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Row(
                     children: [
-                      const Expanded(child: Text('漫画源暂时无响应，请稍后重试')),
-                      TextButton(
-                        onPressed: () => _search(mangaSources),
-                        child: const Text('重试'),
+                      Expanded(
+                        child: Text(
+                          '漫画书库（${mangaSources.length} 个已启用漫画源）',
+                          style: text.titleLarge,
+                        ),
+                      ),
+                      if (hasRankSources && !_hasSearched)
+                        IconButton(
+                          tooltip: '刷新热门漫画',
+                          onPressed: () => setState(() => _rankRefresh++),
+                          icon: const Icon(Icons.refresh_rounded, size: 20),
+                        ),
+                      IconButton(
+                        tooltip: '导入漫画源',
+                        onPressed: () => showSourceImportSheet(context),
+                        icon: const Icon(Icons.add_circle_outline),
                       ),
                     ],
-                  )
-                : const Text('未找到匹配漫画，换个关键词试试。'),
-          if (_results.isNotEmpty) ...[
-            const SizedBox(height: 8),
-            _buildGrid(
-              context,
-              _results,
-              directDio: directDio,
-              proxyDio: proxyDio,
-              prefs: prefs,
-            ),
-          ],
-        ] else if (hasRankSources) ...[
-          _buildRankSection(
-            context,
-            directDio: directDio,
-            proxyDio: proxyDio,
-            prefs: prefs,
-          ),
-        ],
-      ],
-    );
-  }
-
-  Widget _buildRankSection(
-    BuildContext context, {
-    required Dio directDio,
-    required Dio proxyDio,
-    required PlayerAndNetworkPrefs prefs,
-  }) {
-    final AsyncValue<List<MangaSummary>> rank = ref.watch(
-      _mangaRankProvider(_rankRefresh),
-    );
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        Row(
-          children: [
-            Expanded(
-              child: Text(
-                '热门漫画',
-                style: Theme.of(
-                  context,
-                ).textTheme.titleMedium?.copyWith(fontWeight: FontWeight.w800),
+                  ),
+                  const SizedBox(height: 10),
+                  Row(
+                    children: [
+                      Expanded(
+                        child: TextField(
+                          controller: _controller,
+                          textInputAction: TextInputAction.search,
+                          onSubmitted: (_) => _search(mangaSources),
+                          decoration: InputDecoration(
+                            hintText: '搜索漫画名称…',
+                            prefixIcon: const Icon(Icons.search_rounded),
+                            suffixIcon: _hasSearched
+                                ? IconButton(
+                                    tooltip: '清空搜索',
+                                    onPressed: _clearSearch,
+                                    icon: const Icon(
+                                      Icons.close_rounded,
+                                      size: 18,
+                                    ),
+                                  )
+                                : null,
+                            isDense: true,
+                          ),
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                      FilledButton(
+                        onPressed: _searching
+                            ? null
+                            : () => _search(mangaSources),
+                        child: const Text('搜漫画'),
+                      ),
+                    ],
+                  ),
+                  if (!_hasSearched && hasRankSources) ...[
+                    const SizedBox(height: 16),
+                    Text('热门漫画', style: text.titleMedium),
+                  ],
+                ],
               ),
             ),
-            IconButton(
-              tooltip: '刷新热门漫画',
-              onPressed: () => setState(() => _rankRefresh++),
-              icon: const Icon(Icons.refresh_rounded, size: 20),
-            ),
-          ],
-        ),
-        const SizedBox(height: 8),
-        rank.when(
-          skipLoadingOnRefresh: false,
-          loading: () => const Padding(
-            padding: EdgeInsets.symmetric(vertical: 20),
-            child: LinearProgressIndicator(),
           ),
-          error: (Object e, _) => Row(
-            children: [
-              Expanded(
-                child: Text(
-                  '热门漫画加载失败：${MacCmsClient.safeErrorSummary(e)}',
+          if (_hasSearched) ...[
+            if (_searching && _results.isEmpty)
+              const SliverPadding(
+                padding: EdgeInsets.symmetric(horizontal: 16),
+                sliver: SliverPosterGridSkeleton(itemCount: 8),
+              )
+            else if (!_searching && _results.isEmpty)
+              SliverPadding(
+                padding: const EdgeInsets.symmetric(horizontal: 16),
+                sliver: SliverToBoxAdapter(
+                  child: _allFailed
+                      ? Row(
+                          children: [
+                            const Expanded(child: Text('漫画源暂时无响应，请稍后重试')),
+                            TextButton(
+                              onPressed: () => _search(mangaSources),
+                              child: const Text('重试'),
+                            ),
+                          ],
+                        )
+                      : const Text('未找到匹配漫画，换个关键词试试。'),
                 ),
-              ),
-              TextButton(
-                onPressed: () => setState(() => _rankRefresh++),
-                child: const Text('重试'),
-              ),
-            ],
-          ),
-          data: (List<MangaSummary> items) => items.isEmpty
-              ? const Text('当前漫画源暂无热门列表，可直接输入关键词搜漫画。')
-              : _buildGrid(
-                  context,
-                  items,
+              )
+            else
+              SliverPadding(
+                padding: const EdgeInsets.symmetric(horizontal: 16),
+                sliver: _buildSliverGrid(
+                  _results,
                   directDio: directDio,
                   proxyDio: proxyDio,
                   prefs: prefs,
                 ),
-        ),
-      ],
+              ),
+          ] else if (rank != null) ...[
+            ...rank.when(
+              skipLoadingOnRefresh: false,
+              loading: () => const <Widget>[
+                SliverPadding(
+                  padding: EdgeInsets.symmetric(horizontal: 16),
+                  sliver: SliverPosterGridSkeleton(itemCount: 8),
+                ),
+              ],
+              error: (Object e, _) => <Widget>[
+                SliverPadding(
+                  padding: const EdgeInsets.symmetric(horizontal: 16),
+                  sliver: SliverToBoxAdapter(
+                    child: Recovery(
+                      '热门漫画加载失败：${MacCmsClient.safeErrorSummary(e)}',
+                      retry: () => setState(() => _rankRefresh++),
+                      switchLabel: '管理源',
+                    ),
+                  ),
+                ),
+              ],
+              data: (List<MangaSummary> items) => items.isEmpty
+                  ? const <Widget>[
+                      SliverPadding(
+                        padding: EdgeInsets.symmetric(horizontal: 16),
+                        sliver: SliverToBoxAdapter(
+                          child: Text('当前漫画源暂无热门列表，可直接输入关键词搜漫画。'),
+                        ),
+                      ),
+                    ]
+                  : <Widget>[
+                      SliverPadding(
+                        padding: const EdgeInsets.symmetric(horizontal: 16),
+                        sliver: _buildSliverGrid(
+                          items,
+                          directDio: directDio,
+                          proxyDio: proxyDio,
+                          prefs: prefs,
+                        ),
+                      ),
+                    ],
+            ),
+          ],
+          SliverToBoxAdapter(child: SizedBox(height: widget.bottomPadding)),
+        ],
+      ),
     );
   }
 
-  Widget _buildGrid(
-    BuildContext context,
+  Widget _buildSliverGrid(
     List<MangaSummary> items, {
     required Dio directDio,
     required Dio proxyDio,
     required PlayerAndNetworkPrefs prefs,
   }) {
-    final TextTheme text = Theme.of(context).textTheme;
-    return LayoutBuilder(
-      builder: (context, box) {
-        final int cols = (box.maxWidth / 155).round().clamp(2, 6);
-        return GridView.builder(
-          shrinkWrap: true,
-          physics: const NeverScrollableScrollPhysics(),
-          gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
-            crossAxisCount: cols,
-            crossAxisSpacing: 12,
-            mainAxisSpacing: 14,
-            childAspectRatio: 0.56,
+    return AdaptivePosterGrid(
+      itemCount: items.length,
+      itemBuilder: (BuildContext context, int i) {
+        final MangaSummary item = items[i];
+        final Dio coverDio = item.useProxy ? proxyDio : directDio;
+        final String coverKey = item.useProxy && prefs.proxySplitEnabled
+            ? 'manga-cover-proxy-${prefs.metadataProxyUrl}'
+            : 'manga-cover';
+        return MediaPosterCard(
+          title: item.title,
+          coverUrl: item.coverUrl,
+          subtitle: item.author.isEmpty ? item.sourceName : item.author,
+          placeholderIcon: Icons.menu_book_outlined,
+          dio: coverDio,
+          proxyKey: coverKey,
+          headers: item.headers,
+          onTap: () => context.push(
+            Uri(
+              pathSegments: [
+                '',
+                'manga',
+                'detail',
+                item.sourceKey,
+                item.mangaId,
+              ],
+            ).toString(),
           ),
-          itemCount: items.length,
-          itemBuilder: (context, i) {
-            final MangaSummary item = items[i];
-            final Dio coverDio = item.useProxy ? proxyDio : directDio;
-            final String coverKey =
-                item.useProxy && prefs.proxySplitEnabled
-                ? 'manga-cover-proxy-${prefs.metadataProxyUrl}'
-                : 'manga-cover';
-            return InkWell(
-              borderRadius: BorderRadius.circular(18),
-              onTap: () => context.push(
-                Uri(
-                  pathSegments: [
-                    '',
-                    'manga',
-                    'detail',
-                    item.sourceKey,
-                    item.mangaId,
-                  ],
-                ).toString(),
-              ),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Expanded(
-                    child: ClipRRect(
-                      borderRadius: BorderRadius.circular(18),
-                      child: item.coverUrl.isEmpty
-                          ? ColoredBox(
-                              color: context.gemiColors.subtleSurface,
-                              child: const Center(
-                                child: Icon(Icons.menu_book_outlined),
-                              ),
-                            )
-                          : Image(
-                              image: DioNetworkImage(
-                                item.coverUrl,
-                                dio: coverDio,
-                                proxyKey: coverKey,
-                                headers: item.headers,
-                              ),
-                              fit: BoxFit.cover,
-                              width: double.infinity,
-                              errorBuilder: (_, _, _) => ColoredBox(
-                                color: context.gemiColors.subtleSurface,
-                                child: const Center(
-                                  child: Icon(Icons.menu_book_outlined),
-                                ),
-                              ),
-                            ),
-                    ),
-                  ),
-                  const SizedBox(height: 6),
-                  Text(
-                    item.title,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: const TextStyle(fontWeight: FontWeight.w700),
-                  ),
-                  Text(
-                    item.author.isEmpty ? item.sourceName : item.author,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: text.bodySmall,
-                  ),
-                ],
-              ),
-            );
-          },
         );
       },
     );

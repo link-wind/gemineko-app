@@ -14,6 +14,7 @@ import '../../app/theme.dart';
 import '../../shared/widgets/ad_shield_switch.dart';
 import '../../shared/widgets/backup_actions.dart';
 import '../../shared/widgets/expressive_buttons.dart';
+import '../../shared/widgets/gemi_surfaces.dart';
 import '../../shared/widgets/source_import_sheet.dart';
 
 Offset _center(BuildContext context) {
@@ -33,245 +34,324 @@ class SettingsPage extends ConsumerWidget {
     final progress = ref.watch(sourceCheckProgressProvider);
     final checking = progress.done < progress.total;
     final PlayerAndNetworkPrefs prefs = ref.watch(playerPrefsProvider);
+    final bool wide = MediaQuery.sizeOf(context).width >= 840;
     return Align(
       alignment: Alignment.topCenter,
       child: ConstrainedBox(
-        constraints: const BoxConstraints(maxWidth: 740),
+        constraints: const BoxConstraints(maxWidth: 760),
         child: ListView(
-          padding: const EdgeInsets.fromLTRB(
+          padding: EdgeInsets.fromLTRB(
             18,
             kGemiNekoHeaderHeight + 8,
             18,
-            124,
+            wide ? 32 : 124,
           ),
           children: [
-            const _Heading('外观与多主题色'),
-            const _Appearance(),
-            _Heading('片源管理（${sites.length}）'),
-            const Text('零内置源 · 片源与测活结果保存在本机'),
-            if (sites.isNotEmpty) ...[
-              OutlinedButton.icon(
-                onPressed: checking ? null : sources.checkAllSources,
-                icon: const Icon(Icons.speed),
-                label: const Text('一键全量测活'),
-              ),
-              if (checking) ...[
-                LinearProgressIndicator(value: progress.done / progress.total),
-                Text('${progress.done} / ${progress.total} 源'),
-              ],
-            ],
-            for (final ManagedSource source in sites)
-              ListTile(
-                contentPadding: EdgeInsets.zero,
-                title: Text(
-                  source.site.name,
-                  maxLines: 2,
-                  overflow: TextOverflow.ellipsis,
-                ),
-                subtitle: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(
-                      '${source.site.isManga ? '漫画源' : source.site.isKazumi ? 'Kazumi' : 'MacCMS'} · ${source.site.sourceKey}',
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                    ),
-                    if (source.lastStatus.isNotEmpty)
-                      Text(
-                        source.lastStatus == 'OK'
-                            ? '${source.lastLatencyMs}ms'
-                            : source.lastError,
-                        style: TextStyle(
-                          color: source.lastStatus == 'OK'
-                              ? context.gemiColors.adShieldSuccess
-                              : Theme.of(context).colorScheme.error,
-                        ),
-                      ),
-                  ],
-                ),
-                trailing: Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    Switch(
-                      value: source.enabled,
-                      onChanged: (_) =>
-                          sources.toggleEnabled(source.site.sourceKey),
-                    ),
-                    IconButton(
-                      tooltip: '删除片源',
-                      onPressed: () async {
-                        final bool? confirmed = await showDialog<bool>(
-                          context: context,
-                          builder: (context) => AlertDialog(
-                            title: const Text('删除片源？'),
-                            content: Text(
-                              '${source.site.name}\n\n关联收藏与历史记录仍保留原片源标识，不会误串到后续新导入片源。',
-                              maxLines: 5,
-                              overflow: TextOverflow.ellipsis,
-                            ),
-                            actions: [
-                              TextButton(
-                                onPressed: () => Navigator.pop(context),
-                                child: const Text('取消'),
-                              ),
-                              FilledButton(
-                                onPressed: () => Navigator.pop(context, true),
-                                child: const Text('删除'),
-                              ),
-                            ],
-                          ),
-                        );
-                        if (confirmed == true && context.mounted) {
-                          sources.removeSource(source.site.sourceKey);
-                        }
-                      },
-                      icon: const Icon(Icons.delete_outline_rounded),
-                    ),
-                  ],
-                ),
-              ),
-            Align(
-              alignment: Alignment.centerLeft,
-              child: TextButton.icon(
+            const GemiSectionHeader('外观与多主题色', padding: EdgeInsets.fromLTRB(4, 6, 4, 10)),
+            const GemiSectionCard(
+              padding: EdgeInsets.all(16),
+              children: [_Appearance()],
+            ),
+            GemiSectionHeader(
+              '片源管理（${sites.length}）',
+              subtitle: '零内置源 · 片源与测活结果保存在本机',
+              trailing: TextButton.icon(
                 onPressed: () => showSourceImportSheet(context),
-                icon: const Icon(Icons.add),
+                icon: const Icon(Icons.add_rounded, size: 18),
                 label: const Text('导入订阅'),
               ),
             ),
-            const _Heading('播放与网络分流'),
-            ListTile(
-              contentPadding: EdgeInsets.zero,
-              title: const Text('Anime4K 超清'),
-              subtitle: Text(prefs.anime4kPreset.label),
-              trailing: const Icon(Icons.chevron_right),
-              onTap: () => showAnime4kSheet(context),
-            ),
-            ListTile(
-              contentPadding: EdgeInsets.zero,
-              title: const Text('弹幕默认偏好'),
-              subtitle: Text(
-                prefs.danmaku.enabled
-                    ? '开启 · 字号 ${prefs.danmaku.fontSize.round()} · 透明度 ${(prefs.danmaku.opacity * 100).round()}%'
-                    : '关闭',
-              ),
-              trailing: const Icon(Icons.chevron_right),
-              onTap: () => showDanmakuSheet(context),
-            ),
-            ListTile(
-              contentPadding: EdgeInsets.zero,
-              title: const Text('默认漫画阅读模式'),
-              subtitle: Text(prefs.mangaReadingMode.label),
-              trailing: DropdownButton<MangaReadingMode>(
-                value: prefs.mangaReadingMode,
-                items: [
-                  for (final MangaReadingMode m in MangaReadingMode.values)
-                    DropdownMenuItem(value: m, child: Text(m.label)),
-                ],
-                onChanged: (MangaReadingMode? next) {
-                  if (next != null) {
-                    ref
-                        .read(playerPrefsProvider.notifier)
-                        .setMangaReadingMode(next);
-                  }
-                },
-              ),
-            ),
-            const Wrap(
-              spacing: 14,
-              crossAxisAlignment: WrapCrossAlignment.center,
-              alignment: WrapAlignment.spaceBetween,
+            GemiSectionCard(
+              padding: const EdgeInsets.fromLTRB(16, 12, 16, 8),
               children: [
-                Text('本地 HLS 去广告微代理', style: TextStyle(fontSize: 16)),
-                AdShieldSwitch(),
+                if (sites.isNotEmpty) ...[
+                  Row(
+                    children: [
+                      OutlinedButton.icon(
+                        onPressed: checking ? null : sources.checkAllSources,
+                        icon: const Icon(Icons.speed, size: 18),
+                        label: const Text('一键全量测活'),
+                      ),
+                      if (checking) ...[
+                        const SizedBox(width: 12),
+                        Text(
+                          '${progress.done} / ${progress.total} 源',
+                          style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                            fontFeatures: const <FontFeature>[
+                              FontFeature.tabularFigures(),
+                            ],
+                          ),
+                        ),
+                      ],
+                    ],
+                  ),
+                  if (checking) ...[
+                    const SizedBox(height: 10),
+                    ClipRRect(
+                      borderRadius: BorderRadius.circular(4),
+                      child: LinearProgressIndicator(
+                        value: progress.done / progress.total,
+                        minHeight: 4,
+                      ),
+                    ),
+                  ],
+                  const SizedBox(height: 6),
+                ] else
+                  Padding(
+                    padding: const EdgeInsets.symmetric(vertical: 8),
+                    child: Text(
+                      '尚未导入任何外部片源或漫画规则。',
+                      style: Theme.of(context).textTheme.bodySmall,
+                    ),
+                  ),
+                for (int idx = 0; idx < sites.length; idx++) ...[
+                  if (idx > 0)
+                    Divider(
+                      height: 1,
+                      thickness: 0.6,
+                      color: context.gemiColors.glassBorder.withValues(
+                        alpha: 0.5,
+                      ),
+                    ),
+                  Builder(
+                    builder: (context) {
+                      final ManagedSource source = sites[idx];
+                      return ListTile(
+                        contentPadding: EdgeInsets.zero,
+                        title: Text(
+                          source.site.name,
+                          maxLines: 2,
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                        subtitle: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              '${source.site.isManga ? '漫画源' : source.site.isKazumi ? 'Kazumi' : 'MacCMS'} · ${source.site.sourceKey}',
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                            ),
+                            if (source.lastStatus.isNotEmpty)
+                              Text(
+                                source.lastStatus == 'OK'
+                                    ? '${source.lastLatencyMs}ms'
+                                    : source.lastError,
+                                style: TextStyle(
+                                  color: source.lastStatus == 'OK'
+                                      ? context.gemiColors.adShieldSuccess
+                                      : Theme.of(context).colorScheme.error,
+                                  fontFeatures: const <FontFeature>[
+                                    FontFeature.tabularFigures(),
+                                  ],
+                                ),
+                              ),
+                          ],
+                        ),
+                        trailing: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Switch(
+                              value: source.enabled,
+                              onChanged: (_) =>
+                                  sources.toggleEnabled(source.site.sourceKey),
+                            ),
+                            IconButton(
+                              tooltip: '删除片源',
+                              onPressed: () async {
+                                final bool? confirmed = await showDialog<bool>(
+                                  context: context,
+                                  builder: (context) => AlertDialog(
+                                    title: const Text('删除片源？'),
+                                    content: Text(
+                                      '${source.site.name}\n\n关联收藏与历史记录仍保留原片源标识，不会误串到后续新导入片源。',
+                                      maxLines: 5,
+                                      overflow: TextOverflow.ellipsis,
+                                    ),
+                                    actions: [
+                                      TextButton(
+                                        onPressed: () => Navigator.pop(context),
+                                        child: const Text('取消'),
+                                      ),
+                                      FilledButton(
+                                        onPressed: () =>
+                                            Navigator.pop(context, true),
+                                        child: const Text('删除'),
+                                      ),
+                                    ],
+                                  ),
+                                );
+                                if (confirmed == true && context.mounted) {
+                                  sources.removeSource(source.site.sourceKey);
+                                }
+                              },
+                              icon: const Icon(Icons.delete_outline_rounded),
+                            ),
+                          ],
+                        ),
+                      );
+                    },
+                  ),
+                ],
               ],
             ),
-            const Text('仅清洗 HLS 清单，分片直连 CDN，启动失败时自动直连'),
-            ListTile(
-              contentPadding: EdgeInsets.zero,
-              title: const Text('跳过片头时长'),
-              subtitle: const Text('播放时点按跳过，0 秒关闭提示'),
-              trailing: DropdownButton<int>(
-                value: prefs.skipIntroSeconds,
-                items: [
-                  for (final seconds in {
-                    0,
-                    30,
-                    60,
-                    90,
-                    120,
-                    prefs.skipIntroSeconds,
-                  })
-                    DropdownMenuItem(value: seconds, child: Text('$seconds 秒')),
-                ],
-                onChanged: (seconds) {
-                  if (seconds != null) {
-                    ref
-                        .read(playerPrefsProvider.notifier)
-                        .setSkipIntroSeconds(seconds);
-                  }
-                },
-              ),
+            const GemiSectionHeader('播放与网络分流'),
+            GemiSectionCard(
+              showDividers: true,
+              children: [
+                ListTile(
+                  contentPadding: EdgeInsets.zero,
+                  title: const Text('Anime4K 超清'),
+                  subtitle: Text(prefs.anime4kPreset.label),
+                  trailing: const Icon(Icons.chevron_right),
+                  onTap: () => showAnime4kSheet(context),
+                ),
+                ListTile(
+                  contentPadding: EdgeInsets.zero,
+                  title: const Text('弹幕默认偏好'),
+                  subtitle: Text(
+                    prefs.danmaku.enabled
+                        ? '开启 · 字号 ${prefs.danmaku.fontSize.round()} · 透明度 ${(prefs.danmaku.opacity * 100).round()}%'
+                        : '关闭',
+                  ),
+                  trailing: const Icon(Icons.chevron_right),
+                  onTap: () => showDanmakuSheet(context),
+                ),
+                ListTile(
+                  contentPadding: EdgeInsets.zero,
+                  title: const Text('默认漫画阅读模式'),
+                  subtitle: Text(prefs.mangaReadingMode.label),
+                  trailing: DropdownButtonHideUnderline(
+                    child: DropdownButton<MangaReadingMode>(
+                      value: prefs.mangaReadingMode,
+                      items: [
+                        for (final MangaReadingMode m
+                            in MangaReadingMode.values)
+                          DropdownMenuItem(value: m, child: Text(m.label)),
+                      ],
+                      onChanged: (MangaReadingMode? next) {
+                        if (next != null) {
+                          ref
+                              .read(playerPrefsProvider.notifier)
+                              .setMangaReadingMode(next);
+                        }
+                      },
+                    ),
+                  ),
+                ),
+                Padding(
+                  padding: const EdgeInsets.symmetric(vertical: 12),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      const Wrap(
+                        spacing: 14,
+                        runSpacing: 8,
+                        crossAxisAlignment: WrapCrossAlignment.center,
+                        alignment: WrapAlignment.spaceBetween,
+                        children: [
+                          Text(
+                            '本地 HLS 去广告微代理',
+                            style: TextStyle(fontSize: 15.5),
+                          ),
+                          AdShieldSwitch(),
+                        ],
+                      ),
+                      const SizedBox(height: 6),
+                      Text(
+                        '仅清洗 HLS 清单，分片直连 CDN，启动失败时自动直连',
+                        style: Theme.of(context).textTheme.bodySmall,
+                      ),
+                    ],
+                  ),
+                ),
+                ListTile(
+                  contentPadding: EdgeInsets.zero,
+                  title: const Text('跳过片头时长'),
+                  subtitle: const Text('播放时点按跳过，0 秒关闭提示'),
+                  trailing: DropdownButtonHideUnderline(
+                    child: DropdownButton<int>(
+                      value: prefs.skipIntroSeconds,
+                      items: [
+                        for (final seconds in {
+                          0,
+                          30,
+                          60,
+                          90,
+                          120,
+                          prefs.skipIntroSeconds,
+                        })
+                          DropdownMenuItem(
+                            value: seconds,
+                            child: Text('$seconds 秒'),
+                          ),
+                      ],
+                      onChanged: (seconds) {
+                        if (seconds != null) {
+                          ref
+                              .read(playerPrefsProvider.notifier)
+                              .setSkipIntroSeconds(seconds);
+                        }
+                      },
+                    ),
+                  ),
+                ),
+                SwitchListTile(
+                  contentPadding: EdgeInsets.zero,
+                  title: const Text('元数据 / 视频流代理分流'),
+                  subtitle: const Text('仅元数据与勾选代理的漫画源使用下方代理，视频流直连。'),
+                  value: prefs.proxySplitEnabled,
+                  onChanged: ref
+                      .read(playerPrefsProvider.notifier)
+                      .toggleProxySplit,
+                ),
+                ListTile(
+                  contentPadding: EdgeInsets.zero,
+                  title: const Text('元数据代理地址'),
+                  subtitle: Text(
+                    prefs.metadataProxyUrl.isEmpty
+                        ? '留空直连'
+                        : prefs.metadataProxyUrl,
+                  ),
+                  trailing: const Icon(Icons.edit_outlined),
+                  onTap: () => showDialog<void>(
+                    context: context,
+                    builder: (_) => _ProxyDialog(prefs.metadataProxyUrl),
+                  ),
+                ),
+                ListTile(
+                  contentPadding: EdgeInsets.zero,
+                  title: const Text('播放器交互预览'),
+                  subtitle: const Text('波浪进度、长按倍速与错误恢复'),
+                  trailing: const Icon(Icons.chevron_right_rounded),
+                  onTap: () => context.push('/player'),
+                ),
+              ],
             ),
-            SwitchListTile(
-              contentPadding: EdgeInsets.zero,
-              title: const Text('元数据 / 视频流代理分流'),
-              subtitle: const Text('仅元数据使用下方代理，片源和视频流直连。'),
-              value: prefs.proxySplitEnabled,
-              onChanged: ref
-                  .read(playerPrefsProvider.notifier)
-                  .toggleProxySplit,
+            const GemiSectionHeader('元数据增强'),
+            const GemiSectionCard(children: [_TmdbTile()]),
+            const GemiSectionHeader('数据备份与同步'),
+            const GemiSectionCard(
+              showDividers: true,
+              padding: EdgeInsets.fromLTRB(16, 8, 16, 14),
+              children: [
+                _WebDavTile(),
+                ListTile(
+                  contentPadding: EdgeInsets.zero,
+                  title: Text('本地 JSON 备份与跨端同步'),
+                  subtitle: Text('通过剪贴板转移偏好、片源、收藏和历史。'),
+                  trailing: Icon(Icons.sync_outlined),
+                ),
+                Padding(
+                  padding: EdgeInsets.only(top: 10),
+                  child: BackupActions(),
+                ),
+              ],
             ),
-            ListTile(
-              contentPadding: EdgeInsets.zero,
-              title: const Text('元数据代理地址'),
-              subtitle: Text(
-                prefs.metadataProxyUrl.isEmpty
-                    ? '留空直连'
-                    : prefs.metadataProxyUrl,
-              ),
-              trailing: const Icon(Icons.edit_outlined),
-              onTap: () => showDialog<void>(
-                context: context,
-                builder: (_) => _ProxyDialog(prefs.metadataProxyUrl),
-              ),
-            ),
-            ListTile(
-              contentPadding: EdgeInsets.zero,
-              title: const Text('播放器交互预览'),
-              subtitle: const Text('波浪进度、长按倍速与错误恢复'),
-              trailing: const Icon(Icons.chevron_right_rounded),
-              onTap: () => context.push('/player'),
-            ),
-            const _Heading('元数据增强'),
-            const _TmdbTile(),
-            const _Heading('数据备份与同步'),
-            const _WebDavTile(),
-            const ListTile(
-              contentPadding: EdgeInsets.zero,
-              title: Text('本地 JSON 备份与跨端同步'),
-              subtitle: Text('通过剪贴板转移偏好、片源、收藏和历史。'),
-              trailing: Icon(Icons.sync_outlined),
-            ),
-            const BackupActions(),
           ],
         ),
       ),
     );
   }
-}
-
-class _Heading extends StatelessWidget {
-  const _Heading(this.text);
-  final String text;
-  @override
-  Widget build(BuildContext context) => Padding(
-    padding: const EdgeInsets.only(top: 18, bottom: 14),
-    child: Text(
-      text,
-      style: Theme.of(context).textTheme.titleLarge
-          ?.copyWith(fontWeight: FontWeight.w700),
-    ),
-  );
 }
 
 class _Appearance extends ConsumerWidget {
@@ -746,17 +826,20 @@ class _WebDavDialogState extends ConsumerState<_WebDavDialog> {
         width: 400,
         child: Column(
           mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
             TextFormField(
               initialValue: server,
               decoration: const InputDecoration(labelText: '服务器地址'),
               onChanged: (v) => server = v.trim(),
             ),
+            const SizedBox(height: 12),
             TextFormField(
               initialValue: username,
               decoration: const InputDecoration(labelText: '用户名'),
               onChanged: (v) => username = v.trim(),
             ),
+            const SizedBox(height: 12),
             TextFormField(
               obscureText: true,
               autocorrect: false,
@@ -769,23 +852,31 @@ class _WebDavDialogState extends ConsumerState<_WebDavDialog> {
               ),
               onChanged: (v) => password = v,
             ),
+            const SizedBox(height: 12),
             TextFormField(
               initialValue: path,
               decoration: const InputDecoration(labelText: '远端目录'),
               onChanged: (v) => path = v.trim(),
             ),
+            const SizedBox(height: 8),
             SwitchListTile(
               contentPadding: EdgeInsets.zero,
               title: const Text('保留本机画布基底'),
               value: preserve,
               onChanged: (v) => setState(() => preserve = v),
             ),
-            const Text('远端文件包含片源地址、收藏和历史。请使用可信 HTTPS 服务，HTTP 会明文传输凭据。'),
-            if (error != null)
+            const SizedBox(height: 6),
+            Text(
+              '远端文件包含片源地址、收藏和历史。请使用可信 HTTPS 服务，HTTP 会明文传输凭据。',
+              style: Theme.of(context).textTheme.bodySmall,
+            ),
+            if (error != null) ...[
+              const SizedBox(height: 10),
               Text(
                 error!,
                 style: TextStyle(color: Theme.of(context).colorScheme.error),
               ),
+            ],
           ],
         ),
       ),

@@ -22,13 +22,14 @@ Future<void> showSourceImportSheet(BuildContext context) async {
     builder: (context) => const _SourceSheet(),
   );
   if (context.mounted && report != null) {
+    final bool wide = MediaQuery.sizeOf(context).width >= 840;
     ScaffoldMessenger.of(context)
       ..hideCurrentSnackBar()
       ..showSnackBar(
         SnackBar(
           content: Text('已载入 · $report'),
           behavior: SnackBarBehavior.floating,
-          margin: const EdgeInsets.fromLTRB(16, 0, 16, 110),
+          margin: EdgeInsets.fromLTRB(16, 0, 16, wide ? 24 : 110),
         ),
       );
   }
@@ -129,8 +130,10 @@ class _SourceSheetState extends ConsumerState<_SourceSheet>
                 ),
               ],
             ),
-            const Text(
-              '支持 MoonTV、TVBox、LibreTV、Kazumi 规则及 Base58 / Base64。\n相同地址会更新并保留启停状态，重名标识自动区分，保存在本机。',
+            const SizedBox(height: 6),
+            Text(
+              '支持 MoonTV、TVBox、LibreTV、Kazumi 规则、声明式漫画规则及 Base58 / Base64。\n相同地址会更新并保留启停状态，重名标识自动区分，保存在本机。',
+              style: Theme.of(context).textTheme.bodySmall,
             ),
             const SizedBox(height: 16),
             TextField(
@@ -140,10 +143,7 @@ class _SourceSheetState extends ConsumerState<_SourceSheet>
               autocorrect: false,
               enableSuggestions: false,
               onChanged: parse,
-              decoration: const InputDecoration(
-                hintText: '粘贴订阅文本或 JSON',
-                border: OutlineInputBorder(),
-              ),
+              decoration: const InputDecoration(hintText: '粘贴订阅文本或 JSON'),
             ),
             Padding(
               padding: const EdgeInsets.symmetric(vertical: 12),

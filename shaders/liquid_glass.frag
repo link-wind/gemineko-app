@@ -28,14 +28,14 @@ vec4 sampleScene(vec2 point) {
   return texture(uScene, uv);
 }
 
-// 12-tap Vogel-disk spiral + center Gaussian micro-blur: keeps glass center
-// crystalline while smoothing high-frequency edge refraction artifacts.
+// 8-tap Vogel-disk spiral + center Gaussian micro-blur (9 fetches total):
+// keeps glass center crystalline while smoothing bevel refraction artifacts.
 vec3 blurred(vec2 point, float radius) {
   vec3 sum = sampleScene(point).rgb;
   float total = 1.0;
   float denom = max(2.0 * radius * radius, 0.0001);
-  for (int i = 0; i < 12; i++) {
-    float d = radius * 2.2 * sqrt((float(i) + 0.5) / 12.0);
+  for (int i = 0; i < 8; i++) {
+    float d = radius * 2.15 * sqrt((float(i) + 0.5) / 8.0);
     float angle = float(i) * 2.39996;
     float weight = exp(-(d * d) / denom);
     sum += sampleScene(point + vec2(cos(angle), sin(angle)) * d).rgb * weight;
@@ -50,35 +50,39 @@ float srgbLuminance(vec3 c) {
   return dot(mix(low, high, step(vec3(0.03928), c)), vec3(0.2126, 0.7152, 0.0722));
 }
 
-// 15-point trimmed backdrop material (3x5 grid, dropping 2 darkest + 2
-// brightest samples) guaranteeing >= 4.5:1 text contrast without dull fog.
+// 7-point trimmed diamond backdrop sampling (dropping 1 darkest + 1 brightest)
+// guaranteeing >= 4.5:1 text contrast with <50% texture fetch cost.
 vec3 adaptiveMaterial(vec3 backdrop) {
   vec3 sum = vec3(0.0);
-  vec3 low1 = vec3(1.0), low2 = vec3(1.0);
-  vec3 high1 = vec3(0.0), high2 = vec3(0.0);
-  float min1 = 2.0, min2 = 2.0, max1 = -1.0, max2 = -1.0;
+  vec3 low1 = vec3(1.0);
+  vec3 high1 = vec3(0.0);
+  float min1 = 2.0;
+  float max1 = -1.0;
 
-  for (int y = 0; y < 3; y++) {
-    for (int x = 0; x < 5; x++) {
-      vec3 c = sampleScene(
-        uSize * vec2(0.18 + 0.16 * float(x), 0.24 + 0.26 * float(y))
-      ).rgb;
-      float l = dot(c, vec3(0.299, 0.587, 0.114));
-      sum += c;
-      if (l < min1) {
-        min2 = min1; low2 = low1; min1 = l; low1 = c;
-      } else if (l < min2) {
-        min2 = l; low2 = c;
-      }
-      if (l > max1) {
-        max2 = max1; high2 = high1; max1 = l; high1 = c;
-      } else if (l > max2) {
-        max2 = l; high2 = c;
-      }
+  for (int i = 0; i < 7; i++) {
+    vec2 p;
+    if (i == 0) p = vec2(0.50, 0.50);
+    else if (i == 1) p = vec2(0.22, 0.28);
+    else if (i == 2) p = vec2(0.78, 0.28);
+    else if (i == 3) p = vec2(0.22, 0.72);
+    else if (i == 4) p = vec2(0.78, 0.72);
+    else if (i == 5) p = vec2(0.50, 0.22);
+    else p = vec2(0.50, 0.78);
+
+    vec3 c = sampleScene(uSize * p).rgb;
+    float l = dot(c, vec3(0.299, 0.587, 0.114));
+    sum += c;
+    if (l < min1) {
+      min1 = l;
+      low1 = c;
+    }
+    if (l > max1) {
+      max1 = l;
+      high1 = c;
     }
   }
 
-  vec3 mean = (sum - low1 - low2 - high1 - high2) / 11.0;
+  vec3 mean = (sum - low1 - high1) / 5.0;
   float luma = dot(mean, vec3(0.299, 0.587, 0.114));
   float chroma = max(mean.r, max(mean.g, mean.b)) - min(mean.r, min(mean.g, mean.b));
   float density = clamp(
@@ -148,10 +152,15 @@ void main() {
   vec2 offset = -sign(local) * normal * rim * (0.55 + 0.60 * strength) * curve;
 
   float blurRadius = (1.6 + 0.65 * strength) * scale;
-  vec3 refracted = vec3(
-    blurred(point + offset * 1.15, blurRadius).r,
-    blurred(point + offset, blurRadius).g,
-    blurred(point + offset * 0.85, blurRadius).b
-  );
+  vec3 refracted;
+  if (curve > 0.015) {
+    refracted = vec3(
+      blurred(point + offset * 1.15, blurRadius).r,
+      blurred(point + offset, blurRadius).g,
+      blurred(point + offset * 0.85, blurRadius).b
+    );
+  } else {
+    refracted = blurred(point, blurRadius);
+  }
   fragColor = vec4(adaptiveMaterial(refracted), 1.0);
 }

@@ -9,6 +9,7 @@ import '../../protocols/maccms/maccms_client.dart';
 import '../../protocols/maccms/subscription_parser.dart';
 import '../../shared/widgets/catalog.dart';
 import '../../shared/widgets/expressive_buttons.dart';
+import '../../shared/widgets/shimmer_skeleton.dart';
 import '../../shared/widgets/source_import_sheet.dart';
 
 class BrowsePage extends ConsumerStatefulWidget {
@@ -255,7 +256,11 @@ class _BrowsePageState extends ConsumerState<BrowsePage> {
               ),
             ),
             ...catalogSlivers,
-            const SliverToBoxAdapter(child: SizedBox(height: 120)),
+            SliverToBoxAdapter(
+              child: SizedBox(
+                height: MediaQuery.sizeOf(context).width >= 840 ? 32 : 120,
+              ),
+            ),
           ],
         ),
       ),
@@ -273,7 +278,7 @@ class _BrowsePageState extends ConsumerState<BrowsePage> {
           loading: () => const <Widget>[
             SliverPadding(
               padding: EdgeInsets.symmetric(horizontal: 20, vertical: 12),
-              sliver: SliverToBoxAdapter(child: LinearProgressIndicator()),
+              sliver: SliverPosterGridSkeleton(itemCount: 8),
             ),
           ],
           error: (e, _) => <Widget>[

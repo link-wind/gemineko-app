@@ -2004,8 +2004,9 @@ void main() {
   testWidgets('代理地址拒绝无效输入，合法值在本地设置中可恢复', (tester) async {
     await launch(tester);
     await tap(tester, find.text('设置'));
-    await tester.drag(find.byType(ListView).first, const Offset(0, -520));
+    await tester.drag(find.byType(ListView).first, const Offset(0, -680));
     await tester.pumpAndSettle();
+    await tester.ensureVisible(find.text('元数据代理地址'));
     await tap(tester, find.text('元数据代理地址'));
     await tester.enterText(find.byType(TextFormField), 'invalid');
     await tap(tester, find.text('保存'));

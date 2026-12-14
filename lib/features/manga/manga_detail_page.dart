@@ -16,7 +16,7 @@ import '../../protocols/manga/manga_client.dart';
 import '../../protocols/manga/manga_rule.dart';
 import '../../shared/widgets/catalog.dart';
 import '../../shared/widgets/expressive_buttons.dart';
-import '../../shared/widgets/proxied_image.dart';
+import '../../shared/widgets/shimmer_skeleton.dart';
 import 'manga_reader_page.dart';
 
 final _mangaDetailProvider = FutureProvider.autoDispose
@@ -113,8 +113,7 @@ class _MangaDetailPageState extends ConsumerState<MangaDetailPage> {
                       .watch(provider)
                       .when(
                         skipLoadingOnRefresh: false,
-                        loading: () =>
-                            const Center(child: CircularProgressIndicator()),
+                        loading: () => const DetailSkeleton(),
                         error: (e, _) => Recovery(
                           MacCmsClient.safeErrorSummary(e),
                           retry: () => ref.invalidate(provider),
@@ -169,29 +168,12 @@ class _MangaDetailPageState extends ConsumerState<MangaDetailPage> {
           children: [
             SizedBox(
               width: (MediaQuery.sizeOf(context).width * 0.30).clamp(92, 200),
-              child: ClipRRect(
-                borderRadius: BorderRadius.circular(18),
-                child: AspectRatio(
-                  aspectRatio: 2 / 3,
-                  child: detail.coverUrl.isEmpty
-                      ? ColoredBox(
-                          color: context.gemiColors.subtleSurface,
-                          child: const Center(child: Icon(Icons.menu_book)),
-                        )
-                      : Image(
-                          image: DioNetworkImage(
-                            detail.coverUrl,
-                            dio: dio,
-                            proxyKey: proxyTag,
-                            headers: detail.headers,
-                          ),
-                          fit: BoxFit.cover,
-                          errorBuilder: (_, _, _) => ColoredBox(
-                            color: context.gemiColors.subtleSurface,
-                            child: const Center(child: Icon(Icons.menu_book)),
-                          ),
-                        ),
-                ),
+              child: Cover(
+                detail.coverUrl,
+                placeholderIcon: Icons.menu_book_outlined,
+                dio: dio,
+                proxyKey: proxyTag,
+                headers: detail.headers,
               ),
             ),
             const SizedBox(width: 18),

@@ -13,6 +13,7 @@ import '../../protocols/maccms/maccms_client.dart';
 import '../../protocols/maccms/subscription_parser.dart';
 import '../../shared/widgets/catalog.dart';
 import '../../shared/widgets/expressive_buttons.dart';
+import '../../shared/widgets/shimmer_skeleton.dart';
 import '../player/player_launch_args.dart';
 
 final _detailProvider = FutureProvider.autoDispose
@@ -164,8 +165,7 @@ class _DetailPageState extends ConsumerState<DetailPage> {
                         .watch(provider)
                         .when(
                           skipLoadingOnRefresh: false,
-                          loading: () =>
-                              const Center(child: CircularProgressIndicator()),
+                          loading: () => const DetailSkeleton(),
                           error: (e, _) =>
                               recovery(MacCmsClient.safeErrorSummary(e)),
                           data: (d) => content(
