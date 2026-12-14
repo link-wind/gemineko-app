@@ -27,7 +27,9 @@ final mangaRankProvider = FutureProvider.autoDispose
           .watch(importedSourcesProvider)
           .where(
             (ManagedSource s) =>
-                s.enabled && s.site.isManga && s.site.mangaRule.rankURL.isNotEmpty,
+                s.enabled &&
+                s.site.isManga &&
+                s.site.mangaRule.rankURL.isNotEmpty,
           )
           .map((ManagedSource s) => s.site)
           .toList();
@@ -224,9 +226,9 @@ class _MangaDiscoverSectionState extends ConsumerState<MangaDiscoverSection> {
                               ),
                             ),
                             FilledButton.tonalIcon(
-                              onPressed: () => GemiNekoShell.searchOf(
-                                context,
-                              ).open(domain: SearchDomain.manga),
+                              onPressed: () =>
+                                  GemiNekoShell.searchOf(context)
+                                      .open(domain: SearchDomain.manga),
                               icon: const Icon(Icons.search_rounded, size: 18),
                               label: const Text('搜漫画'),
                             ),
@@ -272,7 +274,7 @@ class _MangaDiscoverSectionState extends ConsumerState<MangaDiscoverSection> {
                   : <Widget>[
                       SliverPadding(
                         padding: const EdgeInsets.symmetric(horizontal: 16),
-                        sliver: _buildSliverGrid(
+                        sliver: _buildRank(
                           items,
                           directDio: directDio,
                           proxyDio: proxyDio,
@@ -287,45 +289,131 @@ class _MangaDiscoverSectionState extends ConsumerState<MangaDiscoverSection> {
     );
   }
 
-  Widget _buildSliverGrid(
+  Widget _buildRank(
     List<MangaSummary> items, {
     required Dio directDio,
     required Dio proxyDio,
     required PlayerAndNetworkPrefs prefs,
   }) {
-    return AdaptivePosterGrid(
-      itemCount: items.length,
-      itemBuilder: (BuildContext context, int i) {
-        final MangaSummary item = items[i];
-        final Dio coverDio = item.useProxy ? proxyDio : directDio;
-        final String coverKey = item.useProxy && prefs.proxySplitEnabled
-            ? 'manga-cover-proxy-${prefs.metadataProxyUrl}'
-            : 'manga-cover';
-        final String heroTag =
-            'manga-discover:${item.sourceKey}:${item.mangaId}:$i';
-        return MediaPosterCard(
-          title: item.title,
-          coverUrl: item.coverUrl,
-          subtitle: item.author.isEmpty ? item.sourceName : item.author,
-          placeholderIcon: Icons.menu_book_outlined,
-          dio: coverDio,
-          proxyKey: coverKey,
-          headers: item.headers,
-          heroTag: heroTag,
-          onTap: () => context.push(
-            Uri(
-              pathSegments: [
-                '',
-                'manga',
-                'detail',
-                item.sourceKey,
-                item.mangaId,
+    final int featured = items.length < 2 ? 0 : items.length.clamp(0, 3);
+    Widget card(BuildContext context, int i) {
+      final MangaSummary item = items[i];
+      final Dio coverDio = item.useProxy ? proxyDio : directDio;
+      final String coverKey = item.useProxy && prefs.proxySplitEnabled
+          ? 'manga-cover-proxy-${prefs.metadataProxyUrl}'
+          : 'manga-cover';
+      final String heroTag =
+          'manga-discover:${item.sourceKey}:${item.mangaId}:$i';
+      void open() => context.push(
+        Uri(
+          pathSegments: ['', 'manga', 'detail', item.sourceKey, item.mangaId],
+          queryParameters: {'hero': heroTag},
+        ).toString(),
+      );
+      final author = item.author.isEmpty ? item.sourceName : item.author;
+      if (i < featured) {
+        final text = Theme.of(context).textTheme;
+        return GemiInteractiveSurface(
+          onTap: open,
+          child: DecoratedBox(
+            decoration: BoxDecoration(
+              borderRadius: BorderRadius.circular(18),
+              color: context.gemiColors.subtleSurface,
+            ),
+            child: Row(
+              children: [
+                SizedBox(
+                  width: 92,
+                  child: Hero(
+                    tag: heroTag,
+                    child: Cover(
+                      item.coverUrl,
+                      dio: coverDio,
+                      proxyKey: coverKey,
+                      headers: item.headers,
+                      placeholderIcon: Icons.menu_book_outlined,
+                    ),
+                  ),
+                ),
+                Expanded(
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(horizontal: 14),
+                    child: Column(
+                      mainAxisAlignment: MainAxisAlignment.center,
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        const GemiMediaBadge('热门精选', accent: true),
+                        const SizedBox(height: 10),
+                        Text(
+                          item.title,
+                          maxLines: 2,
+                          overflow: TextOverflow.ellipsis,
+                          style: text.titleMedium?.copyWith(
+                            fontWeight: FontWeight.w800,
+                          ),
+                        ),
+                        const SizedBox(height: 4),
+                        Text(
+                          author,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: text.bodySmall,
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
               ],
-              queryParameters: <String, String>{'hero': heroTag},
-            ).toString(),
+            ),
           ),
         );
-      },
+      }
+      return MediaPosterCard(
+        title: item.title,
+        coverUrl: item.coverUrl,
+        subtitle: author,
+        placeholderIcon: Icons.menu_book_outlined,
+        dio: coverDio,
+        proxyKey: coverKey,
+        headers: item.headers,
+        heroTag: heroTag,
+        onTap: open,
+      );
+    }
+
+    return SliverMainAxisGroup(
+      slivers: [
+        if (featured > 0)
+          SliverToBoxAdapter(
+            child: Builder(
+              builder: (BuildContext context) {
+                final double scaledHeight =
+                    118 + MediaQuery.textScalerOf(context).scale(38);
+                return SizedBox(
+                  height: scaledHeight,
+                  child: ListView.separated(
+                    padding: const EdgeInsets.only(bottom: 16),
+                    scrollDirection: Axis.horizontal,
+                    itemCount: featured,
+                    separatorBuilder: (_, _) => const SizedBox(width: 12),
+                    itemBuilder: (context, i) => SizedBox(
+                      width: (MediaQuery.sizeOf(context).width * 0.78).clamp(
+                        240,
+                        332,
+                      ),
+                      child: card(context, i),
+                    ),
+                  ),
+                );
+              },
+            ),
+          ),
+        if (items.length > featured)
+          AdaptivePosterGrid(
+            itemCount: items.length - featured,
+            itemBuilder: (context, i) => card(context, i + featured),
+          ),
+      ],
     );
   }
 }

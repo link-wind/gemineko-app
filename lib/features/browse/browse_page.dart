@@ -5,10 +5,12 @@ import 'package:material_ui/material_ui.dart';
 
 import '../../app/app_shell.dart';
 import '../../app/app_state.dart';
+import '../../app/motion.dart';
 import '../../protocols/maccms/maccms_client.dart';
 import '../../protocols/maccms/subscription_parser.dart';
 import '../../shared/widgets/catalog.dart';
 import '../../shared/widgets/expressive_buttons.dart';
+import '../../shared/widgets/floating_glass_dock.dart';
 import '../../shared/widgets/shimmer_skeleton.dart';
 import '../../shared/widgets/source_import_sheet.dart';
 
@@ -19,22 +21,8 @@ class BrowsePage extends ConsumerStatefulWidget {
 }
 
 class _BrowsePageState extends ConsumerState<BrowsePage> {
-  int category = 0;
   String? selected;
   String? _lastAppliedExtra;
-  static const labels = ['全部', '电影', '剧集', '番剧'];
-
-  // 分页状态直接收口到单一 CustomScrollView 以便 SliverPosterGrid 真正懒加载虚拟化。
-  ParsedSourceSite? _loadedSite;
-  int? _loadedType;
-  int _loadedCategory = -1;
-  int _page = 0;
-  bool _more = true;
-  bool _loading = false;
-  String? _error;
-  CancelToken? _token;
-  final List<VodSummary> _items = <VodSummary>[];
-
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
@@ -48,241 +36,465 @@ class _BrowsePageState extends ConsumerState<BrowsePage> {
   }
 
   @override
-  void dispose() {
-    _token?.cancel();
-    super.dispose();
-  }
-
-  void _syncPagination(ParsedSourceSite site, int? targetType, int cat) {
-    if (_loadedSite == site &&
-        _loadedCategory == cat &&
-        _loadedType != null &&
-        targetType != null) {
-      return;
-    }
-    if (_loadedSite == site && _loadedCategory == cat) {
-      return;
-    }
-    _resetAndFetch(site, targetType, cat);
-  }
-
-  void _resetAndFetch(ParsedSourceSite site, int? targetType, int cat) {
-    _token?.cancel();
-    _loadedSite = site;
-    _loadedType = targetType;
-    _loadedCategory = cat;
-    _page = 0;
-    _more = true;
-    _items.clear();
-    _error = null;
-    _fetchNext();
-  }
-
-  void _changeType(ParsedSourceSite site, int? value) {
-    if (value == _loadedType && _loadedSite == site) return;
-    _token?.cancel();
-    setState(() {
-      _loadedSite = site;
-      _loadedType = value;
-      _page = 0;
-      _more = true;
-      _items.clear();
-      _error = null;
-    });
-    _fetchNext();
-  }
-
-  Future<void> _fetchNext() async {
-    final ParsedSourceSite? site = _loadedSite;
-    if (site == null) return;
-    final CancelToken request = CancelToken();
-    _token = request;
-    if (mounted) {
-      setState(() {
-        _loading = true;
-        _error = null;
-      });
-    }
-    try {
-      final VodPageResult result = await ref
-          .read(macCmsClientProvider)
-          .fetchLatest(
-            site,
-            typeId: _loadedType,
-            page: _page + 1,
-            cancelToken: request,
-          );
-      if (request.isCancelled || !mounted) return;
-      if (result.page <= _page) throw const FormatException('片源返回了重复页码');
-      setState(() {
-        _page = result.page;
-        _more = _page < result.pageCount;
-        _items.addAll(result.items);
-      });
-    } catch (e) {
-      if (!request.isCancelled && mounted) {
-        setState(() => _error = MacCmsClient.safeErrorSummary(e));
-      }
-    } finally {
-      if (mounted && !request.isCancelled) {
-        setState(() => _loading = false);
-      }
-    }
-  }
-
-  @override
   Widget build(BuildContext context) {
-    final List<ManagedSource> sites = ref
+    final sites = ref
         .watch(importedSourcesProvider)
-        .where((ManagedSource s) => !s.site.isManga)
+        .where((s) => !s.site.isManga)
         .toList();
-    final List<ManagedSource> enabled = sites.where((s) => s.enabled).toList();
-    final String? current = enabled.any((s) => s.site.sourceKey == selected)
-        ? selected
-        : enabled.firstOrNull?.site.sourceKey;
-    final ParsedSourceSite? currentSite = current == null
-        ? null
-        : enabled.firstWhere((s) => s.site.sourceKey == current).site;
-
-    if ((currentSite == null || currentSite.isKazumi) && _loadedSite != null) {
-      _token?.cancel();
-      _loadedSite = null;
-      _loadedCategory = -1;
-      _items.clear();
+    final enabled = sites.where((s) => s.enabled).toList();
+    final current =
+        enabled.where((s) => s.site.sourceKey == selected).firstOrNull ??
+        enabled.firstOrNull;
+    final bool shortcuts = enabled.length > 1 && enabled.length <= 6;
+    void select(String key) => setState(() => selected = key);
+    Future<void> pick() async {
+      final key = await showModalBottomSheet<String>(
+        context: context,
+        isScrollControlled: true,
+        useSafeArea: true,
+        useRootNavigator: true,
+        showDragHandle: true,
+        builder: (_) =>
+            _BrowseSourcePickerSheet(enabled, current!.site.sourceKey),
+      );
+      if (mounted && key != null) select(key);
     }
-
-    void switchSource() {
-      if (enabled.length < 2) {
-        context.go('/settings');
-      } else {
-        setState(
-          () => selected = enabled
-              .firstWhere((s) => s.site.sourceKey != current)
-              .site
-              .sourceKey,
-        );
-      }
-    }
-
-    final List<Widget> catalogSlivers = currentSite == null
-        ? const <Widget>[]
-        : currentSite.isManga
-        ? const [
-            SliverPadding(
-              padding: EdgeInsets.all(20),
-              sliver: SliverToBoxAdapter(
-                child: Text('该源为声明式漫画源，请切换至发现页「漫画」频道搜索与阅读'),
-              ),
-            ),
-          ]
-        : currentSite.isKazumi
-        ? const [
-            SliverPadding(
-              padding: EdgeInsets.all(20),
-              sliver: SliverToBoxAdapter(
-                child: Text('该源为 Kazumi 规则源，请使用右上角搜索查找番剧'),
-              ),
-            ),
-          ]
-        : _buildCatalogSlivers(currentSite, switchSource);
 
     return Align(
       alignment: Alignment.topCenter,
       child: ConstrainedBox(
         constraints: const BoxConstraints(maxWidth: 1240),
-        child: CustomScrollView(
-          slivers: [
-            SliverPadding(
-              padding: const EdgeInsets.fromLTRB(
-                20,
-                kGemiNekoHeaderHeight + 12,
-                20,
-                0,
-              ),
-              sliver: SliverToBoxAdapter(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
+        child: Padding(
+          padding: const EdgeInsets.only(top: kGemiNekoHeaderHeight),
+          child: current == null
+              ? ListView(
+                  padding: const EdgeInsets.fromLTRB(20, 20, 20, 120),
                   children: [
-                    SpringSegments(
-                      labels: labels,
-                      index: category,
-                      onChanged: (i) => setState(() => category = i),
-                    ),
-                    const SizedBox(height: 32),
-                    Text('可用片源', style: Theme.of(context).textTheme.titleLarge),
-                    const SizedBox(height: 14),
-                    if (enabled.isEmpty) ...[
-                      Text(sites.isEmpty ? '尚未导入外部片源' : '所有片源均已停用，请在设置中启用。'),
-                      const SizedBox(height: 20),
-                      Align(
-                        alignment: Alignment.centerLeft,
-                        child: SquishPlayButton(
-                          sites.isEmpty ? '导入外部片源' : '管理片源',
-                          icon: sites.isEmpty ? Icons.add : Icons.tune,
-                          onPressed: () => sites.isEmpty
-                              ? showSourceImportSheet(context)
-                              : context.go('/settings'),
-                        ),
+                    Text(sites.isEmpty ? '尚未导入外部片源' : '所有片源均已停用，请在设置中启用。'),
+                    const SizedBox(height: 20),
+                    Align(
+                      alignment: Alignment.centerLeft,
+                      child: SquishPlayButton(
+                        sites.isEmpty ? '导入外部片源' : '管理片源',
+                        icon: sites.isEmpty ? Icons.add : Icons.tune,
+                        onPressed: () => sites.isEmpty
+                            ? showSourceImportSheet(context)
+                            : context.go('/settings'),
                       ),
-                    ] else ...[
-                      if (enabled.length <= 6)
-                        Wrap(
-                          spacing: 8,
-                          runSpacing: 6,
-                          children: [
-                            for (final ManagedSource s in enabled)
-                              FilterChip(
-                                label: Text(
-                                  s.site.name,
-                                  overflow: TextOverflow.ellipsis,
-                                ),
-                                selected: s.site.sourceKey == current,
-                                onSelected: (bool active) => setState(
-                                  () => selected = active
-                                      ? s.site.sourceKey
-                                      : null,
-                                ),
+                    ),
+                  ],
+                )
+              : _SiteCatalog(
+                  key: ValueKey(current.site),
+                  site: current.site,
+                  switchSource: enabled.length > 1
+                      ? pick
+                      : () => context.go('/settings'),
+                  sourceRow: LayoutBuilder(
+                    builder: (context, box) => Row(
+                      children: [
+                        ConstrainedBox(
+                          constraints: BoxConstraints(
+                            maxWidth: box.maxWidth * (shortcuts ? .64 : 1),
+                          ),
+                          child: FilledButton.tonal(
+                            onPressed: pick,
+                            style: FilledButton.styleFrom(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 12,
                               ),
-                          ],
-                        )
-                      else
-                        SingleChildScrollView(
+                            ),
+                            child: Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                _HealthDot(current),
+                                const SizedBox(width: 7),
+                                Flexible(
+                                  child: Text(
+                                    current.site.name,
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                  ),
+                                ),
+                                if (current.lastLatencyMs != null)
+                                  _Latency(current.lastLatencyMs!),
+                                const Icon(Icons.expand_more_rounded, size: 18),
+                              ],
+                            ),
+                          ),
+                        ),
+                        if (shortcuts)
+                          Expanded(
+                            child: SingleChildScrollView(
+                              scrollDirection: Axis.horizontal,
+                              child: Row(
+                                children: [
+                                  for (final source in enabled)
+                                    Padding(
+                                      padding: const EdgeInsets.only(left: 8),
+                                      child: FilterChip(
+                                        showCheckmark: false,
+                                        visualDensity: VisualDensity.compact,
+                                        label: Text(source.site.name),
+                                        selected: source == current,
+                                        onSelected: (_) =>
+                                            select(source.site.sourceKey),
+                                      ),
+                                    ),
+                                ],
+                              ),
+                            ),
+                          ),
+                      ],
+                    ),
+                  ),
+                ),
+        ),
+      ),
+    );
+  }
+}
+
+class _HealthDot extends StatelessWidget {
+  const _HealthDot(this.source);
+  final ManagedSource source;
+  @override
+  Widget build(BuildContext context) {
+    final (color, label) = switch (source.lastStatus) {
+      'OK' => (Colors.green, '可用'),
+      'FAILED' => (Theme.of(context).colorScheme.error, '测活失败'),
+      _ => (Theme.of(context).colorScheme.outline, '未测活'),
+    };
+    return Icon(Icons.circle, size: 9, color: color, semanticLabel: label);
+  }
+}
+
+class _Latency extends StatelessWidget {
+  const _Latency(this.ms);
+  final int ms;
+  @override
+  Widget build(BuildContext context) => Container(
+    margin: const EdgeInsets.only(left: 6),
+    padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 2),
+    decoration: BoxDecoration(
+      color: Theme.of(context).colorScheme.onSurface.withValues(alpha: .08),
+      borderRadius: BorderRadius.circular(6),
+    ),
+    child: Text(
+      '${ms}ms',
+      style: const TextStyle(fontFamily: 'monospace', fontSize: 11),
+    ),
+  );
+}
+
+class _BrowseSourcePickerSheet extends StatefulWidget {
+  const _BrowseSourcePickerSheet(this.sources, this.current);
+  final List<ManagedSource> sources;
+  final String current;
+  @override
+  State<_BrowseSourcePickerSheet> createState() =>
+      _BrowseSourcePickerSheetState();
+}
+
+class _BrowseSourcePickerSheetState extends State<_BrowseSourcePickerSheet> {
+  String query = '';
+  @override
+  Widget build(BuildContext context) {
+    final matches =
+        widget.sources.indexed.where((entry) {
+          final site = entry.$2.site;
+          return site.name.toLowerCase().contains(query) ||
+              site.sourceKey.toLowerCase().contains(query);
+        }).toList()..sort((a, b) {
+          final left = a.$2, right = b.$2;
+          if ((left.lastStatus == 'FAILED') != (right.lastStatus == 'FAILED')) {
+            return left.lastStatus == 'FAILED' ? 1 : -1;
+          }
+          final latency = (left.lastLatencyMs ?? 0x7fffffff).compareTo(
+            right.lastLatencyMs ?? 0x7fffffff,
+          );
+          return latency == 0 ? a.$1.compareTo(b.$1) : latency;
+        });
+    return Padding(
+      padding: EdgeInsets.fromLTRB(
+        16,
+        0,
+        16,
+        MediaQuery.viewInsetsOf(context).bottom,
+      ),
+      child: SafeArea(
+        top: false,
+        child: ConstrainedBox(
+          constraints: BoxConstraints(
+            maxHeight: MediaQuery.sizeOf(context).height * .68,
+          ),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              TextField(
+                decoration: const InputDecoration(
+                  hintText: '搜索片源',
+                  prefixIcon: Icon(Icons.search_rounded),
+                ),
+                onChanged: (value) =>
+                    setState(() => query = value.trim().toLowerCase()),
+              ),
+              Flexible(
+                child: ListView.builder(
+                  shrinkWrap: true,
+                  itemCount: matches.isEmpty ? 1 : matches.length,
+                  itemBuilder: (context, i) {
+                    if (matches.isEmpty) {
+                      return const ListTile(title: Text('未找到匹配片源'));
+                    }
+                    final source = matches[i].$2;
+                    final active = source.site.sourceKey == widget.current;
+                    return ListTile(
+                      selected: active,
+                      leading: _HealthDot(source),
+                      title: Text(
+                        source.site.name,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                      trailing: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          if (source.lastLatencyMs != null)
+                            _Latency(source.lastLatencyMs!),
+                          if (active) const Icon(Icons.check_rounded),
+                        ],
+                      ),
+                      onTap: () =>
+                          Navigator.pop(context, source.site.sourceKey),
+                    );
+                  },
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+// 站点变更时按站点标识重建，旧分类和在途请求随旧视图一起释放。
+class _SiteCatalog extends ConsumerStatefulWidget {
+  const _SiteCatalog({
+    super.key,
+    required this.site,
+    required this.sourceRow,
+    required this.switchSource,
+  });
+  final ParsedSourceSite site;
+  final Widget sourceRow;
+  final VoidCallback switchSource;
+  @override
+  ConsumerState<_SiteCatalog> createState() => _SiteCatalogState();
+}
+
+class _SiteCatalogState extends ConsumerState<_SiteCatalog> {
+  final List<VodSummary> _items = [];
+  final Set<String> _seenIds = <String>{};
+  final _scroll = ScrollController(keepScrollOffset: false);
+  List<MacCmsCategory>? _categories;
+  CancelToken? _token;
+  int? _type;
+  int _page = 0;
+  bool _loading = false, _more = true, _autoPaused = false;
+  String? _error;
+
+  @override
+  void initState() {
+    super.initState();
+    if (!widget.site.isKazumi) _fetchNext();
+  }
+
+  @override
+  void dispose() {
+    _token?.cancel();
+    _scroll.dispose();
+    super.dispose();
+  }
+
+  Future<void> _reload({bool refresh = false, int? type}) {
+    _token?.cancel();
+    _loading = false;
+    _page = 0;
+    _more = true;
+    _autoPaused = false;
+    _items.clear();
+    _seenIds.clear();
+    if (refresh) {
+      _categories = null;
+    } else {
+      if (_scroll.hasClients) _scroll.jumpTo(0);
+      _type = type;
+    }
+    return _fetchNext();
+  }
+
+  Future<void> _fetchNext({bool manual = false}) async {
+    if (_loading || !_more || widget.site.isKazumi) return;
+    final int requestedPage = _page + 1;
+    final request = CancelToken();
+    _token = request;
+    setState(() {
+      _loading = true;
+      _error = null;
+      if (manual) _autoPaused = false;
+    });
+    try {
+      final client = ref.read(macCmsClientProvider);
+      if (_categories == null) {
+        final categories = await client.fetchCategories(
+          widget.site,
+          cancelToken: request,
+        );
+        if (request.isCancelled || !mounted) return;
+        setState(() {
+          _categories = categories;
+          if (!categories.any((c) => c.typeId == _type)) _type = null;
+        });
+      }
+      final result = await client.fetchLatest(
+        widget.site,
+        typeId: _type,
+        page: requestedPage,
+        cancelToken: request,
+      );
+      if (request.isCancelled || !mounted) return;
+      if (result.page != requestedPage) {
+        throw const FormatException('片源返回了重复或异常页码');
+      }
+      _page = result.page;
+      int added = 0;
+      for (final VodSummary item in result.items) {
+        if (_seenIds.add('${item.sourceKey}:${item.vodId}')) {
+          _items.add(item);
+          added++;
+        }
+      }
+      _more = _page < result.pageCount;
+      // 空页或整页全部重复时停止自动推进，避免持续触底空转请求；保留手动尝试入口。
+      _autoPaused = _more && added == 0;
+    } catch (e) {
+      if (mounted && !request.isCancelled) {
+        _error = MacCmsClient.safeErrorSummary(e);
+      }
+    } finally {
+      if (mounted && !request.isCancelled) setState(() => _loading = false);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final categories = _categories;
+    final rowHeight =
+        48.0 + (MediaQuery.textScalerOf(context).scale(14) - 14).clamp(0, 32);
+    return RefreshIndicator(
+      onRefresh: () => _reload(refresh: true),
+      child: NotificationListener<ScrollNotification>(
+        onNotification: (event) {
+          if (_error == null && !_autoPaused && approachingCatalogEnd(event)) {
+            _fetchNext();
+          }
+          return false;
+        },
+        child: CustomScrollView(
+          controller: _scroll,
+          physics: const AlwaysScrollableScrollPhysics(),
+          slivers: [
+            SliverPersistentHeader(
+              pinned: true,
+              delegate: _FilterHeader(
+                rowHeight * (categories == null ? 1 : 2) + 8,
+                Column(
+                  mainAxisAlignment: MainAxisAlignment.center,
+                  children: [
+                    SizedBox(height: rowHeight, child: widget.sourceRow),
+                    if (categories != null)
+                      SizedBox(
+                        height: rowHeight,
+                        child: SingleChildScrollView(
                           scrollDirection: Axis.horizontal,
                           child: Row(
                             children: [
-                              for (final ManagedSource s in enabled)
+                              for (final c in <MacCmsCategory?>[
+                                null,
+                                ...categories,
+                              ])
                                 Padding(
                                   padding: const EdgeInsets.only(right: 8),
-                                  child: FilterChip(
-                                    label: Text(
-                                      s.site.name,
-                                      overflow: TextOverflow.ellipsis,
-                                    ),
-                                    selected: s.site.sourceKey == current,
-                                    onSelected: (bool active) => setState(
-                                      () => selected = active
-                                          ? s.site.sourceKey
-                                          : null,
-                                    ),
+                                  child: ChoiceChip(
+                                    showCheckmark: false,
+                                    visualDensity: VisualDensity.compact,
+                                    label: Text(c?.name ?? '全部分类'),
+                                    selected: _type == c?.typeId,
+                                    onSelected: (active) {
+                                      if (active) _reload(type: c?.typeId);
+                                    },
                                   ),
                                 ),
                             ],
                           ),
                         ),
-                      const SizedBox(height: 14),
-                      Text(
-                        '${labels[category]} · ${currentSite?.name ?? '未选片源'}',
-                        style: Theme.of(context).textTheme.bodySmall,
                       ),
-                    ],
                   ],
                 ),
               ),
             ),
-            ...catalogSlivers,
-            SliverToBoxAdapter(
-              child: SizedBox(
-                height: MediaQuery.sizeOf(context).width >= 840 ? 32 : 120,
+            if (_items.isNotEmpty)
+              SliverPadding(
+                padding: const EdgeInsets.fromLTRB(16, 12, 16, 0),
+                sliver: TweenAnimationBuilder<double>(
+                  key: ValueKey(_type),
+                  tween: Tween(begin: 0, end: 1),
+                  duration: GemiNekoMotion.resolve(
+                    context,
+                    GemiNekoMotion.fast,
+                  ),
+                  curve: GemiNekoMotion.smoothOut,
+                  builder: (_, opacity, child) =>
+                      SliverOpacity(opacity: opacity, sliver: child),
+                  child: SliverPosterGrid(_items, heroScope: 'browse'),
+                ),
+              )
+            else if (_loading)
+              const SliverPadding(
+                padding: EdgeInsets.all(16),
+                sliver: SliverPosterGridSkeleton(itemCount: 8),
+              ),
+            SliverPadding(
+              padding: EdgeInsets.fromLTRB(
+                16,
+                12,
+                16,
+                MediaQuery.sizeOf(context).width >= 840 ? 32 : 120,
+              ),
+              sliver: SliverToBoxAdapter(
+                child: widget.site.isKazumi
+                    ? const Text('该源为 Kazumi 规则源，请使用右上角搜索查找番剧')
+                    : _error != null
+                    ? Recovery(
+                        _error!,
+                        retry: () => _fetchNext(manual: true),
+                        switchSource: widget.switchSource,
+                      )
+                    : _loading
+                    ? const CatalogLoading('正在加载片库')
+                    : _more
+                    ? Center(
+                        child: TextButton.icon(
+                          onPressed: () => _fetchNext(manual: true),
+                          icon: const Icon(Icons.expand_more_rounded),
+                          label: Text(_autoPaused ? '尝试加载下一页' : '继续浏览'),
+                        ),
+                      )
+                    : _items.isEmpty
+                    ? const Text('当前分类暂无作品')
+                    : const SizedBox.shrink(),
               ),
             ),
           ],
@@ -290,128 +502,30 @@ class _BrowsePageState extends ConsumerState<BrowsePage> {
       ),
     );
   }
-
-  List<Widget> _buildCatalogSlivers(
-    ParsedSourceSite site,
-    VoidCallback switchSource,
-  ) {
-    return ref
-        .watch(_categories(site))
-        .when(
-          skipLoadingOnRefresh: false,
-          loading: () => const <Widget>[
-            SliverPadding(
-              padding: EdgeInsets.symmetric(horizontal: 20, vertical: 12),
-              sliver: SliverPosterGridSkeleton(itemCount: 8),
-            ),
-          ],
-          error: (e, _) => <Widget>[
-            SliverPadding(
-              padding: const EdgeInsets.symmetric(horizontal: 20),
-              sliver: SliverToBoxAdapter(
-                child: Recovery(
-                  MacCmsClient.safeErrorSummary(e),
-                  retry: () => ref.invalidate(_categories(site)),
-                  switchSource: switchSource,
-                ),
-              ),
-            ),
-          ],
-          data: (categories) {
-            final RegExp pattern = RegExp(
-              ['', r'电影|影片|片$', r'剧集|电视剧|连续剧|剧$', '番剧|动漫|动画'][category],
-            );
-            final List<MacCmsCategory> matches = categories
-                .where(
-                  (c) =>
-                      pattern.hasMatch(c.name) &&
-                      !(category == 2 && c.name.contains('番剧')),
-                )
-                .toList();
-            final int? initialType = category == 0
-                ? null
-                : matches.firstOrNull?.typeId;
-            if (_loadedSite != site || _loadedCategory != category) {
-              WidgetsBinding.instance.addPostFrameCallback((_) {
-                if (mounted) _syncPagination(site, initialType, category);
-              });
-            }
-            return <Widget>[
-              SliverPadding(
-                padding: const EdgeInsets.fromLTRB(20, 12, 20, 16),
-                sliver: SliverToBoxAdapter(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.stretch,
-                    children: [
-                      if (category != 0 && matches.isEmpty)
-                        const Text('片源未提供相应分类，当前显示全部作品。'),
-                      const SizedBox(height: 8),
-                      SingleChildScrollView(
-                        scrollDirection: Axis.horizontal,
-                        child: Row(
-                          children: [
-                            Padding(
-                              padding: const EdgeInsets.only(right: 8),
-                              child: ChoiceChip(
-                                label: const Text('全部分类'),
-                                selected: _loadedType == null,
-                                onSelected: (_) => _changeType(site, null),
-                              ),
-                            ),
-                            for (final c in categories)
-                              Padding(
-                                padding: const EdgeInsets.only(right: 8),
-                                child: ChoiceChip(
-                                  label: Text(c.name),
-                                  selected: _loadedType == c.typeId,
-                                  onSelected: (_) =>
-                                      _changeType(site, c.typeId),
-                                ),
-                              ),
-                          ],
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-              ),
-              if (_items.isNotEmpty)
-                SliverPadding(
-                  padding: const EdgeInsets.symmetric(horizontal: 20),
-                  sliver: SliverPosterGrid(_items, heroScope: 'browse'),
-                ),
-              SliverPadding(
-                padding: const EdgeInsets.fromLTRB(20, 12, 20, 0),
-                sliver: SliverToBoxAdapter(
-                  child: _loading
-                      ? const LinearProgressIndicator()
-                      : _error != null
-                      ? Recovery(
-                          _error!,
-                          retry: _fetchNext,
-                          switchSource: switchSource,
-                        )
-                      : _more
-                      ? OutlinedButton(
-                          onPressed: _fetchNext,
-                          child: const Text('加载更多'),
-                        )
-                      : _items.isEmpty
-                      ? const Text('当前分类暂无作品')
-                      : const SizedBox.shrink(),
-                ),
-              ),
-            ];
-          },
-        );
-  }
 }
 
-final _categories = FutureProvider.autoDispose
-    .family<List<MacCmsCategory>, ParsedSourceSite>((ref, site) {
-      final token = CancelToken();
-      ref.onDispose(() => token.cancel());
-      return ref
-          .watch(macCmsClientProvider)
-          .fetchCategories(site, cancelToken: token);
-    }, retry: (_, _) => null);
+class _FilterHeader extends SliverPersistentHeaderDelegate {
+  _FilterHeader(this.height, this.child);
+  final double height;
+  final Widget child;
+  @override
+  double get minExtent => height;
+  @override
+  double get maxExtent => height;
+  @override
+  bool shouldRebuild(_FilterHeader oldDelegate) =>
+      height != oldDelegate.height || child != oldDelegate.child;
+  @override
+  Widget build(
+    BuildContext context,
+    double shrinkOffset,
+    bool overlapsContent,
+  ) => GlassPanel(
+    radius: 18,
+    blurSigma: 18,
+    child: Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 14),
+      child: child,
+    ),
+  );
+}

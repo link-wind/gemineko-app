@@ -1,3 +1,6 @@
+import 'dart:convert';
+import 'dart:ui' show PointerDeviceKind;
+
 import 'package:dio/dio.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -6,6 +9,7 @@ import 'package:gemineko_app/app/app_state.dart';
 import 'package:gemineko_app/app/theme.dart';
 import 'package:gemineko_app/core/manga_reading_mode.dart';
 import 'package:gemineko_app/data/db/app_database.dart';
+import 'package:gemineko_app/data/sync/webdav_sync.dart';
 import 'package:gemineko_app/features/detail/detail_page.dart';
 import 'package:gemineko_app/features/manga/manga_reader_page.dart';
 import 'package:gemineko_app/features/player/player_page.dart';
@@ -15,15 +19,345 @@ import 'package:gemineko_app/protocols/maccms/subscription_parser.dart';
 import 'package:gemineko_app/protocols/manga/manga_client.dart';
 import 'package:gemineko_app/protocols/manga/manga_rule.dart';
 import 'package:gemineko_app/shared/theme/cover_palette.dart';
+import 'package:gemineko_app/shared/widgets/catalog.dart';
 import 'package:gemineko_app/shared/widgets/detail_components.dart';
 import 'package:gemineko_app/shared/widgets/expressive_buttons.dart';
 import 'package:gemineko_app/shared/widgets/floating_glass_dock.dart';
 import 'package:gemineko_app/shared/widgets/wavy_progress_bar.dart';
 import 'package:material_ui/material_ui.dart';
 
+import 'app_database_test.dart' show site, fav, row;
+import 'widget_test.dart' show offlineApp, tap;
 import 'mock_adapter.dart';
 
 void main() {
+  group('A 批 · 发现、片库与片架', () {
+    Future<ProviderContainer> launchPage(
+      WidgetTester tester, {
+      Respond? catalog,
+      Respond? metadata,
+      Size size = const Size(390, 844),
+    }) async {
+      tester.view.physicalSize = size;
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+      await tester.pumpWidget(offlineApp(catalog, null, metadata));
+      await tester.pumpAndSettle();
+      return ProviderScope.containerOf(
+        tester.element(find.byType(GemiNekoApp)),
+        listen: false,
+      );
+    }
+
+    testWidgets('有源发现页展示宽幅续看卡，轮播跳过无横图项、联动氛围光且不在网格重复', (tester) async {
+      final container = await launchPage(
+        tester,
+        metadata: (request) {
+          if (request.uri.path.contains('/genre/')) {
+            return jsonBody({'genres': []});
+          }
+          return jsonBody({
+            'page': 1,
+            'total_pages': 1,
+            'total_results': 7,
+            'results': [
+              for (int i = 1; i <= 7; i++)
+                {
+                  'id': i,
+                  'title': '画报$i',
+                  if (i != 2) 'backdrop_path': '/sky$i.png',
+                },
+            ],
+          });
+        },
+      );
+      container.read(importedSourcesProvider.notifier).importSites([site]);
+      container.read(watchHistoryProvider.notifier).save(row);
+      await LocalSecrets.update(
+        container.read(appDatabaseProvider),
+        tmdbApiKey: DateTime.now().microsecondsSinceEpoch
+            .toRadixString(16)
+            .padLeft(32, 'a'),
+      );
+      container.invalidate(secretsProvider);
+      await tester.pumpAndSettle();
+      expect(find.text('进入片库'), findsNothing);
+      expect(find.text('管理片源'), findsNothing);
+      expect(find.byTooltip('切换片源'), findsNothing);
+      expect(find.byTooltip('导入订阅'), findsNothing);
+      expect(find.text('TMDB'), findsNothing);
+      final size = tester.getSize(find.byType(ContinueWatchingCard));
+      expect(size.aspectRatio, closeTo(16 / 9, .01));
+      expect((390 - 32) / size.width, inInclusiveRange(1.3, 1.4));
+      final carousel = find.byType(PageView);
+      final grid = find.byType(AdaptivePosterGrid).first;
+      expect(tester.widget<AdaptivePosterGrid>(grid).itemCount, 2);
+      for (final i in [2, 7]) {
+        expect(
+          find.descendant(of: grid, matching: find.text('画报$i')),
+          findsOneWidget,
+        );
+      }
+      String ambient() => tester
+          .widget<CoverAmbientBackdrop>(find.byType(CoverAmbientBackdrop))
+          .coverUrl;
+      expect(ambient(), endsWith('/sky1.png'));
+      expect(find.text('画报1'), findsOneWidget);
+      await tester.drag(carousel, const Offset(-290, 0));
+      await tester.pumpAndSettle();
+      expect(find.text('画报3').hitTestable(), findsOneWidget);
+      expect(ambient(), endsWith('/sky3.png'));
+      tester.view.physicalSize = const Size(1240, 900);
+      await tester.pumpAndSettle();
+      expect(
+        tester.getSize(find.widgetWithText(SpringSegments, '电影')).width,
+        lessThanOrEqualTo(168),
+      );
+      final mouse = await tester.createGesture(kind: PointerDeviceKind.mouse);
+      await mouse.addPointer(location: Offset.zero);
+      addTearDown(mouse.removePointer);
+      await mouse.moveTo(tester.getCenter(carousel));
+      await tester.pumpAndSettle();
+      await tap(tester, find.byTooltip('下一张'));
+      expect(ambient(), endsWith('/sky4.png'));
+      final glow = find.descendant(
+        of: find.byType(CoverAmbientBackdrop),
+        matching: find.byWidgetPredicate(
+          (widget) =>
+              widget is DecoratedBox &&
+              widget.decoration is BoxDecoration &&
+              (widget.decoration as BoxDecoration).gradient is RadialGradient,
+        ),
+      );
+      expect(glow, findsOneWidget);
+      final theme = container.read(themeConfigProvider.notifier);
+      theme.toggleCoverAmbient(false);
+      await tester.pumpAndSettle();
+      expect(glow, findsNothing);
+      theme.setSurfaceMode(GemiNekoSurfaceMode.oledBlack);
+      theme.toggleCoverAmbient(true);
+      await tester.pumpAndSettle();
+      expect(glow, findsNothing);
+      expect(tester.takeException(), isNull);
+    });
+
+    testWidgets('片库吸顶筛选、抽屉延迟排序和搜索、自动翻页及下拉刷新', (tester) async {
+      final requests = <int>[];
+      final c = await launchPage(
+        tester,
+        catalog: (r) {
+          final query = r.uri.queryParameters;
+          final page = int.parse(query['pg']!);
+          if (query['t'] == '7') requests.add(page);
+          return jsonBody({
+            'class': [
+              {'type_id': 7, 'type_name': '科幻'},
+            ],
+            'page': page,
+            'pagecount': 2,
+            'list': [
+              for (int i = 1; i <= 10; i++)
+                {'vod_id': '$page-$i', 'vod_name': '第$page页作品$i'},
+            ],
+          });
+        },
+      );
+      final db = c.read(appDatabaseProvider);
+      await db.replaceAllSources([
+        for (int i = 0; i < 7; i++)
+          ManagedSource(
+            site: ParsedSourceSite(
+              sourceKey: 'id$i',
+              name: '片源$i',
+              apiUrl: 'https://s$i.example.test/vod',
+            ),
+            lastStatus: i == 6 ? 'FAILED' : 'OK',
+            lastLatencyMs: 70 - i * 10,
+          ).toRow(i).toCompanion(false),
+      ]);
+      c.invalidate(localDataProvider);
+      await tester.pumpAndSettle();
+      await tap(tester, find.text('片库'));
+      expect(find.byType(FilterChip), findsNothing);
+      expect(find.text('70ms'), findsOneWidget);
+      expect(
+        tester
+            .widget<SliverPersistentHeader>(find.byType(SliverPersistentHeader))
+            .pinned,
+        isTrue,
+      );
+      await tap(tester, find.widgetWithText(FilledButton, '片源0'));
+      expect(
+        tester.widget<ListTile>(find.byType(ListTile).first).title,
+        isA<Text>().having((t) => t.data, '最快可用源', '片源5'),
+      );
+      await tester.enterText(find.byType(TextField), '片源3');
+      await tester.pumpAndSettle();
+      expect(find.byType(ListTile), findsOneWidget);
+      await tap(tester, find.widgetWithText(ListTile, '片源3'));
+      expect(find.text('40ms'), findsOneWidget);
+      await tap(tester, find.text('科幻'));
+      expect(requests, [1]);
+      final y = tester.getTopLeft(find.text('科幻')).dy;
+      final scroll = find.byType(CustomScrollView);
+      await tester.drag(scroll, const Offset(0, -1000));
+      await tester.pumpAndSettle();
+      expect(requests, [1, 2]);
+      expect(tester.getTopLeft(find.text('科幻')).dy, y);
+      expect(
+        tester
+            .widget<SliverPosterGrid>(find.byType(SliverPosterGrid))
+            .items
+            .length,
+        20,
+      );
+      await tester.drag(scroll, const Offset(0, -450));
+      await tester.pumpAndSettle();
+      expect(find.text('第2页作品1'), findsOneWidget);
+      await tester.drag(scroll, const Offset(0, 1600));
+      await tester.pumpAndSettle();
+      await tester.drag(scroll, const Offset(0, 400));
+      await tester.pumpAndSettle();
+      expect(requests, [1, 2, 1]);
+      expect(tester.takeException(), isNull);
+    });
+
+    testWidgets('漫画前三部进入精选横条，混合片架按媒体类型过滤收藏与历史', (tester) async {
+      final c = await launchPage(
+        tester,
+        size: const Size(1280, 840),
+        catalog: (_) => jsonBody({
+          'list': [
+            for (int i = 1; i <= 4; i++)
+              {'id': 'book$i', 'name': '分镜$i', 'author': '作者$i'},
+          ],
+        }),
+      );
+      final manga = SubscriptionParser.parseRaw(
+        jsonEncode({
+          'type': 'manga',
+          'mode': 'api',
+          'name': '绘本馆',
+          'baseURL': 'https://comic.example.test',
+          'searchURL': '/search?q=@keyword',
+          'rankURL': '/rank',
+          'searchList': 'list',
+          'searchTitle': 'name',
+          'searchUrl': 'id',
+          'searchAuthor': 'author',
+          'detailURL': '/comic/{id}',
+          'chaptersURL': '/comic/{id}/chapters',
+          'chapterList': 'list',
+          'chapterTitle': 'name',
+          'chapterUrl': 'id',
+          'pagesURL': '/comic/{mangaId}/{chapterId}',
+          'pageList': 'pages',
+          'pageImage': 'url',
+        }),
+      ).sites.single;
+      c.read(importedSourcesProvider.notifier).importSites([site, manga]);
+      await tester.pumpAndSettle();
+      await tap(tester, find.text('漫画'));
+      expect(find.text('热门精选'), findsNWidgets(3));
+      expect(find.text('作者1'), findsOneWidget);
+      expect(find.byType(MediaPosterCard), findsOneWidget);
+      expect(find.widgetWithText(MediaPosterCard, '分镜4'), findsOneWidget);
+      final db = c.read(appDatabaseProvider);
+      await db.flush();
+      final key = '${manga.sourceKey}:book1';
+      await db.upsertFavorite(fav.toCompanion(false));
+      await db.upsertFavorite(
+        fav
+            .copyWith(
+              channel: 'manga',
+              sourceKey: manga.sourceKey,
+              vodId: 'book1',
+              itemKey: key,
+              title: '分镜1',
+            )
+            .toCompanion(false),
+      );
+      await db.upsertWatchProgress(row.toCompanion(false));
+      await db.upsertWatchProgress(
+        row
+            .copyWith(
+              sourceKey: manga.sourceKey,
+              vodId: 'book1',
+              itemKey: key,
+              title: '分镜1',
+              episodeLabel: '',
+              episodeOrdinal: 12,
+            )
+            .toCompanion(false),
+      );
+      c.invalidate(localDataProvider);
+      await tester.pumpAndSettle();
+      await tap(tester, find.text('片架'));
+      expect(find.byType(MediaPosterCard), findsNWidgets(2));
+      await tap(tester, find.widgetWithText(ChoiceChip, '漫画'));
+      expect(find.text('第12话'), findsOneWidget);
+      expect(find.text('星河'), findsNothing);
+      await tap(tester, find.text('历史'));
+      expect(find.textContaining('第 21 / 100 页'), findsOneWidget);
+      await tap(tester, find.widgetWithText(ChoiceChip, '影视'));
+      expect(find.text('星河'), findsOneWidget);
+      expect(find.text('分镜1'), findsNothing);
+    });
+
+    for (final width in [390.0, 840.0, 1280.0]) {
+      testWidgets('片架 ${width.toInt()}px 海报墙、追更进度、菜单与历史删除', (tester) async {
+        final c = await launchPage(tester, size: Size(width, 844));
+        final db = c.read(appDatabaseProvider);
+        await db.upsertFavorite(fav.toCompanion(false));
+        await db.upsertWatchProgress(row.toCompanion(false));
+        c.invalidate(localDataProvider);
+        await tester.pumpAndSettle();
+        await tap(tester, find.text('片架'));
+        expect(find.text('导出备份'), findsNothing);
+        expect(find.text('导入备份'), findsNothing);
+        expect(find.byType(MediaPosterCard), findsOneWidget);
+        int columns() =>
+            (tester.widget<SliverGrid>(find.byType(SliverGrid)).gridDelegate
+                    as SliverGridDelegateWithFixedCrossAxisCount)
+                .crossAxisCount;
+        expect(columns(), width < 840 ? 3 : inInclusiveRange(4, 6));
+        expect(find.text('第2集'), findsOneWidget);
+        expect(
+          tester
+              .widget<LinearProgressIndicator>(
+                find.byType(LinearProgressIndicator),
+              )
+              .value,
+          .21,
+        );
+        await tap(tester, find.byTooltip('更多操作'));
+        await tap(tester, find.text('标为已看'));
+        expect(find.text('星河'), findsNothing);
+        await tap(tester, find.text('已看'));
+        expect(find.text('第2集'), findsNothing);
+        await tester.longPress(find.byType(MediaPosterCard));
+        await tester.pumpAndSettle();
+        await tap(tester, find.text('移回在看'));
+        await tap(tester, find.text('在看'));
+        await tap(tester, find.byTooltip('更多操作'));
+        await tap(tester, find.text('取消收藏'));
+        expect(await db.loadFavorites(), isEmpty);
+        await tap(tester, find.text('历史'));
+        expect(find.byTooltip('删除记录'), findsOneWidget);
+        if (width < 840) {
+          await tester.drag(find.byType(ResumeTile), const Offset(-340, 0));
+          await tester.pumpAndSettle();
+        } else {
+          expect(columns(), 2);
+          await tap(tester, find.byTooltip('删除记录'));
+        }
+        expect(find.text('还没有观看记录'), findsOneWidget);
+        expect(await db.loadWatchHistory(), isEmpty);
+        expect(tester.takeException(), isNull);
+      });
+    }
+  });
+
   group('U3 封面主色提取与详情分段工具', () {
     test('extractDominantColorFromRgba 忽略黑边并提取高饱和主色', () {
       const int w = 8;
@@ -482,6 +816,137 @@ void main() {
       await tester.tap(find.text('进入下一话'));
       await tester.pumpAndSettle();
       expect(find.text('第 2 话 · 1 / 1'), findsOneWidget);
+      expect(tester.takeException(), isNull);
+    });
+
+    testWidgets('A 批审查回归：片库跨页去重与空页熔断自动分页，删除漫画源后历史仍识别为漫画', (tester) async {
+      tester.view.physicalSize = const Size(390, 844);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+
+      final AppDatabase db = AppDatabase.memory();
+      int pageCalls = 0;
+      final MacCmsClient client = MacCmsClient(
+        dio: mockDio((RequestOptions r) {
+          final Map<String, String> q = r.uri.queryParameters;
+          if (q['ac'] == 'list') {
+            return jsonBody(<String, Object?>{
+              'class': <Map<String, Object?>>[
+                <String, Object?>{'type_id': 1, 'type_name': '电影'},
+              ],
+            });
+          }
+          pageCalls++;
+          final int pg = int.tryParse(q['pg'] ?? '1') ?? 1;
+          if (pg == 1) {
+            return jsonBody(<String, Object?>{
+              'page': 1,
+              'pagecount': 5,
+              'list': <Map<String, Object?>>[
+                for (int i = 1; i <= 10; i++)
+                  <String, Object?>{
+                    'vod_id': '$i',
+                    'vod_name': '测试影片 $i',
+                    'type_name': '电影',
+                  },
+              ],
+            });
+          }
+          // 第 2 页返回与第 1 页完全重复的条目：应去重并熔断自动分页
+          return jsonBody(<String, Object?>{
+            'page': pg,
+            'pagecount': 5,
+            'list': <Map<String, Object?>>[
+              <String, Object?>{
+                'vod_id': '1',
+                'vod_name': '测试影片 1',
+                'type_name': '电影',
+              },
+            ],
+          });
+        }),
+      );
+      addTearDown(() async {
+        client.close();
+        await db.close();
+      });
+
+      final ProviderContainer container = ProviderContainer(
+        overrides: [
+          appDatabaseProvider.overrideWithValue(db),
+          macCmsClientProvider.overrideWithValue(client),
+          metadataDioProvider.overrideWithValue(
+            mockDio((_) => ResponseBody.fromString('', 503)),
+          ),
+          webDavDioProvider.overrideWithValue(
+            mockDio((_) => ResponseBody.fromString('', 503)),
+          ),
+        ],
+      );
+      addTearDown(container.dispose);
+
+      await tester.pumpWidget(
+        UncontrolledProviderScope(
+          container: container,
+          child: const GemiNekoApp(),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      container.read(importedSourcesProvider.notifier).importSites(const [
+        ParsedSourceSite(
+          sourceKey: 's1',
+          name: '去重测试源',
+          apiUrl: 'https://dedup.example.test/vod',
+        ),
+      ]);
+      // 模拟已被删除的漫画源遗留的历史记录（含关联收藏）
+      container
+          .read(watchHistoryProvider.notifier)
+          .save(
+            const WatchProgressData(
+              itemKey: 'removed_m:101',
+              sourceKey: 'removed_m',
+              vodId: '101',
+              title: '遗留漫画记录',
+              coverUrl: '',
+              lineIndex: 0,
+              episodeOrdinal: 3,
+              episodeLabel: '第3话',
+              positionMs: 8,
+              durationMs: 24,
+              updatedAt: 1700000000000,
+            ),
+          );
+      await tester.pumpAndSettle();
+
+      // 1. 验证片架历史中已删源的漫画仍按页码展示，而非显示为 0:00 播放时间
+      await tester.tap(find.text('片架'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('历史'));
+      await tester.pumpAndSettle();
+      expect(find.textContaining('第3话 · 第 8 / 24 页'), findsOneWidget);
+
+      // 2. 切到片库验证跨页去重与空增量自动分页熔断
+      pageCalls = 0;
+      await tester.tap(find.text('片库'));
+      await tester.pumpAndSettle();
+      expect(pageCalls, 1);
+
+      final Finder scrollView = find.byType(CustomScrollView).first;
+      for (int i = 0; i < 4; i++) {
+        await tester.drag(scrollView, const Offset(0, -600));
+        await tester.pumpAndSettle();
+      }
+      // 触发第 2 页后因全重复熔断自动分页，继续下拉不再无休止请求第 3/4/5 页
+      expect(pageCalls, 2);
+      // 滚回顶部确认「测试影片 1」无重复项
+      await tester.drag(scrollView, const Offset(0, 1800));
+      await tester.pumpAndSettle();
+      expect(find.text('测试影片 1'), findsOneWidget);
+      await tester.drag(scrollView, const Offset(0, -1800));
+      await tester.pumpAndSettle();
+      expect(find.text('尝试加载下一页'), findsOneWidget);
       expect(tester.takeException(), isNull);
     });
   });

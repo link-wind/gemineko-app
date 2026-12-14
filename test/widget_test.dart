@@ -29,6 +29,7 @@ import 'package:gemineko_app/shared/widgets/floating_glass_dock.dart';
 import 'package:gemineko_app/shared/widgets/wavy_progress_bar.dart';
 import 'package:gemineko_app/shared/widgets/proxied_image.dart';
 import 'package:material_ui/material_ui.dart';
+import 'package:go_router/go_router.dart';
 
 import 'package:gemineko_app/data/sync/webdav_sync.dart';
 
@@ -107,7 +108,13 @@ Future<void> importSource(WidgetTester tester) async {
   await tap(tester, find.text('查看忽略原因'));
   expect(find.textContaining('empty：缺少 api 地址'), findsOneWidget);
   await tap(tester, find.text('解析并载入'));
-  expect(find.text('测试站'), findsOneWidget);
+  expect(
+    ProviderScope.containerOf(
+      tester.element(find.byType(GemiNekoApp)),
+      listen: false,
+    ).read(importedSourcesProvider).single.site.name,
+    '测试站',
+  );
 }
 
 ResponseBody catalogResponse(RequestOptions request) {
@@ -634,6 +641,17 @@ void main() {
     await tap(tester, find.text('片架'));
     await tap(tester, find.text('离线'));
     expect(find.textContaining('已缓存 1 / 1 集'), findsOneWidget);
+    tester.view.physicalSize = const Size(840, 640);
+    await tester.pumpAndSettle();
+    final offlineGrid = tester.widget<SliverGrid>(find.byType(SliverGrid));
+    expect(
+      (offlineGrid.gridDelegate as SliverGridDelegateWithFixedCrossAxisCount)
+          .crossAxisCount,
+      2,
+    );
+    expect(find.byTooltip('离线播放').hitTestable(), findsOneWidget);
+    tester.view.physicalSize = const Size(360, 640);
+    await tester.pumpAndSettle();
     await tester.tap(find.byTooltip('离线播放'));
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 50));
@@ -970,7 +988,7 @@ void main() {
     await tap(tester, find.byTooltip('关闭搜索'));
     c.read(importedSourcesProvider.notifier).importSites([site]);
     await tester.pumpAndSettle();
-    await tap(tester, find.text('周二'));
+    await tap(tester, find.widgetWithText(ChoiceChip, '周二'));
     await tap(tester, find.byTooltip('刷新时刻表'));
     expect(find.textContaining('上次缓存'), findsOneWidget);
     await tap(tester, find.text('星河2'));
@@ -1901,7 +1919,11 @@ void main() {
     expect(find.text('星光电影'), findsOneWidget);
     expect(find.text('★ 8.4'), findsOneWidget);
     expect(find.text('科幻 · 2025'), findsOneWidget);
-    expect(images.single.uri.path, '/t/p/w500/mock-cover.png');
+    // 显示封面与低分辨率取色都必须使用指定的元数据代理。
+    expect(images.map((request) => request.uri.path), [
+      '/t/p/w500/mock-cover.png',
+      '/t/p/w500/mock-cover.png',
+    ]);
     final image = tester.widget<Image>(
       find.byWidgetPredicate(
         (widget) =>
@@ -1935,7 +1957,6 @@ void main() {
       const Offset(0, -290),
     );
     await tester.pumpAndSettle();
-    await tap(tester, find.text('加载更多'));
     expect(calls.last.uri.queryParameters['page'], '2');
     expect(find.text('银河剧场'), findsOneWidget);
     expect(find.text('下页剧场'), findsOneWidget);
@@ -2097,7 +2118,8 @@ void main() {
     await tap(tester, find.byTooltip('收藏'));
     await tap(tester, find.byTooltip('返回'));
     await tap(tester, find.text('片架'));
-    await tap(tester, find.byTooltip('标为已看'));
+    await tap(tester, find.byTooltip('更多操作'));
+    await tap(tester, find.text('标为已看'));
     await tap(tester, find.text('已看'));
     expect(find.text('星·河'), findsOneWidget);
     final db = container.read(appDatabaseProvider);
@@ -2112,17 +2134,26 @@ void main() {
     addTearDown(
       () => messenger.setMockMethodCallHandler(SystemChannels.platform, null),
     );
+    await settingsEnd(tester);
     await tap(tester, find.text('导出备份'));
     await tap(tester, find.text('复制 JSON'));
     expect(LocalBackupCodec.importJson(copy!).favorites.single.itemKey, 'b:2');
-    await tap(tester, find.byTooltip('取消收藏'));
+    await tester.pump(const Duration(seconds: 5));
+    await tester.pumpAndSettle();
+    await tap(tester, find.text('片架'));
+    await tap(tester, find.byTooltip('更多操作'));
+    await tap(tester, find.text('取消收藏'));
     expect(await db.loadFavorites(), isEmpty);
+    await settingsEnd(tester);
     await tap(tester, find.text('导入备份'));
     await tester.enterText(find.byType(TextField), '{');
     await tap(tester, find.text('确认覆盖导入'));
     expect(find.textContaining('合法 JSON'), findsOneWidget);
     await tap(tester, find.text('从剪贴板粘贴'));
     await tap(tester, find.text('确认覆盖导入'));
+    await tester.pump(const Duration(seconds: 5));
+    await tester.pumpAndSettle();
+    await tap(tester, find.text('片架'));
     expect(find.text('星·河'), findsOneWidget);
     expect((await db.loadFavorites()).single.status, 'COMPLETED');
   });
@@ -2189,9 +2220,13 @@ void main() {
       }
       return catalogResponse(request);
     });
-    await tap(tester, find.text('进入片库'));
+    await tap(tester, find.text('片库'));
     await tap(tester, find.text('科幻片'));
-    await tap(tester, find.text('加载更多'));
+    await tester.drag(
+      find.byType(CustomScrollView).first,
+      const Offset(0, -160),
+    );
+    await tester.pumpAndSettle();
     expect(find.text('分页1'), findsOneWidget);
     await tap(tester, find.text('分页2'));
     expect(find.textContaining('HTTP 500'), findsOneWidget);
@@ -2222,6 +2257,7 @@ void main() {
     await tap(tester, find.text('从剪贴板粘贴'));
     expect(find.text('有效 1 · 忽略 1'), findsOneWidget);
     await tap(tester, find.text('解析并载入'));
+    await tap(tester, find.text('片库'));
     expect(find.text('测试站'), findsOneWidget);
   });
 
@@ -2299,7 +2335,15 @@ void main() {
   });
 
   testWidgets('导入后按标识匹配、停用、删除，一级路由保留分类', (tester) async {
-    await launch(tester);
+    await launchM2(
+      tester,
+      catalog: (r) => jsonBody({
+        'class': [
+          {'type_id': 7, 'type_name': '电影'},
+        ],
+        'list': [],
+      }),
+    );
     await importSource(tester);
     await tester.pump(const Duration(seconds: 5));
     await tester.pumpAndSettle();
@@ -2315,7 +2359,10 @@ void main() {
     await tap(tester, find.byTooltip('关闭搜索'));
     await tap(tester, find.text('片架'));
     await tap(tester, find.text('片库'));
-    expect(find.textContaining('电影 · '), findsOneWidget);
+    expect(
+      tester.widget<ChoiceChip>(find.widgetWithText(ChoiceChip, '电影')).selected,
+      isTrue,
+    );
     await tap(tester, find.text('设置'));
     await tester.drag(find.byType(ListView).first, const Offset(0, -240));
     await tester.pumpAndSettle();
@@ -2347,9 +2394,15 @@ void main() {
     );
     await tester.pump();
     await tap(tester, find.text('解析并载入'));
-    await tap(tester, find.byTooltip('切换片源'));
-    expect(find.text('乙站'), findsOneWidget);
-    await tap(tester, find.text('进入片库'));
+    final sources = ProviderScope.containerOf(
+      tester.element(find.byType(GemiNekoApp)),
+      listen: false,
+    ).read(importedSourcesProvider);
+    GoRouter.of(tester.element(find.text('发现'))).go(
+      '/browse',
+      extra: sources.singleWhere((s) => s.site.name == '乙站').site.sourceKey,
+    );
+    await tester.pumpAndSettle();
     expect(
       tester.widget<FilterChip>(find.widgetWithText(FilterChip, '乙站')).selected,
       isTrue,
@@ -2542,13 +2595,21 @@ void main() {
           const Offset(0, -300),
         );
         await tester.pumpAndSettle();
+        await tester.drag(
+          find.widgetWithText(FilterChip, '一号线'),
+          const Offset(-500, 0),
+        );
+        await tester.pumpAndSettle();
         expect(
           find.widgetWithText(FilterChip, '五号线').hitTestable(),
           findsOneWidget,
         );
 
         await tap(tester, find.text('片架'));
-        await tester.drag(find.byType(ListView).first, const Offset(0, -300));
+        await tester.drag(
+          find.byType(CustomScrollView).first,
+          const Offset(0, -300),
+        );
         await tester.pumpAndSettle();
         expect(find.text('在看').hitTestable(), findsOneWidget);
 

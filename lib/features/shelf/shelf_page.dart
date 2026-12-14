@@ -1,15 +1,15 @@
 import 'dart:async';
 
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../app/app_shell.dart';
 import '../../app/app_state.dart';
-import '../../app/motion.dart';
 import '../../app/offline_state.dart';
+import '../../app/theme.dart';
 import '../../data/db/app_database.dart';
-import '../../shared/widgets/backup_actions.dart';
 import '../../shared/widgets/catalog.dart';
 import '../../shared/widgets/expressive_buttons.dart';
 import '../../shared/widgets/gemi_surfaces.dart';
@@ -23,6 +23,7 @@ class ShelfPage extends ConsumerStatefulWidget {
 
 class _ShelfPageState extends ConsumerState<ShelfPage> {
   int index = 0;
+  int filter = 0;
 
   Future<void> _confirmClearOffline(
     BuildContext context,
@@ -64,74 +65,118 @@ class _ShelfPageState extends ConsumerState<ShelfPage> {
 
   @override
   Widget build(BuildContext context) {
-    final List<Favorite> favorites = ref
+    final bool wide = MediaQuery.sizeOf(context).width >= 840;
+    final favorites = ref
         .watch(favoritesProvider)
         .where((f) => f.status == (index == 0 ? 'WATCHING' : 'COMPLETED'))
         .toList();
-    final FavoritesController controller = ref.read(favoritesProvider.notifier);
-    final List<WatchProgressData> history = ref.watch(watchHistoryProvider);
-    final List<OfflineEpisodeTask> offlineTasks = ref.watch(
-      offlineDownloadsProvider,
-    );
-    final OfflineDownloadsController offlineController = ref.read(
-      offlineDownloadsProvider.notifier,
-    );
-
-    final int totalOfflineBytes = offlineTasks.fold<int>(
-      0,
-      (int sum, OfflineEpisodeTask t) => sum + t.downloadedBytes,
-    );
-    final int completedOfflineCount = offlineTasks
-        .where((OfflineEpisodeTask t) => t.isCompleted)
-        .length;
-
-    final bool wide = MediaQuery.sizeOf(context).width >= 840;
+    final history = ref.watch(watchHistoryProvider);
+    // 本地历史以 itemKey 为主键，每部作品只保留最新进度。
+    final progress = {for (final row in history) row.itemKey: row};
+    bool mangaHistory(WatchProgressData row) => row.isMangaProgress(ref);
+    final kinds = index == 2
+        ? history.map(mangaHistory).toSet()
+        : favorites.map((f) => f.channel == 'manga').toSet();
+    final mixed = index != 3 && kinds.length > 1;
+    bool matches(bool manga) => !mixed || filter == 0 || manga == (filter == 2);
+    final visibleFavorites = favorites
+        .where((f) => matches(f.channel == 'manga'))
+        .toList();
+    final visibleHistory = history
+        .where((h) => matches(mangaHistory(h)))
+        .toList();
+    final double textHeight = MediaQuery.textScalerOf(context).scale(14);
     return Align(
       alignment: Alignment.topCenter,
       child: ConstrainedBox(
         constraints: BoxConstraints(maxWidth: wide ? 1120 : 720),
-        child: ListView(
-          padding: EdgeInsets.fromLTRB(
-            20,
-            kGemiNekoHeaderHeight + 12,
-            20,
-            wide ? 32 : 120,
-          ),
-          children: [
-            Align(
-              alignment: wide ? Alignment.centerLeft : Alignment.center,
-              child: ConstrainedBox(
-                constraints: const BoxConstraints(maxWidth: 480),
-                child: SpringSegments(
-                  labels: const ['在看', '已看', '历史', '离线'],
-                  index: index,
-                  onChanged: (i) => setState(() => index = i),
+        child: CustomScrollView(
+          slivers: [
+            SliverPadding(
+              padding: const EdgeInsets.fromLTRB(
+                16,
+                kGemiNekoHeaderHeight + 12,
+                16,
+                18,
+              ),
+              sliver: SliverToBoxAdapter(
+                child: Column(
+                  crossAxisAlignment: wide
+                      ? CrossAxisAlignment.start
+                      : CrossAxisAlignment.center,
+                  children: [
+                    ConstrainedBox(
+                      constraints: const BoxConstraints(maxWidth: 480),
+                      child: SpringSegments(
+                        labels: const ['在看', '已看', '历史', '离线'],
+                        index: index,
+                        onChanged: (i) => setState(() {
+                          index = i;
+                          filter = 0;
+                        }),
+                      ),
+                    ),
+                    if (mixed)
+                      Wrap(
+                        spacing: 8,
+                        children: [
+                          for (final entry in const ['全部', '影视', '漫画'].indexed)
+                            ChoiceChip(
+                              showCheckmark: false,
+                              shape: const StadiumBorder(),
+                              visualDensity: VisualDensity.compact,
+                              label: Text(entry.$2),
+                              selected: filter == entry.$1,
+                              onSelected: (_) =>
+                                  setState(() => filter = entry.$1),
+                            ),
+                        ],
+                      ),
+                  ],
                 ),
               ),
             ),
-            const SizedBox(height: 18),
-            AnimatedSwitcher(
-              duration: GemiNekoMotion.fast,
-              switchInCurve: GemiNekoMotion.smoothOut,
-              child: KeyedSubtree(
-                key: ValueKey<int>(index),
-                child: _buildTabContent(
-                  context,
-                  wide: wide,
-                  favorites: favorites,
-                  controller: controller,
-                  history: history,
-                  offlineTasks: offlineTasks,
-                  offlineController: offlineController,
-                  completedOfflineCount: completedOfflineCount,
-                  totalOfflineBytes: totalOfflineBytes,
-                ),
-              ),
-            ),
-            const SizedBox(height: 28),
-            const GemiSectionCard(
-              padding: EdgeInsets.symmetric(horizontal: 16, vertical: 14),
-              children: [BackupActions()],
+            SliverPadding(
+              padding: EdgeInsets.fromLTRB(16, 0, 16, wide ? 32 : 120),
+              sliver: index == 3
+                  ? _offline(wide)
+                  : index == 2
+                  ? _history(wide, visibleHistory)
+                  : visibleFavorites.isEmpty
+                  ? _empty(
+                      index == 0 ? Icons.bookmark_border : Icons.task_alt,
+                      index == 0 ? '还没有在看的影片' : '还没有已看完的影片',
+                      '在作品详情页点击收藏按钮即可加入片架追踪。',
+                    )
+                  : SliverLayoutBuilder(
+                      builder: (_, constraints) {
+                        final extent = constraints.crossAxisExtent;
+                        final cols = wide
+                            ? (extent / 172).round().clamp(4, 6)
+                            : 3;
+                        final width = (extent - (cols - 1) * 10) / cols;
+                        return SliverGrid.builder(
+                          gridDelegate:
+                              SliverGridDelegateWithFixedCrossAxisCount(
+                                crossAxisCount: cols,
+                                crossAxisSpacing: 10,
+                                mainAxisSpacing: 12,
+                                mainAxisExtent:
+                                    width * 1.5 + 12 + textHeight * 2.6,
+                              ),
+                          itemCount: visibleFavorites.length,
+                          itemBuilder: (context, i) {
+                            final f = visibleFavorites[i];
+                            return _FavoritePoster(
+                              key: ValueKey(f.itemKey),
+                              favorite: f,
+                              progress: index == 0 ? progress[f.itemKey] : null,
+                              onTap: () => _openFavorite(context, f),
+                            );
+                          },
+                        );
+                      },
+                    ),
             ),
           ],
         ),
@@ -139,31 +184,89 @@ class _ShelfPageState extends ConsumerState<ShelfPage> {
     );
   }
 
-  Widget _buildTabContent(
-    BuildContext context, {
-    required bool wide,
-    required List<Favorite> favorites,
-    required FavoritesController controller,
-    required List<WatchProgressData> history,
-    required List<OfflineEpisodeTask> offlineTasks,
-    required OfflineDownloadsController offlineController,
-    required int completedOfflineCount,
-    required int totalOfflineBytes,
-  }) {
-    if (index == 3) {
-      if (offlineTasks.isEmpty) {
-        return _EmptyShelfState(
-          icon: Icons.download_for_offline_outlined,
-          title: '还没有离线缓存的剧集',
-          subtitle: '进入影片详情页点击「离线缓存」，下载完成后断网也可本地播放。',
+  Widget _empty(IconData icon, String title, String subtitle) =>
+      SliverToBoxAdapter(
+        child: _EmptyShelfState(
+          icon: icon,
+          title: title,
+          subtitle: subtitle,
           actionLabel: '去发现逛逛',
           onAction: () => context.go('/discover'),
-        );
-      }
-      return Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          Row(
+        ),
+      );
+
+  Widget _rows(bool wide, int count, IndexedWidgetBuilder builder) {
+    if (!wide) {
+      return SliverList.separated(
+        itemCount: count,
+        itemBuilder: builder,
+        separatorBuilder: (_, _) => const SizedBox(height: 10),
+      );
+    }
+    return SliverGrid.builder(
+      gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
+        crossAxisCount: 2,
+        crossAxisSpacing: 12,
+        mainAxisSpacing: 10,
+        mainAxisExtent: 68 + MediaQuery.textScalerOf(context).scale(36),
+      ),
+      itemCount: count,
+      itemBuilder: builder,
+    );
+  }
+
+  Widget _history(bool wide, List<WatchProgressData> history) {
+    if (history.isEmpty) {
+      return _empty(Icons.history, '还没有观看记录', '观看影视或阅读漫画后，进度会自动保存在本机便于续看。');
+    }
+    return _rows(wide, history.length, (context, i) {
+      final h = history[i];
+      void remove() =>
+          ref.read(watchHistoryProvider.notifier).remove(h.itemKey);
+      final tile = ResumeTile(h, onDelete: remove);
+      if (wide) return tile;
+      return Dismissible(
+        key: ValueKey(h.itemKey),
+        direction: DismissDirection.endToStart,
+        background: Container(
+          alignment: Alignment.centerRight,
+          padding: const EdgeInsets.only(right: 20),
+          decoration: BoxDecoration(
+            color: Colors.red.shade700,
+            borderRadius: BorderRadius.circular(16),
+          ),
+          child: const Icon(Icons.delete_outline, color: Colors.white),
+        ),
+        onDismissed: (_) {
+          HapticFeedback.mediumImpact();
+          remove();
+        },
+        child: tile,
+      );
+    });
+  }
+
+  Widget _offline(bool wide) {
+    final offlineTasks = ref.watch(offlineDownloadsProvider);
+    final offlineController = ref.read(offlineDownloadsProvider.notifier);
+    if (offlineTasks.isEmpty) {
+      return _empty(
+        Icons.download_for_offline_outlined,
+        '还没有离线缓存的剧集',
+        '进入影片详情页点击「离线缓存」，下载完成后断网也可本地播放。',
+      );
+    }
+    final totalOfflineBytes = offlineTasks.fold<int>(
+      0,
+      (sum, t) => sum + t.downloadedBytes,
+    );
+    final completedOfflineCount = offlineTasks
+        .where((t) => t.isCompleted)
+        .length;
+    return SliverMainAxisGroup(
+      slivers: [
+        SliverToBoxAdapter(
+          child: Row(
             children: [
               Expanded(
                 child: Text(
@@ -185,224 +288,77 @@ class _ShelfPageState extends ConsumerState<ShelfPage> {
               ),
             ],
           ),
-          const SizedBox(height: 10),
-          for (final OfflineEpisodeTask task in offlineTasks)
-            Padding(
-              padding: const EdgeInsets.only(bottom: 10),
-              child: Card(
-                child: ListTile(
-                  leading: SizedBox(
-                    width: 42,
-                    child: Cover(task.coverUrl, radius: 10),
-                  ),
-                  title: Text(
-                    '${task.title} · ${task.episodeLabel}',
+        ),
+        _rows(wide, offlineTasks.length, (context, i) {
+          final task = offlineTasks[i];
+          return Card(
+            child: ListTile(
+              leading: SizedBox(
+                width: 42,
+                child: Cover(task.coverUrl, radius: 10),
+              ),
+              title: Text(
+                '${task.title} · ${task.episodeLabel}',
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+              ),
+              subtitle: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Text(
+                    _offlineSubtitle(task),
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
                   ),
-                  subtitle: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      Text(
-                        _offlineSubtitle(task),
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                      ),
-                      if (task.status == OfflineDownloadStatus.downloading ||
-                          task.status == OfflineDownloadStatus.paused) ...[
-                        const SizedBox(height: 6),
-                        LinearProgressIndicator(value: task.progress),
-                      ],
-                    ],
-                  ),
-                  onTap: task.isCompleted
-                      ? () => context.push(
-                          '/player',
-                          extra: PlayerLaunchArgs.fromOfflineTask(task),
-                        )
-                      : null,
-                  trailing: Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      if (task.isCompleted)
-                        IconButton(
-                          tooltip: '离线播放',
-                          icon: const Icon(Icons.play_arrow_rounded),
-                          onPressed: () => context.push(
-                            '/player',
-                            extra: PlayerLaunchArgs.fromOfflineTask(task),
-                          ),
-                        )
-                      else if (task.isActive)
-                        IconButton(
-                          tooltip: '暂停缓存',
-                          icon: const Icon(Icons.pause_rounded),
-                          onPressed: () => offlineController.pause(task.taskId),
-                        )
-                      else
-                        IconButton(
-                          tooltip: '继续缓存',
-                          icon: const Icon(Icons.refresh_rounded),
-                          onPressed: () =>
-                              offlineController.resume(task.taskId),
-                        ),
-                      IconButton(
-                        tooltip: '删除缓存',
-                        icon: const Icon(Icons.delete_outline),
-                        onPressed: () =>
-                            unawaited(offlineController.remove(task.taskId)),
-                      ),
-                    ],
-                  ),
-                ),
+                  if (task.status == OfflineDownloadStatus.downloading ||
+                      task.status == OfflineDownloadStatus.paused) ...[
+                    const SizedBox(height: 6),
+                    LinearProgressIndicator(value: task.progress),
+                  ],
+                ],
               ),
-            ),
-        ],
-      );
-    }
-
-    if (index == 2) {
-      if (history.isEmpty) {
-        return _EmptyShelfState(
-          icon: Icons.history,
-          title: '还没有观看记录',
-          subtitle: '观看影视或阅读漫画后，进度会自动保存在本机便于续看。',
-          actionLabel: '去发现逛逛',
-          onAction: () => context.go('/discover'),
-        );
-      }
-      return Column(
-        children: [
-          for (final WatchProgressData h in history)
-            Padding(
-              padding: const EdgeInsets.only(bottom: 10),
-              child: ResumeTile(
-                h,
-                onDelete: () =>
-                    ref.read(watchHistoryProvider.notifier).remove(h.itemKey),
-              ),
-            ),
-        ],
-      );
-    }
-
-    if (favorites.isEmpty) {
-      return _EmptyShelfState(
-        icon: index == 0 ? Icons.bookmark_border : Icons.task_alt,
-        title: index == 0 ? '还没有在看的影片' : '还没有已看完的影片',
-        subtitle: '在作品详情页点击收藏按钮即可加入片架追踪。',
-        actionLabel: '去发现逛逛',
-        onAction: () => context.go('/discover'),
-      );
-    }
-
-    if (wide) {
-      return LayoutBuilder(
-        builder: (BuildContext context, BoxConstraints box) {
-          final int cols = (box.maxWidth / 172).round().clamp(3, 6);
-          return GridView.builder(
-            shrinkWrap: true,
-            physics: const NeverScrollableScrollPhysics(),
-            gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
-              crossAxisCount: cols,
-              crossAxisSpacing: 14,
-              mainAxisSpacing: 16,
-              childAspectRatio: 0.56,
-            ),
-            itemCount: favorites.length,
-            itemBuilder: (BuildContext context, int i) {
-              final Favorite f = favorites[i];
-              return Column(
-                crossAxisAlignment: CrossAxisAlignment.stretch,
+              onTap: task.isCompleted
+                  ? () => context.push(
+                      '/player',
+                      extra: PlayerLaunchArgs.fromOfflineTask(task),
+                    )
+                  : null,
+              trailing: Row(
+                mainAxisSize: MainAxisSize.min,
                 children: [
-                  Expanded(
-                    child: MediaPosterCard(
-                      title: f.title,
-                      coverUrl: f.coverUrl,
-                      badge: f.channel == 'manga' ? '漫画' : '',
-                      placeholderIcon: f.channel == 'manga'
-                          ? Icons.menu_book_outlined
-                          : Icons.movie_filter_outlined,
-                      onTap: () => _openFavorite(context, f),
+                  if (task.isCompleted)
+                    IconButton(
+                      tooltip: '离线播放',
+                      icon: const Icon(Icons.play_arrow_rounded),
+                      onPressed: () => context.push(
+                        '/player',
+                        extra: PlayerLaunchArgs.fromOfflineTask(task),
+                      ),
+                    )
+                  else if (task.isActive)
+                    IconButton(
+                      tooltip: '暂停缓存',
+                      icon: const Icon(Icons.pause_rounded),
+                      onPressed: () => offlineController.pause(task.taskId),
+                    )
+                  else
+                    IconButton(
+                      tooltip: '继续缓存',
+                      icon: const Icon(Icons.refresh_rounded),
+                      onPressed: () => offlineController.resume(task.taskId),
                     ),
-                  ),
-                  Row(
-                    mainAxisAlignment: MainAxisAlignment.end,
-                    children: [
-                      IconButton(
-                        visualDensity: VisualDensity.compact,
-                        tooltip: index == 0 ? '标为已看' : '移回在看',
-                        onPressed: () => controller.setStatus(
-                          f.itemKey,
-                          index == 0 ? 'COMPLETED' : 'WATCHING',
-                        ),
-                        icon: Icon(
-                          index == 0 ? Icons.task_alt : Icons.replay,
-                          size: 18,
-                        ),
-                      ),
-                      IconButton(
-                        visualDensity: VisualDensity.compact,
-                        tooltip: '取消收藏',
-                        onPressed: () => controller.remove(f.itemKey),
-                        icon: const Icon(
-                          Icons.bookmark_remove_outlined,
-                          size: 18,
-                        ),
-                      ),
-                    ],
+                  IconButton(
+                    tooltip: '删除缓存',
+                    icon: const Icon(Icons.delete_outline),
+                    onPressed: () =>
+                        unawaited(offlineController.remove(task.taskId)),
                   ),
                 ],
-              );
-            },
-          );
-        },
-      );
-    }
-
-    return GemiSectionCard(
-      showDividers: true,
-      children: [
-        for (final Favorite f in favorites)
-          ListTile(
-            contentPadding: const EdgeInsets.symmetric(vertical: 4),
-            leading: SizedBox(
-              width: 44,
-              child: Cover(
-                f.coverUrl,
-                radius: 10,
-                placeholderIcon: f.channel == 'manga'
-                    ? Icons.menu_book_outlined
-                    : Icons.movie_filter_outlined,
               ),
             ),
-            title: Text(
-              f.title,
-              maxLines: 2,
-              overflow: TextOverflow.ellipsis,
-            ),
-            subtitle: f.channel == 'manga' ? const Text('漫画') : null,
-            onTap: () => _openFavorite(context, f),
-            trailing: Row(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                IconButton(
-                  tooltip: index == 0 ? '标为已看' : '移回在看',
-                  onPressed: () => controller.setStatus(
-                    f.itemKey,
-                    index == 0 ? 'COMPLETED' : 'WATCHING',
-                  ),
-                  icon: Icon(index == 0 ? Icons.task_alt : Icons.replay),
-                ),
-                IconButton(
-                  tooltip: '取消收藏',
-                  onPressed: () => controller.remove(f.itemKey),
-                  icon: const Icon(Icons.bookmark_remove_outlined),
-                ),
-              ],
-            ),
-          ),
+          );
+        }),
       ],
     );
   }
@@ -419,6 +375,131 @@ class _ShelfPageState extends ConsumerState<ShelfPage> {
       OfflineDownloadStatus.failed => '失败：${task.errorMessage}',
       _ => '${task.status.label} · $size',
     };
+  }
+}
+
+enum _FavoriteAction { changeStatus, remove }
+
+class _FavoritePoster extends ConsumerWidget {
+  const _FavoritePoster({
+    super.key,
+    required this.favorite,
+    required this.progress,
+    required this.onTap,
+  });
+  final Favorite favorite;
+  final WatchProgressData? progress;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final f = favorite;
+    final h = progress;
+    final manga = f.channel == 'manga';
+    final watching = f.status == 'WATCHING';
+    final actions = {
+      _FavoriteAction.changeStatus: watching ? '标为已看' : '移回在看',
+      _FavoriteAction.remove: '取消收藏',
+    };
+    void apply(_FavoriteAction action) {
+      final controller = ref.read(favoritesProvider.notifier);
+      if (action == _FavoriteAction.remove) {
+        controller.remove(f.itemKey);
+      } else {
+        controller.setStatus(f.itemKey, watching ? 'COMPLETED' : 'WATCHING');
+      }
+    }
+
+    Future<void> showActions() async {
+      final action = await showModalBottomSheet<_FavoriteAction>(
+        context: context,
+        useRootNavigator: true,
+        showDragHandle: true,
+        builder: (context) => SafeArea(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              for (final entry in actions.entries)
+                ListTile(
+                  title: Text(entry.value),
+                  onTap: () => Navigator.pop(context, entry.key),
+                ),
+            ],
+          ),
+        ),
+      );
+      if (context.mounted && action != null) apply(action);
+    }
+
+    final coverNet = manga
+        ? resolveMangaCoverTransport(ref, f.sourceKey)
+        : (dio: null, proxyKey: null, headers: const <String, String>{});
+
+    return GestureDetector(
+      onLongPress: showActions,
+      child: MediaPosterCard(
+        title: f.title,
+        coverUrl: f.coverUrl,
+        onTap: onTap,
+        dio: coverNet.dio,
+        proxyKey: coverNet.proxyKey,
+        headers: coverNet.headers,
+        placeholderIcon: manga
+            ? Icons.menu_book_outlined
+            : Icons.movie_filter_outlined,
+        coverOverlay: ClipRRect(
+          borderRadius: BorderRadius.circular(18),
+          child: Stack(
+            children: [
+              Positioned(
+                right: 0,
+                top: 0,
+                child: PopupMenuButton<_FavoriteAction>(
+                  useRootNavigator: true,
+                  tooltip: '更多操作',
+                  onSelected: apply,
+                  itemBuilder: (_) => [
+                    for (final entry in actions.entries)
+                      PopupMenuItem(value: entry.key, child: Text(entry.value)),
+                  ],
+                  icon: const CircleAvatar(
+                    radius: 15,
+                    backgroundColor: Colors.black54,
+                    child: Icon(
+                      Icons.more_horiz_rounded,
+                      size: 20,
+                      color: Colors.white,
+                    ),
+                  ),
+                ),
+              ),
+              if (h != null || manga)
+                Positioned(
+                  left: 7,
+                  right: 7,
+                  bottom: 9,
+                  child: Align(
+                    alignment: Alignment.bottomLeft,
+                    child: GemiMediaBadge(h?.episode(manga) ?? '漫画'),
+                  ),
+                ),
+              if (h != null)
+                Positioned(
+                  bottom: 0,
+                  left: 0,
+                  right: 0,
+                  child: LinearProgressIndicator(
+                    value: h.fraction,
+                    minHeight: 3.5,
+                    backgroundColor: Colors.black54,
+                    color: context.gemiColors.accent,
+                  ),
+                ),
+            ],
+          ),
+        ),
+      ),
+    );
   }
 }
 

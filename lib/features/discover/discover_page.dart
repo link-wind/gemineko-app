@@ -11,7 +11,9 @@ import '../../core/network/bounded_http.dart';
 import '../../protocols/maccms/cinema_aggregator.dart';
 import '../../protocols/maccms/maccms_client.dart';
 import '../../protocols/metadata/tmdb_client.dart';
+import '../../shared/theme/cover_palette.dart';
 import '../../shared/widgets/catalog.dart';
+import '../../shared/widgets/floating_glass_dock.dart';
 import '../../shared/widgets/expressive_buttons.dart';
 import '../../shared/widgets/gemi_surfaces.dart';
 import '../../shared/widgets/moon_scene.dart';
@@ -19,17 +21,11 @@ import '../../shared/widgets/shimmer_skeleton.dart';
 import '../../shared/widgets/source_import_sheet.dart';
 import '../manga/manga_discover_section.dart';
 
-class DiscoverPage extends ConsumerStatefulWidget {
+class DiscoverPage extends ConsumerWidget {
   const DiscoverPage({super.key});
-  @override
-  ConsumerState<DiscoverPage> createState() => _DiscoverPageState();
-}
-
-class _DiscoverPageState extends ConsumerState<DiscoverPage> {
-  String? selected;
 
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context, WidgetRef ref) {
     final List<ManagedSource> videoSites = ref
         .watch(importedSourcesProvider)
         .where((ManagedSource s) => !s.site.isManga)
@@ -37,9 +33,6 @@ class _DiscoverPageState extends ConsumerState<DiscoverPage> {
     final List<ManagedSource> enabled = videoSites
         .where((ManagedSource s) => s.enabled)
         .toList();
-    final ManagedSource? current =
-        enabled.where((s) => s.site.sourceKey == selected).firstOrNull ??
-        enabled.firstOrNull;
     final GemiNekoChannel channel = ref.watch(activeChannelProvider);
     final bool wide = MediaQuery.sizeOf(context).width >= 840;
     final bool empty = videoSites.isEmpty;
@@ -63,98 +56,89 @@ class _DiscoverPageState extends ConsumerState<DiscoverPage> {
           );
         }
         if (!empty || channel == GemiNekoChannel.anime || hasTmdbKey) {
-          return Align(
-            alignment: Alignment.topCenter,
-            child: ConstrainedBox(
-              constraints: const BoxConstraints(maxWidth: 1260),
-              child: RefreshIndicator(
-                onRefresh: () async {
-                  ref.invalidate(_latestProvider);
-                },
-                child: CustomScrollView(
-                  slivers: [
-                  SliverPadding(
-                    padding: const EdgeInsets.fromLTRB(
-                      16,
-                      kGemiNekoHeaderHeight + 12,
-                      16,
-                      0,
+          final double cardWidth = wide
+              ? 248
+              : ((box.maxWidth - 42) / 1.34).clamp(190, 360);
+          final Widget leading = SliverPadding(
+            padding: const EdgeInsets.fromLTRB(
+              16,
+              kGemiNekoHeaderHeight + 12,
+              16,
+              0,
+            ),
+            sliver: SliverToBoxAdapter(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  if (!empty && enabled.isEmpty)
+                    TextButton(
+                      onPressed: () => context.go('/settings'),
+                      child: const Text('所有片源已停用，前往设置启用'),
                     ),
-                    sliver: SliverToBoxAdapter(
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          if (!empty) _toolbar(context, enabled, current, wide),
-                          if (history.isNotEmpty) ...[
-                            Text('继续观看', style: text.titleLarge),
-                            const SizedBox(height: 8),
-                            SizedBox(
-                              height: 88,
-                              child: ListView.separated(
-                                scrollDirection: Axis.horizontal,
-                                itemCount: history.length,
-                                separatorBuilder: (_, _) =>
-                                    const SizedBox(width: 10),
-                                itemBuilder: (_, i) => SizedBox(
-                                  width: 268,
-                                  child: ResumeTile(history[i]),
-                                ),
-                              ),
-                            ),
-                            const SizedBox(height: 12),
-                          ],
-                          if (channel == GemiNekoChannel.anime)
-                            const _AnimeSchedule()
-                          else if (!hasTmdbKey)
-                            Row(
-                              children: [
-                                Expanded(
-                                  child: Text(
-                                    '配置 TMDB 凭据，解锁全球电影与剧集片库',
-                                    style: text.bodySmall,
-                                  ),
-                                ),
-                                TextButton(
-                                  onPressed: () => context.go('/settings'),
-                                  child: const Text('前往设置'),
-                                ),
-                              ],
-                            ),
-                          if (empty)
-                            TextButton.icon(
-                              onPressed: () => showSourceImportSheet(context),
-                              icon: const Icon(Icons.add),
-                              label: const Text('导入外部片源'),
-                            ),
-                          const SizedBox(height: 8),
-                        ],
+                  if (history.isNotEmpty) ...[
+                    Text('继续观看', style: text.titleLarge),
+                    const SizedBox(height: 8),
+                    SizedBox(
+                      height: cardWidth * 9 / 16,
+                      child: ListView.separated(
+                        scrollDirection: Axis.horizontal,
+                        itemCount: history.length,
+                        separatorBuilder: (_, _) => const SizedBox(width: 10),
+                        itemBuilder: (_, i) => SizedBox(
+                          width: cardWidth,
+                          child: ContinueWatchingCard(history[i]),
+                        ),
                       ),
                     ),
-                  ),
-                  if (showTmdb)
-                    const SliverPadding(
-                      padding: EdgeInsets.fromLTRB(16, 0, 16, 20),
-                      sliver: _TmdbCatalog(),
-                    ),
-                  if (current != null && enabled.every((s) => s.site.isKazumi))
-                    const SliverPadding(
-                      padding: EdgeInsets.all(16),
-                      sliver: SliverToBoxAdapter(child: Text('请使用右上角搜索查找番剧')),
-                    )
-                  else if (current != null)
-                    ..._buildLatestSlivers(
-                      context,
-                      ref,
-                      channel,
-                      bottom,
-                      showTmdb,
-                    )
-                  else
-                    SliverToBoxAdapter(child: SizedBox(height: bottom)),
+                    const SizedBox(height: 12),
                   ],
-                ),
+                  if (channel == GemiNekoChannel.anime)
+                    const _AnimeSchedule()
+                  else if (!hasTmdbKey)
+                    Row(
+                      children: [
+                        Expanded(
+                          child: Text(
+                            '配置 TMDB 凭据，解锁全球电影与剧集片库',
+                            style: text.bodySmall,
+                          ),
+                        ),
+                        TextButton(
+                          onPressed: () => context.go('/settings'),
+                          child: const Text('前往设置'),
+                        ),
+                      ],
+                    ),
+                  if (empty)
+                    TextButton.icon(
+                      onPressed: () => showSourceImportSheet(context),
+                      icon: const Icon(Icons.add),
+                      label: const Text('导入外部片源'),
+                    ),
+                  const SizedBox(height: 8),
+                ],
               ),
             ),
+          );
+          final List<Widget> trailing = [
+            if (enabled.isNotEmpty && enabled.every((s) => s.site.isKazumi))
+              const SliverPadding(
+                padding: EdgeInsets.all(16),
+                sliver: SliverToBoxAdapter(child: Text('请使用右上角搜索查找番剧')),
+              )
+            else if (enabled.isNotEmpty)
+              ..._buildLatestSlivers(context, ref, channel, bottom, showTmdb)
+            else
+              SliverToBoxAdapter(child: SizedBox(height: bottom)),
+          ];
+          return RefreshIndicator(
+            edgeOffset: kGemiNekoHeaderHeight,
+            onRefresh: () async {
+              ref.invalidate(_latestProvider);
+            },
+            child: showTmdb
+                ? _TmdbCatalog(leading: leading, trailing: trailing)
+                : _discoverList([leading, ...trailing]),
           );
         }
         final Widget scene = SizedBox(
@@ -271,161 +255,18 @@ class _DiscoverPageState extends ConsumerState<DiscoverPage> {
       },
     );
   }
-
-  Future<void> _showSourcePicker(
-    BuildContext context,
-    List<ManagedSource> enabled,
-    ManagedSource? current,
-  ) async {
-    final String? picked = await showModalBottomSheet<String>(
-      context: context,
-      useSafeArea: true,
-      isScrollControlled: true,
-      showDragHandle: true,
-      builder: (BuildContext ctx) => SafeArea(
-        child: ConstrainedBox(
-          constraints: BoxConstraints(
-            maxHeight: MediaQuery.sizeOf(ctx).height * 0.65,
-          ),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              Padding(
-                padding: const EdgeInsets.fromLTRB(20, 0, 20, 10),
-                child: Text(
-                  '选择片源（${enabled.length}）',
-                  style: Theme.of(ctx).textTheme.titleLarge,
-                ),
-              ),
-              Flexible(
-                child: ListView.builder(
-                  shrinkWrap: true,
-                  itemCount: enabled.length,
-                  itemBuilder: (BuildContext ctx, int i) {
-                    final ManagedSource s = enabled[i];
-                    final bool active =
-                        s.site.sourceKey == current?.site.sourceKey;
-                    return ListTile(
-                      selected: active,
-                      title: Text(
-                        s.site.name,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                      ),
-                      subtitle: Text(
-                        s.lastStatus == 'OK' && s.lastLatencyMs != null
-                            ? '${s.site.isKazumi ? 'Kazumi' : 'MacCMS'} · ${s.lastLatencyMs}ms'
-                            : s.site.isKazumi
-                            ? 'Kazumi 规则源'
-                            : 'MacCMS 片源',
-                      ),
-                      trailing: active ? const Icon(Icons.check_rounded) : null,
-                      onTap: () => Navigator.pop(ctx, s.site.sourceKey),
-                    );
-                  },
-                ),
-              ),
-            ],
-          ),
-        ),
-      ),
-    );
-    if (picked != null && mounted) {
-      setState(() => selected = picked);
-    }
-  }
-
-  Widget _toolbar(
-    BuildContext context,
-    List<ManagedSource> enabled,
-    ManagedSource? current,
-    bool wide,
-  ) {
-    final source = Row(
-      children: [
-        Expanded(
-          child: InkWell(
-            borderRadius: BorderRadius.circular(12),
-            onTap: enabled.length > 1
-                ? () => _showSourcePicker(context, enabled, current)
-                : null,
-            child: Padding(
-              padding: const EdgeInsets.symmetric(vertical: 4, horizontal: 2),
-              child: Row(
-                children: [
-                  Flexible(
-                    child: Text(
-                      current?.site.name ?? '所有片源已停用',
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: Theme.of(context).textTheme.titleMedium,
-                    ),
-                  ),
-                  if (enabled.length > 1) ...[
-                    const SizedBox(width: 4),
-                    const Icon(Icons.expand_more_rounded, size: 18),
-                  ],
-                ],
-              ),
-            ),
-          ),
-        ),
-        if (enabled.length > 1)
-          IconButton(
-            tooltip: '切换片源',
-            icon: const Icon(Icons.swap_horiz_rounded),
-            onPressed: () {
-              if (enabled.length == 2) {
-                setState(() {
-                  selected =
-                      enabled[(enabled.indexOf(current!) + 1) % enabled.length]
-                          .site
-                          .sourceKey;
-                });
-              } else {
-                _showSourcePicker(context, enabled, current);
-              }
-            },
-          ),
-        TextButton(
-          onPressed: () => context.go('/settings'),
-          child: const Text('管理片源'),
-        ),
-        IconButton(
-          tooltip: '导入订阅',
-          onPressed: () => showSourceImportSheet(context),
-          icon: const Icon(Icons.add_circle_outline),
-        ),
-      ],
-    );
-    final actions = Wrap(
-      spacing: 8,
-      crossAxisAlignment: WrapCrossAlignment.center,
-      children: [
-        FilledButton.tonal(
-          onPressed: () =>
-              context.go('/browse', extra: current?.site.sourceKey),
-          child: const Text('进入片库'),
-        ),
-      ],
-    );
-    return Padding(
-      padding: const EdgeInsets.only(bottom: 8),
-      child: wide
-          ? Row(
-              children: [
-                Expanded(child: source),
-                actions,
-              ],
-            )
-          : Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [source, actions],
-            ),
-    );
-  }
 }
+
+Widget _discoverList(List<Widget> slivers) => Align(
+  alignment: Alignment.topCenter,
+  child: ConstrainedBox(
+    constraints: const BoxConstraints(maxWidth: 1260),
+    child: CustomScrollView(
+      physics: const AlwaysScrollableScrollPhysics(),
+      slivers: slivers,
+    ),
+  ),
+);
 
 typedef _Feed = ({List<VodSummary> items, bool allFailed, int pending});
 
@@ -531,7 +372,7 @@ List<Widget> _buildLatestSlivers(
               children: [
                 Text('最近更新', style: Theme.of(context).textTheme.titleLarge),
                 const SizedBox(height: 12),
-                if (feed.pending > 0) const LinearProgressIndicator(),
+                if (feed.pending > 0) const CatalogLoading('正在获取更新'),
                 if (items.isEmpty && feed.pending == 0)
                   if (!feed.allFailed)
                     const Text('当前频道暂无更新，可前往片库浏览全部分类。')
@@ -650,8 +491,22 @@ class _AnimeScheduleState extends ConsumerState<_AnimeSchedule>
                     padding: EdgeInsets.only(right: i < 6 ? 8 : 0),
                     child: ChoiceChip(
                       showCheckmark: false,
-                      label: Text(
-                        const ['周一', '周二', '周三', '周四', '周五', '周六', '周日'][i],
+                      label: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          if (i + 1 == _lastDate.weekday) ...[
+                            Icon(
+                              Icons.circle,
+                              size: 9,
+                              semanticLabel: '今日',
+                              color: Theme.of(context).colorScheme.primary,
+                            ),
+                            const SizedBox(width: 5),
+                          ],
+                          Text(
+                            const ['周一', '周二', '周三', '周四', '周五', '周六', '周日'][i],
+                          ),
+                        ],
                       ),
                       selected: weekday == i + 1,
                       onSelected: (_) => setState(() {
@@ -670,86 +525,89 @@ class _AnimeScheduleState extends ConsumerState<_AnimeSchedule>
             child: KeyedSubtree(
               key: ValueKey<String>('cal-$weekday-${calendar.hasValue}'),
               child: calendar.when(
-            loading: () => const CalendarSkeleton(),
-            error: (e, _) => Row(
-              children: [
-                Expanded(
-                  child: Text(switch (e) {
-                    FormatException() => e.message,
-                    NetworkFailure() => e.message,
-                    _ => '无法读取新番时刻表，请重试',
-                  }, style: text.bodySmall),
-                ),
-                TextButton(onPressed: refresh, child: const Text('重试')),
-              ],
-            ),
-            data: (result) {
-              final items = result.data[weekday]!;
-              return Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  if (result.stale)
-                    const Padding(
-                      padding: EdgeInsets.only(bottom: 8),
-                      child: Text('暂时无法更新，正在显示上次缓存的时刻表'),
+                loading: () => const CalendarSkeleton(),
+                error: (e, _) => Row(
+                  children: [
+                    Expanded(
+                      child: Text(switch (e) {
+                        FormatException() => e.message,
+                        NetworkFailure() => e.message,
+                        _ => '无法读取新番时刻表，请重试',
+                      }, style: text.bodySmall),
                     ),
-                  if (items.isEmpty)
-                    const Text('这一天暂无新番排期')
-                  else
-                    SizedBox(
-                      height: 180 + MediaQuery.textScalerOf(context).scale(44),
-                      child: ListView.separated(
-                        key: ValueKey(weekday),
-                        scrollDirection: Axis.horizontal,
-                        itemCount: items.length,
-                        separatorBuilder: (_, _) => const SizedBox(width: 12),
-                        itemBuilder: (context, i) {
-                          final item = items[i];
-                          return SizedBox(
-                            width: 112,
-                            child: GemiInteractiveSurface(
-                              borderRadius: 18,
-                              onTap: () => GemiNekoShell.searchOf(
-                                context,
-                              ).openWithQuery(item.title),
-                              child: Column(
-                                crossAxisAlignment: CrossAxisAlignment.start,
-                                children: [
-                                  Stack(
+                    TextButton(onPressed: refresh, child: const Text('重试')),
+                  ],
+                ),
+                data: (result) {
+                  final items = result.data[weekday]!;
+                  return Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      if (result.stale)
+                        const Padding(
+                          padding: EdgeInsets.only(bottom: 8),
+                          child: Text('暂时无法更新，正在显示上次缓存的时刻表'),
+                        ),
+                      if (items.isEmpty)
+                        const Text('这一天暂无新番排期')
+                      else
+                        SizedBox(
+                          height:
+                              180 + MediaQuery.textScalerOf(context).scale(44),
+                          child: ListView.separated(
+                            key: ValueKey(weekday),
+                            scrollDirection: Axis.horizontal,
+                            itemCount: items.length,
+                            separatorBuilder: (_, _) =>
+                                const SizedBox(width: 12),
+                            itemBuilder: (context, i) {
+                              final item = items[i];
+                              return SizedBox(
+                                width: 112,
+                                child: GemiInteractiveSurface(
+                                  borderRadius: 18,
+                                  onTap: () =>
+                                      GemiNekoShell.searchOf(context)
+                                          .openWithQuery(item.title),
+                                  child: Column(
+                                    crossAxisAlignment:
+                                        CrossAxisAlignment.start,
                                     children: [
-                                      Cover(item.posterUrl),
-                                      if ((item.score ?? 0) > 0)
-                                        Positioned(
-                                          bottom: 8,
-                                          right: 8,
-                                          child: GemiMediaBadge(
-                                            '★ ${item.score!.toStringAsFixed(1)}',
+                                      Stack(
+                                        children: [
+                                          Cover(item.posterUrl),
+                                          if ((item.score ?? 0) > 0)
+                                            Positioned(
+                                              bottom: 8,
+                                              right: 8,
+                                              child: GemiMediaBadge(
+                                                '★ ${item.score!.toStringAsFixed(1)}',
+                                              ),
+                                            ),
+                                        ],
+                                      ),
+                                      const SizedBox(height: 8),
+                                      Expanded(
+                                        child: Text(
+                                          item.title,
+                                          maxLines: 2,
+                                          overflow: TextOverflow.ellipsis,
+                                          style: text.titleSmall?.copyWith(
+                                            fontWeight: FontWeight.w700,
                                           ),
                                         ),
+                                      ),
                                     ],
                                   ),
-                                  const SizedBox(height: 8),
-                                  Expanded(
-                                    child: Text(
-                                      item.title,
-                                      maxLines: 2,
-                                      overflow: TextOverflow.ellipsis,
-                                      style: text.titleSmall?.copyWith(
-                                        fontWeight: FontWeight.w700,
-                                      ),
-                                    ),
-                                  ),
-                                ],
-                              ),
-                            ),
-                          );
-                        },
-                      ),
-                    ),
-                ],
-              );
-            },
-          ),
+                                ),
+                              );
+                            },
+                          ),
+                        ),
+                    ],
+                  );
+                },
+              ),
             ),
           ),
         ],
@@ -759,7 +617,9 @@ class _AnimeScheduleState extends ConsumerState<_AnimeSchedule>
 }
 
 class _TmdbCatalog extends ConsumerStatefulWidget {
-  const _TmdbCatalog();
+  const _TmdbCatalog({required this.leading, required this.trailing});
+  final Widget leading;
+  final List<Widget> trailing;
 
   @override
   ConsumerState<_TmdbCatalog> createState() => _TmdbCatalogState();
@@ -769,11 +629,14 @@ class _TmdbCatalogState extends ConsumerState<_TmdbCatalog> {
   String type = 'movie', feed = 'trending', sort = 'popularity';
   int? genreId;
   int page = 1, revision = 0;
-  // 仅在点击“加载更多”时保存前页，当前页由 Riverpod 负责取消、重试和更新。
+  int heroIndex = 0;
+  // 翻页时保存前页，当前页由 Riverpod 负责取消、重试和更新。
   final previous = <int, TmdbCatalogItem>{};
+  final GlobalKey _footerKey = GlobalKey();
   bool previousStale = false;
 
   void reset({bool refresh = false}) {
+    heroIndex = 0;
     page = 1;
     previous.clear();
     previousStale = false;
@@ -813,42 +676,110 @@ class _TmdbCatalogState extends ConsumerState<_TmdbCatalog> {
     final items = merged.values.toList();
     final text = Theme.of(context).textTheme;
     final stale = previousStale || result?.stale == true;
-    return SliverMainAxisGroup(
+    final heroes = items
+        .where((item) => item.backdropUrl.isNotEmpty)
+        .take(items.length <= 2 ? 1 : 5)
+        .toList();
+    final heroIds = heroes.map((item) => item.id).toSet();
+    final grid = items.where((item) => !heroIds.contains(item.id)).toList();
+    final current = heroes.isEmpty
+        ? items.firstOrNull
+        : heroes[heroIndex.clamp(0, heroes.length - 1)];
+    final String ambientUrl = current == null
+        ? ''
+        : current.backdropUrl.isNotEmpty
+        ? current.backdropUrl
+        : current.posterUrl;
+    final int loadedPage = page;
+    final bool validPage = result != null && result.data.page == page;
+    final bool hasNewItems =
+        validPage &&
+        result.data.items.any((item) => !previous.containsKey(item.id));
+    final bool more =
+        result != null &&
+        !catalog.isLoading &&
+        page < result.data.totalPages &&
+        page < 500;
+    final bool autoMore = more && hasNewItems;
+    void next() {
+      if (!more || page != loadedPage) return;
+      setState(() {
+        previous.addAll(merged);
+        previousStale = stale;
+        page++;
+      });
+    }
+
+    bool approachingTmdbFooter(ScrollNotification event) {
+      if (event.depth != 0 || event.metrics.axis != Axis.vertical) {
+        return false;
+      }
+      final bool downward = switch (event) {
+        ScrollUpdateNotification() => (event.scrollDelta ?? 0) > 0,
+        OverscrollNotification() => event.overscroll > 0,
+        _ => false,
+      };
+      if (!downward) return false;
+      final BuildContext? footerCtx = _footerKey.currentContext;
+      if (footerCtx == null) return false;
+      final RenderObject? ro = footerCtx.findRenderObject();
+      if (ro is! RenderBox || !ro.attached) return false;
+      final double footerTop = ro.localToGlobal(Offset.zero).dy;
+      final double viewportHeight = MediaQuery.sizeOf(context).height;
+      // 仅在 TMDB 区域末尾进入或接近视口时触发自动翻页，避免浏览下方「最近更新」时向上插入内容导致跳变。
+      return footerTop >= -160 && footerTop <= viewportHeight + 320;
+    }
+
+    final Widget section = SliverMainAxisGroup(
       slivers: [
         SliverToBoxAdapter(
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              Row(
+              Wrap(
+                spacing: 8,
+                crossAxisAlignment: WrapCrossAlignment.center,
                 children: [
-                  Expanded(
-                    child: Text(
-                      'TMDB 影片库',
-                      style: text.titleLarge?.copyWith(
-                        fontWeight: FontWeight.w800,
-                      ),
+                  Text(
+                    'TMDB 影片库',
+                    style: text.titleLarge?.copyWith(
+                      fontWeight: FontWeight.w800,
                     ),
                   ),
-                  Text('TMDB', style: text.labelSmall),
-                  IconButton(
-                    tooltip: '刷新影片库',
-                    onPressed: catalog.isLoading ? null : refresh,
-                    icon: const Icon(Icons.refresh_rounded),
+                  Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Flexible(
+                        child: ConstrainedBox(
+                          constraints: const BoxConstraints(maxWidth: 168),
+                          child: SizedBox(
+                            width: (MediaQuery.sizeOf(context).width - 224)
+                                .clamp(118, 168),
+                            child: SpringSegments(
+                              labels: const ['电影', '剧集'],
+                              index: tv ? 1 : 0,
+                              onChanged: (i) => setState(() {
+                                type = i == 0 ? 'movie' : 'tv';
+                                feed = 'trending';
+                                genreId = null;
+                                sort = 'popularity';
+                                reset();
+                              }),
+                            ),
+                          ),
+                        ),
+                      ),
+                      IconButton(
+                        tooltip: '刷新影片库',
+                        visualDensity: VisualDensity.compact,
+                        onPressed: catalog.isLoading ? null : refresh,
+                        icon: const Icon(Icons.refresh_rounded),
+                      ),
+                    ],
                   ),
                 ],
               ),
-              SpringSegments(
-                labels: const ['电影', '剧集'],
-                index: tv ? 1 : 0,
-                onChanged: (i) => setState(() {
-                  type = i == 0 ? 'movie' : 'tv';
-                  feed = 'trending';
-                  genreId = null;
-                  sort = 'popularity';
-                  reset();
-                }),
-              ),
-              const SizedBox(height: 6),
+              const SizedBox(height: 4),
               _chips<String>(
                 {
                   'trending': '本周热门',
@@ -893,61 +824,73 @@ class _TmdbCatalogState extends ConsumerState<_TmdbCatalog> {
             ],
           ),
         ),
-        if (items.isNotEmpty) ...[
-          if (items.first.backdropUrl.isNotEmpty && items.length > 1)
-            SliverPadding(
-              padding: const EdgeInsets.only(bottom: 16),
-              sliver: SliverToBoxAdapter(
-                child: _TmdbHeroBanner(items.first, names),
+        if (heroes.isNotEmpty)
+          SliverPadding(
+            padding: const EdgeInsets.only(bottom: 16),
+            sliver: SliverToBoxAdapter(
+              child: _HeroCarousel(
+                key: ValueKey((type, feed, genreId, sort, revision)),
+                items: heroes,
+                names: names,
+                index: heroIndex,
+                onChanged: (i) => setState(() => heroIndex = i),
               ),
             ),
-          AdaptivePosterGrid(
-            itemCount: items.first.backdropUrl.isNotEmpty && items.length > 1
-                ? items.length - 1
-                : items.length,
-            itemBuilder: (_, i) {
-              final int idx =
-                  items.first.backdropUrl.isNotEmpty && items.length > 1
-                  ? i + 1
-                  : i;
-              return _TmdbPoster(items[idx], names);
-            },
           ),
-        ] else if (catalog.isLoading)
+        if (grid.isNotEmpty)
+          AdaptivePosterGrid(
+            itemCount: grid.length,
+            itemBuilder: (_, i) => _TmdbPoster(grid[i], names),
+          )
+        else if (items.isEmpty && catalog.isLoading)
           const SliverPosterGridSkeleton(itemCount: 8),
         SliverToBoxAdapter(
-          child: catalog.when(
-            skipLoadingOnRefresh: false,
-            loading: () => items.isEmpty
-                ? const SizedBox.shrink()
-                : const Padding(
-                    padding: EdgeInsets.symmetric(vertical: 12),
-                    child: LinearProgressIndicator(),
-                  ),
-            error: (error, _) => _failure(error, () {
-              ref.invalidate(provider);
-              if (genres.hasError) ref.invalidate(tmdbGenresProvider(type));
-            }),
-            data: (value) {
-              if (page < value.data.totalPages && page < 500) {
-                return Center(
-                  child: TextButton(
-                    onPressed: () => setState(() {
-                      previous.addAll(merged);
-                      previousStale = stale;
-                      page++;
-                    }),
-                    child: const Text('加载更多'),
-                  ),
-                );
-              }
-              return items.isEmpty
-                  ? const Text('暂无匹配影片')
-                  : const SizedBox.shrink();
-            },
+          child: KeyedSubtree(
+            key: _footerKey,
+            child: catalog.when(
+              skipLoadingOnRefresh: false,
+              loading: () => items.isEmpty
+                  ? const SizedBox.shrink()
+                  : const CatalogLoading('正在加载影片'),
+              error: (error, _) => _failure(error, () {
+                ref.invalidate(provider);
+                if (genres.hasError) ref.invalidate(tmdbGenresProvider(type));
+              }),
+              data: (value) {
+                if (more) {
+                  return Center(
+                    child: TextButton.icon(
+                      onPressed: next,
+                      icon: const Icon(Icons.expand_more_rounded),
+                      label: const Text('继续浏览影片'),
+                    ),
+                  );
+                }
+                return items.isEmpty
+                    ? const Text('暂无匹配影片')
+                    : const SizedBox.shrink();
+              },
+            ),
           ),
         ),
       ],
+    );
+    return CoverAmbientBackdrop(
+      coverUrl: ambientUrl,
+      child: NotificationListener<ScrollNotification>(
+        onNotification: (event) {
+          if (autoMore && approachingTmdbFooter(event)) next();
+          return false;
+        },
+        child: _discoverList([
+          widget.leading,
+          SliverPadding(
+            padding: const EdgeInsets.fromLTRB(16, 0, 16, 20),
+            sliver: section,
+          ),
+          ...widget.trailing,
+        ]),
+      ),
     );
   }
 
@@ -989,6 +932,7 @@ class _TmdbCatalogState extends ConsumerState<_TmdbCatalog> {
               child: ChoiceChip(
                 showCheckmark: false,
                 visualDensity: VisualDensity.compact,
+                materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
                 shape: const StadiumBorder(),
                 label: Text(entry.value),
                 selected: entry.key == selected,
@@ -1048,10 +992,8 @@ class _TmdbPoster extends StatelessWidget {
             item.title,
             maxLines: 2,
             overflow: TextOverflow.ellipsis,
-            style: Theme.of(context).textTheme.titleSmall?.copyWith(
-              height: 1.24,
-              fontWeight: FontWeight.w700,
-            ),
+            style: Theme.of(context).textTheme.titleSmall
+                ?.copyWith(height: 1.24, fontWeight: FontWeight.w700),
           ),
           const SizedBox(height: 2),
           Text(
@@ -1061,6 +1003,128 @@ class _TmdbPoster extends StatelessWidget {
             style: Theme.of(context).textTheme.bodySmall,
           ),
         ],
+      ),
+    );
+  }
+}
+
+class _HeroCarousel extends StatefulWidget {
+  const _HeroCarousel({
+    super.key,
+    required this.items,
+    required this.names,
+    required this.index,
+    required this.onChanged,
+  });
+  final List<TmdbCatalogItem> items;
+  final Map<int, String> names;
+  final int index;
+  final ValueChanged<int> onChanged;
+
+  @override
+  State<_HeroCarousel> createState() => _HeroCarouselState();
+}
+
+class _HeroCarouselState extends State<_HeroCarousel> {
+  late final PageController controller = PageController(
+    initialPage: widget.index,
+    keepPage: false,
+  );
+  bool hovering = false;
+
+  @override
+  void dispose() {
+    controller.dispose();
+    super.dispose();
+  }
+
+  void move(int delta) {
+    final target = (widget.index + delta) % widget.items.length;
+    if (GemiNekoMotion.reduced(context)) {
+      controller.jumpToPage(target);
+    } else {
+      controller.animateToPage(
+        target,
+        duration: GemiNekoMotion.medium,
+        curve: GemiNekoMotion.smoothOut,
+      );
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final wide = MediaQuery.sizeOf(context).width >= 840;
+    final count = widget.items.length;
+    return MouseRegion(
+      onEnter: (_) => setState(() => hovering = true),
+      onExit: (_) => setState(() => hovering = false),
+      child: SizedBox(
+        height: wide ? 290 : 210,
+        child: Stack(
+          fit: StackFit.expand,
+          children: [
+            PageView.builder(
+              controller: controller,
+              itemCount: count,
+              onPageChanged: widget.onChanged,
+              itemBuilder: (_, i) =>
+                  _TmdbHeroBanner(widget.items[i], widget.names),
+            ),
+            if (count > 1) ...[
+              Positioned(
+                bottom: 10,
+                left: 0,
+                right: 0,
+                child: IgnorePointer(
+                  child: Row(
+                    mainAxisAlignment: MainAxisAlignment.center,
+                    children: [
+                      for (int i = 0; i < count; i++)
+                        AnimatedContainer(
+                          duration: GemiNekoMotion.resolve(
+                            context,
+                            GemiNekoMotion.fast,
+                          ),
+                          margin: const EdgeInsets.symmetric(horizontal: 3),
+                          width: widget.index == i ? 20 : 6,
+                          height: 5,
+                          decoration: BoxDecoration(
+                            color: widget.index == i
+                                ? Colors.white
+                                : Colors.white38,
+                            borderRadius: BorderRadius.circular(8),
+                          ),
+                        ),
+                    ],
+                  ),
+                ),
+              ),
+              if (wide && hovering)
+                for (final delta in [-1, 1])
+                  Align(
+                    alignment: delta < 0
+                        ? Alignment.centerLeft
+                        : Alignment.centerRight,
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(horizontal: 12),
+                      child: GlassPanel(
+                        forceDark: true,
+                        child: IconButton(
+                          tooltip: delta < 0 ? '上一张' : '下一张',
+                          color: Colors.white,
+                          onPressed: () => move(delta),
+                          icon: Icon(
+                            delta < 0
+                                ? Icons.chevron_left_rounded
+                                : Icons.chevron_right_rounded,
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+            ],
+          ],
+        ),
       ),
     );
   }
@@ -1094,6 +1158,7 @@ class _TmdbHeroBanner extends StatelessWidget {
               Cover(
                 item.backdropUrl.isNotEmpty ? item.backdropUrl : item.posterUrl,
                 radius: 0,
+                cacheWidth: wide ? 1280 : 960,
                 aspectRatio: wide ? 21 / 9 : 16 / 9,
               ),
               const DecoratedBox(
@@ -1111,7 +1176,7 @@ class _TmdbHeroBanner extends StatelessWidget {
                 ),
               ),
               Padding(
-                padding: EdgeInsets.all(wide ? 24 : 16),
+                padding: EdgeInsets.fromLTRB(wide ? 24 : 16, 12, 16, 26),
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   mainAxisAlignment: MainAxisAlignment.end,
@@ -1133,10 +1198,11 @@ class _TmdbHeroBanner extends StatelessWidget {
                       item.title,
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
-                      style: Theme.of(context).textTheme.headlineSmall?.copyWith(
-                        color: Colors.white,
-                        fontWeight: FontWeight.w900,
-                      ),
+                      style: Theme.of(context).textTheme.headlineSmall
+                          ?.copyWith(
+                            color: Colors.white,
+                            fontWeight: FontWeight.w900,
+                          ),
                     ),
                     if (item.overview.isNotEmpty) ...[
                       const SizedBox(height: 4),
