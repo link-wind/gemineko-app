@@ -91,18 +91,75 @@ class _MangaScrollBehavior extends MaterialScrollBehavior {
   };
 }
 
-class MangaReaderPage extends ConsumerStatefulWidget {
+enum _Paper {
+  black('纯黑', Color(0xFF0B0D12)),
+  night('深夜灰', Color(0xFF1A1D24)),
+  warm('暖纸色', Color(0xFFF3ECD8));
+
+  const _Paper(this.label, this.color);
+  final String label;
+  final Color color;
+}
+
+// 以当前视口中心为锚点，保留已拖动的阅读位置并限制画布边界。
+void _zoomAtCenter(
+  TransformationController controller,
+  Size viewport,
+  double step,
+) {
+  final double current = controller.value.getMaxScaleOnAxis();
+  final double scale = step == 0 ? 1 : (current + step).clamp(1.0, 3.0);
+  final Offset center = viewport.center(Offset.zero);
+  final Offset origin = center - controller.toScene(center) * scale;
+  controller.value = Matrix4.identity()
+    ..translateByDouble(
+      origin.dx.clamp(viewport.width * (1 - scale), 0.0),
+      origin.dy.clamp(viewport.height * (1 - scale), 0.0),
+      0,
+      1,
+    )
+    ..scaleByDouble(scale, scale, 1, 1);
+}
+
+typedef _ZoomRequest = ({int index, double step});
+
+class MangaReaderPage extends StatelessWidget {
   const MangaReaderPage({super.key, this.args});
 
   final MangaReaderLaunchArgs? args;
 
   @override
-  ConsumerState<MangaReaderPage> createState() => _MangaReaderPageState();
+  Widget build(BuildContext context) => _ReadingSession(
+    key: ValueKey((
+      args?.detail?.itemKey,
+      args?.rule,
+      args?.chapterIndex,
+      args?.initialPage,
+    )),
+    args: args ?? const MangaReaderLaunchArgs.demo(),
+  );
 }
 
-class _MangaReaderPageState extends ConsumerState<MangaReaderPage> {
-  late final MangaReaderLaunchArgs _args =
-      widget.args ?? const MangaReaderLaunchArgs.demo();
+// 切换作品时独立销毁旧会话，包括页表、网络请求和所有手势控制器。
+class _ReadingSession extends ConsumerStatefulWidget {
+  const _ReadingSession({super.key, required this.args});
+  final MangaReaderLaunchArgs args;
+  @override
+  ConsumerState<_ReadingSession> createState() => _MangaReaderPageState();
+}
+
+class _MangaReaderPageState extends ConsumerState<_ReadingSession> {
+  MangaReaderLaunchArgs get _args => widget.args;
+  _Paper _paper = _Paper.black;
+  Color get _ink =>
+      _paper == _Paper.warm ? const Color(0xFF25201B) : Colors.white;
+  Timer? _directionTimer;
+  bool _showDirection = false;
+  final _zoomRequest = ValueNotifier<_ZoomRequest?>(null);
+  final _chapterCache = <int, List<MangaPageImage>>{};
+  CancelToken? _prefetchToken;
+  int? _prefetchIndex;
+  Future<void>? _prefetch;
   late int _chapterIndex = _args.chapterIndex;
   late final ValueNotifier<int> _pageNotifier = ValueNotifier<int>(
     _args.initialPage,
@@ -207,6 +264,9 @@ class _MangaReaderPageState extends ConsumerState<MangaReaderPage> {
   void dispose() {
     _syncSystemUi(true);
     _token?.cancel();
+    _prefetchToken?.cancel();
+    _directionTimer?.cancel();
+    _zoomRequest.dispose();
     _pageController?.dispose();
     _webtoonController.removeListener(_onWebtoonScroll);
     _webtoonController.dispose();
@@ -241,10 +301,53 @@ class _MangaReaderPageState extends ConsumerState<MangaReaderPage> {
     return '${pair.first + 1} / $_totalPages';
   }
 
+  Future<List<MangaPageImage>> _fetchPages(int index, CancelToken token) {
+    final rule = _args.rule!;
+    final detail = _args.detail!;
+    return MangaClient(
+      dio: rule.useProxy
+          ? ref.read(metadataDioProvider)
+          : ref.read(macCmsClientProvider).transport,
+      sourceKey: detail.sourceKey,
+    ).fetchChapterPages(rule, detail.chapters[index].url, cancelToken: token);
+  }
+
+  void _putChapterCache(int index, List<MangaPageImage> pages) {
+    _chapterCache[index] = pages;
+    // 仅保留当前话及相邻前/后话，避免长篇阅读会话内存无限增长。
+    _chapterCache.removeWhere(
+      (int k, _) => (k - _chapterIndex).abs() > 1 && k != index,
+    );
+  }
+
+  Future<void> _prefetchNext(int index) async {
+    final token = _prefetchToken = CancelToken();
+    _prefetchIndex = index;
+    try {
+      final pages = await _fetchPages(index, token);
+      if (mounted && !token.isCancelled) _putChapterCache(index, pages);
+    } catch (_) {
+      // 预取失败不打断当前阅读，进入该话时由前台重新请求并明确报错。
+    } finally {
+      if (_prefetchToken == token) {
+        _prefetchToken = null;
+        _prefetchIndex = null;
+        _prefetch = null;
+      }
+    }
+  }
+
   void _precacheAhead() {
     if (_isDemo || !mounted || _pages.isEmpty) return;
     final PlayerAndNetworkPrefs prefs = ref.read(playerPrefsProvider);
-    final int end = math.min(_pages.length - 1, _currentPage + 2);
+    final next = _chapterIndex + 1;
+    if (_pages.length - _currentPage <= 3 &&
+        next < _args.detail!.chapters.length &&
+        !_chapterCache.containsKey(next) &&
+        _prefetchToken == null) {
+      _prefetch = _prefetchNext(next);
+    }
+    final int end = math.min(_pages.length - 1, _currentPage + 4);
     for (int i = _currentPage + 1; i <= end; i++) {
       final MangaPageImage page = _pages[i];
       final String cacheId = '$_chapterIndex:$i:${page.url}';
@@ -270,13 +373,20 @@ class _MangaReaderPageState extends ConsumerState<MangaReaderPage> {
     }
   }
 
-  Future<void> _loadChapter(int chapterIndex, {int initialPage = 0}) async {
+  Future<void> _loadChapter(
+    int chapterIndex, {
+    int initialPage = 0,
+    bool forceRefresh = false,
+  }) async {
     if (_isDemo) return;
     final MangaDetail detail = _args.detail!;
     if (chapterIndex < 0 || chapterIndex >= detail.chapters.length) return;
     _token?.cancel();
     final CancelToken request = CancelToken();
     _token = request;
+    if (forceRefresh) {
+      _chapterCache.remove(chapterIndex);
+    }
     _currentPage = initialPage;
     setState(() {
       _chapterIndex = chapterIndex;
@@ -290,19 +400,20 @@ class _MangaReaderPageState extends ConsumerState<MangaReaderPage> {
     });
     _webtoonTransform.value = Matrix4.identity();
     try {
-      final MangaSourceRule rule = _args.rule!;
-      final MangaClient client = MangaClient(
-        dio: rule.useProxy
-            ? ref.read(metadataDioProvider)
-            : ref.read(macCmsClientProvider).transport,
-        sourceKey: detail.sourceKey,
-      );
-      final List<MangaPageImage> loaded = await client.fetchChapterPages(
-        rule,
-        detail.chapters[chapterIndex].url,
-        cancelToken: request,
-      );
+      if (!forceRefresh && _prefetchIndex == chapterIndex) {
+        await _prefetch;
+        if (request.isCancelled || !mounted) return;
+      } else {
+        _prefetchToken?.cancel();
+        _prefetchToken = null;
+        _prefetchIndex = null;
+        _prefetch = null;
+      }
+      final loaded =
+          (!forceRefresh ? _chapterCache[chapterIndex] : null) ??
+          await _fetchPages(chapterIndex, request);
       if (request.isCancelled || !mounted) return;
+      _putChapterCache(chapterIndex, loaded);
       final int clampedPage = initialPage.clamp(
         0,
         math.max(0, loaded.length - 1),
@@ -440,7 +551,20 @@ class _MangaReaderPageState extends ConsumerState<MangaReaderPage> {
     }
   }
 
+  void _flashDirection() {
+    _directionTimer?.cancel();
+    setState(() => _showDirection = true);
+    _directionTimer = Timer(const Duration(milliseconds: 1200), () {
+      if (mounted) setState(() => _showDirection = false);
+    });
+  }
+
   void _setMode(MangaReadingMode next) {
+    if (!next.isWebtoon &&
+        next.isRtl != _preferredRtl &&
+        ModalRoute.isCurrentOf(context) != false) {
+      _flashDirection();
+    }
     if (!next.isWebtoon) {
       _preferredRtl = next.isRtl;
     }
@@ -489,8 +613,47 @@ class _MangaReaderPageState extends ConsumerState<MangaReaderPage> {
       ),
     );
 
+    void zoom(double step) {
+      if (_totalPages == 0) return;
+      if (mode.isWebtoon) {
+        _zoomAtCenter(_webtoonTransform, MediaQuery.sizeOf(context), step);
+      } else {
+        final index = _spreadIndexForPage(
+          buildMangaSpreads(_totalPages, mode),
+          _currentPage,
+        );
+        _zoomRequest.value = (index: index, step: step);
+        _zoomRequest.value = null;
+      }
+    }
+
     return CallbackShortcuts(
       bindings: <ShortcutActivator, VoidCallback>{
+        for (final meta in [true, false]) ...{
+          for (final key in [
+            LogicalKeyboardKey.equal,
+            LogicalKeyboardKey.add,
+            LogicalKeyboardKey.numpadAdd,
+          ])
+            for (final shift in [false, true])
+              SingleActivator(
+                key,
+                meta: meta,
+                control: !meta,
+                shift: shift,
+              ): () =>
+                  zoom(.25),
+          for (final key in [
+            LogicalKeyboardKey.minus,
+            LogicalKeyboardKey.numpadSubtract,
+          ])
+            SingleActivator(key, meta: meta, control: !meta): () => zoom(-.25),
+          for (final key in [
+            LogicalKeyboardKey.digit0,
+            LogicalKeyboardKey.numpad0,
+          ])
+            SingleActivator(key, meta: meta, control: !meta): () => zoom(0),
+        },
         const SingleActivator(LogicalKeyboardKey.escape): () =>
             context.canPop() ? context.pop() : context.go('/discover'),
         const SingleActivator(LogicalKeyboardKey.arrowRight): () =>
@@ -508,14 +671,12 @@ class _MangaReaderPageState extends ConsumerState<MangaReaderPage> {
       child: Focus(
         autofocus: true,
         child: Scaffold(
-          backgroundColor: const Color(0xFF0B0D12),
+          backgroundColor: _paper.color,
           body: Stack(
             fit: StackFit.expand,
             children: [
               if (_loading)
-                const Center(
-                  child: CircularProgressIndicator(color: Colors.white),
-                )
+                Center(child: CircularProgressIndicator(color: _ink))
               else if (_error != null)
                 Center(
                   child: Padding(
@@ -526,7 +687,7 @@ class _MangaReaderPageState extends ConsumerState<MangaReaderPage> {
                         Text(
                           _error!,
                           textAlign: TextAlign.center,
-                          style: const TextStyle(color: Colors.white),
+                          style: TextStyle(color: _ink),
                         ),
                         const SizedBox(height: 12),
                         FilledButton(
@@ -543,40 +704,52 @@ class _MangaReaderPageState extends ConsumerState<MangaReaderPage> {
               else
                 _buildReaderBody(context, mode),
 
-              // HUD 隐藏时在屏幕底角保留极淡半透明微状态角标
-              if (!_hudVisible && !_loading && _error == null && _totalPages > 0)
+              // HUD 隐藏时在屏幕底角保留高对比度微状态角标（长章节名省略并优先保全页码）
+              if (!_hudVisible &&
+                  !_loading &&
+                  _error == null &&
+                  _totalPages > 0)
                 Positioned(
+                  left: 12,
                   right: 12,
                   bottom: 10,
                   child: IgnorePointer(
                     child: SafeArea(
                       top: false,
-                      child: ValueListenableBuilder<int>(
-                        valueListenable: _pageNotifier,
-                        builder: (_, int page, _) => DecoratedBox(
-                          key: const Key('manga-corner-status'),
-                          decoration: BoxDecoration(
-                            color: const Color(0x990C0E14),
-                            borderRadius: BorderRadius.circular(10),
-                            border: Border.all(
-                              color: Colors.white.withValues(alpha: 0.12),
-                              width: 0.6,
-                            ),
-                          ),
-                          child: Padding(
-                            padding: const EdgeInsets.symmetric(
-                              horizontal: 9,
-                              vertical: 4,
-                            ),
-                            child: Text(
-                              '$_chapterTitle · ${_pageRangeLabel(mode, page)}',
-                              style: const TextStyle(
-                                color: Colors.white70,
-                                fontSize: 11,
-                                fontWeight: FontWeight.w600,
-                                fontFeatures: <FontFeature>[
-                                  FontFeature.tabularFigures(),
-                                ],
+                      child: Align(
+                        alignment: Alignment.bottomRight,
+                        child: ConstrainedBox(
+                          constraints: const BoxConstraints(maxWidth: 280),
+                          child: ValueListenableBuilder<int>(
+                            valueListenable: _pageNotifier,
+                            builder: (_, int page, _) => DecoratedBox(
+                              key: const Key('manga-corner-status'),
+                              decoration: BoxDecoration(
+                                color: const Color(0xDB0B0D12),
+                                borderRadius: BorderRadius.circular(10),
+                                border: Border.all(
+                                  color: Colors.white.withValues(alpha: 0.16),
+                                  width: 0.6,
+                                ),
+                              ),
+                              child: Padding(
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 9,
+                                  vertical: 4,
+                                ),
+                                child: Text(
+                                  '$_chapterTitle · ${_pageRangeLabel(mode, page)}',
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: const TextStyle(
+                                    color: Colors.white,
+                                    fontSize: 11,
+                                    fontWeight: FontWeight.w600,
+                                    fontFeatures: <FontFeature>[
+                                      FontFeature.tabularFigures(),
+                                    ],
+                                  ),
+                                ),
                               ),
                             ),
                           ),
@@ -586,7 +759,7 @@ class _MangaReaderPageState extends ConsumerState<MangaReaderPage> {
                   ),
                 ),
 
-              // 翻页模式章末轻量过渡卡
+              // 翻页模式章末轻量过渡卡（叠深色内衬保障暖纸底及降级玻璃均 ≥ 4.5:1 对比度）
               if (_chapterEndPrompt && hasNextChapter)
                 Positioned(
                   left: 18,
@@ -599,55 +772,62 @@ class _MangaReaderPageState extends ConsumerState<MangaReaderPage> {
                         key: const Key('manga-chapter-end-card'),
                         forceDark: true,
                         radius: 22,
-                        child: Padding(
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: 16,
-                            vertical: 14,
-                          ),
-                          child: Column(
-                            mainAxisSize: MainAxisSize.min,
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              Text(
-                                '本话已读完 · $_chapterTitle',
-                                style: const TextStyle(
-                                  color: Colors.white70,
-                                  fontSize: 12,
-                                ),
-                              ),
-                              const SizedBox(height: 4),
-                              Text(
-                                '下一话：${_nextChapterTitle ?? ''}',
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                                style: const TextStyle(
-                                  color: Colors.white,
-                                  fontWeight: FontWeight.w800,
-                                  fontSize: 15,
-                                ),
-                              ),
-                              const SizedBox(height: 12),
-                              Row(
-                                mainAxisAlignment: MainAxisAlignment.end,
-                                children: [
-                                  TextButton(
-                                    style: TextButton.styleFrom(
-                                      foregroundColor: Colors.white70,
-                                    ),
-                                    onPressed: () => setState(
-                                      () => _chapterEndPrompt = false,
-                                    ),
-                                    child: const Text('留在当前页'),
+                        child: ColoredBox(
+                          color: const Color(0xCC0B0D12),
+                          child: Padding(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 16,
+                              vertical: 14,
+                            ),
+                            child: Column(
+                              mainAxisSize: MainAxisSize.min,
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Text(
+                                  '本话已读完 · $_chapterTitle',
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: const TextStyle(
+                                    color: Color(0xE6FFFFFF),
+                                    fontSize: 12,
                                   ),
-                                  const SizedBox(width: 8),
-                                  FilledButton(
-                                    onPressed: () =>
-                                        _loadChapter(_chapterIndex + 1),
-                                    child: const Text('进入下一话'),
+                                ),
+                                const SizedBox(height: 4),
+                                Text(
+                                  '下一话：${_nextChapterTitle ?? ''}',
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: const TextStyle(
+                                    color: Colors.white,
+                                    fontWeight: FontWeight.w800,
+                                    fontSize: 15,
                                   ),
-                                ],
-                              ),
-                            ],
+                                ),
+                                const SizedBox(height: 12),
+                                Row(
+                                  mainAxisAlignment: MainAxisAlignment.end,
+                                  children: [
+                                    TextButton(
+                                      style: TextButton.styleFrom(
+                                        foregroundColor: const Color(
+                                          0xE6FFFFFF,
+                                        ),
+                                      ),
+                                      onPressed: () => setState(
+                                        () => _chapterEndPrompt = false,
+                                      ),
+                                      child: const Text('留在当前页'),
+                                    ),
+                                    const SizedBox(width: 8),
+                                    FilledButton(
+                                      onPressed: () =>
+                                          _loadChapter(_chapterIndex + 1),
+                                      child: const Text('进入下一话'),
+                                    ),
+                                  ],
+                                ),
+                              ],
+                            ),
                           ),
                         ),
                       ),
@@ -655,6 +835,38 @@ class _MangaReaderPageState extends ConsumerState<MangaReaderPage> {
                   ),
                 ),
 
+              IgnorePointer(
+                child: Align(
+                  alignment: const Alignment(0, .48),
+                  child: AnimatedSwitcher(
+                    duration: hudDuration,
+                    child: _showDirection && !mode.isWebtoon
+                        ? GlassPanel(
+                            key: ValueKey(mode.isRtl),
+                            forceDark: true,
+                            child: ColoredBox(
+                              color: const Color(0xCC0B0D12),
+                              child: Padding(
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 16,
+                                  vertical: 10,
+                                ),
+                                child: Text(
+                                  mode.isRtl
+                                      ? '← 下一页 · 轻点菜单 · 上一页 →'
+                                      : '← 上一页 · 轻点菜单 · 下一页 →',
+                                  style: const TextStyle(
+                                    color: Colors.white,
+                                    fontSize: 13,
+                                  ),
+                                ),
+                              ),
+                            ),
+                          )
+                        : const SizedBox.shrink(),
+                  ),
+                ),
+              ),
               // 顶部液态玻璃 HUD（平滑淡入滑出）
               Positioned(
                 top: 0,
@@ -857,6 +1069,16 @@ class _MangaReaderPageState extends ConsumerState<MangaReaderPage> {
                                           ),
                                         ),
                                       ),
+                                      if (MediaQuery.sizeOf(context).width >=
+                                              840 &&
+                                          (_webtoonZoomed || _spreadZoomed))
+                                        TextButton(
+                                          onPressed: () => zoom(0),
+                                          style: TextButton.styleFrom(
+                                            foregroundColor: Colors.white,
+                                          ),
+                                          child: const Text('缩放归位'),
+                                        ),
                                       Text(
                                         _pageRangeLabel(mode, page),
                                         style: const TextStyle(
@@ -904,24 +1126,35 @@ class _MangaReaderPageState extends ConsumerState<MangaReaderPage> {
           minScale: 1.0,
           maxScale: 3.0,
           panEnabled: _webtoonZoomed,
-          child: ListView.builder(
-            controller: _webtoonController,
-            physics: _webtoonZoomed
-                ? const NeverScrollableScrollPhysics()
-                : null,
-            padding: const EdgeInsets.symmetric(vertical: 72),
-            itemCount: _totalPages + (hasFooter ? 1 : 0),
-            itemBuilder: (context, index) {
-              if (hasFooter && index == _totalPages) {
-                return _buildWebtoonEndCard();
+          child: Listener(
+            // 抢占未被 ListView 消费的鼠标滚轮事件，避免 InteractiveViewer 误触发缩放。
+            onPointerSignal: (PointerSignalEvent event) {
+              if (event is PointerScrollEvent) {
+                GestureBinding.instance.pointerSignalResolver.register(
+                  event,
+                  (_) {},
+                );
               }
-              return Center(
-                child: ConstrainedBox(
-                  constraints: const BoxConstraints(maxWidth: 880),
-                  child: _buildPageTile(index, fitWidth: true),
-                ),
-              );
             },
+            child: ListView.builder(
+              controller: _webtoonController,
+              physics: _webtoonZoomed
+                  ? const NeverScrollableScrollPhysics()
+                  : null,
+              padding: const EdgeInsets.symmetric(vertical: 72),
+              itemCount: _totalPages + (hasFooter ? 1 : 0),
+              itemBuilder: (context, index) {
+                if (hasFooter && index == _totalPages) {
+                  return _buildWebtoonEndCard();
+                }
+                return Center(
+                  child: ConstrainedBox(
+                    constraints: const BoxConstraints(maxWidth: 880),
+                    child: _buildPageTile(index, fitWidth: true),
+                  ),
+                );
+              },
+            ),
           ),
         ),
       );
@@ -930,7 +1163,7 @@ class _MangaReaderPageState extends ConsumerState<MangaReaderPage> {
     final List<List<int>> spreads = buildMangaSpreads(_totalPages, mode);
     return Listener(
       onPointerSignal: (PointerSignalEvent event) {
-        if (event is! PointerScrollEvent) return;
+        if (event is! PointerScrollEvent || _spreadZoomed) return;
         final double dy = event.scrollDelta.dy;
         if (dy.abs() < 4) return;
         final DateTime now = DateTime.now();
@@ -990,6 +1223,8 @@ class _MangaReaderPageState extends ConsumerState<MangaReaderPage> {
                   mode,
                 );
                 return _ZoomableSpread(
+                  index: spreadIdx,
+                  zoomRequest: _zoomRequest,
                   key: ValueKey<String>(
                     'spread-${mode.name}-$_chapterIndex-$spreadIdx',
                   ),
@@ -1000,19 +1235,46 @@ class _MangaReaderPageState extends ConsumerState<MangaReaderPage> {
                   },
                   child: Center(
                     child: ordered.length == 2
-                        ? Row(
-                            mainAxisAlignment: MainAxisAlignment.center,
+                        ? Stack(
+                            alignment: Alignment.center,
                             children: [
-                              Expanded(
-                                child: _buildPageTile(
-                                  ordered[0],
-                                  alignment: Alignment.centerRight,
-                                ),
+                              Row(
+                                mainAxisAlignment: MainAxisAlignment.center,
+                                children: [
+                                  Expanded(
+                                    child: _buildPageTile(
+                                      ordered[0],
+                                      alignment: Alignment.centerRight,
+                                    ),
+                                  ),
+                                  Expanded(
+                                    child: _buildPageTile(
+                                      ordered[1],
+                                      alignment: Alignment.centerLeft,
+                                    ),
+                                  ),
+                                ],
                               ),
-                              Expanded(
-                                child: _buildPageTile(
-                                  ordered[1],
-                                  alignment: Alignment.centerLeft,
+                              Positioned(
+                                top: _isDemo ? 16 : 0,
+                                bottom: _isDemo ? 16 : 0,
+                                width: 22,
+                                child: const IgnorePointer(
+                                  key: Key('manga-book-spine'),
+                                  child: DecoratedBox(
+                                    decoration: BoxDecoration(
+                                      gradient: LinearGradient(
+                                        colors: [
+                                          Colors.transparent,
+                                          Color(0x18000000),
+                                          Color(0x5C000000),
+                                          Color(0x18000000),
+                                          Colors.transparent,
+                                        ],
+                                        stops: [0, .32, .5, .68, 1],
+                                      ),
+                                    ),
+                                  ),
                                 ),
                               ),
                             ],
@@ -1039,34 +1301,42 @@ class _MangaReaderPageState extends ConsumerState<MangaReaderPage> {
             key: const Key('manga-chapter-end-card'),
             forceDark: true,
             radius: 22,
-            child: Padding(
-              padding: const EdgeInsets.all(20),
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Text(
-                    '本话已读完 · $_chapterTitle',
-                    style: const TextStyle(color: Colors.white70, fontSize: 13),
-                  ),
-                  const SizedBox(height: 8),
-                  Text(
-                    nextTitle != null ? '下一话：$nextTitle' : '已是最后一话',
-                    textAlign: TextAlign.center,
-                    style: const TextStyle(
-                      color: Colors.white,
-                      fontWeight: FontWeight.w800,
-                      fontSize: 16,
+            child: ColoredBox(
+              color: const Color(0xCC0B0D12),
+              child: Padding(
+                padding: const EdgeInsets.all(20),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Text(
+                      '本话已读完 · $_chapterTitle',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(
+                        color: Color(0xE6FFFFFF),
+                        fontSize: 13,
+                      ),
                     ),
-                  ),
-                  if (nextTitle != null) ...[
-                    const SizedBox(height: 14),
-                    FilledButton.icon(
-                      onPressed: () => _loadChapter(_chapterIndex + 1),
-                      icon: const Icon(Icons.navigate_next_rounded),
-                      label: const Text('进入下一话'),
+                    const SizedBox(height: 8),
+                    Text(
+                      nextTitle != null ? '下一话：$nextTitle' : '已是最后一话',
+                      textAlign: TextAlign.center,
+                      style: const TextStyle(
+                        color: Colors.white,
+                        fontWeight: FontWeight.w800,
+                        fontSize: 16,
+                      ),
                     ),
+                    if (nextTitle != null) ...[
+                      const SizedBox(height: 14),
+                      FilledButton.icon(
+                        onPressed: () => _loadChapter(_chapterIndex + 1),
+                        icon: const Icon(Icons.navigate_next_rounded),
+                        label: const Text('进入下一话'),
+                      ),
+                    ],
                   ],
-                ],
+                ),
               ),
             ),
           ),
@@ -1082,11 +1352,16 @@ class _MangaReaderPageState extends ConsumerState<MangaReaderPage> {
   }) {
     if (_isDemo) {
       return Align(
+        heightFactor: 1,
         alignment: alignment,
         child: Padding(
           padding: EdgeInsets.symmetric(
             vertical: fitWidth ? 4 : 16,
-            horizontal: fitWidth ? 8 : 2,
+            horizontal: fitWidth
+                ? 8
+                : alignment == Alignment.center
+                ? 2
+                : 0,
           ),
           child: AspectRatio(
             aspectRatio: 0.71,
@@ -1125,12 +1400,9 @@ class _MangaReaderPageState extends ConsumerState<MangaReaderPage> {
             child: Column(
               mainAxisSize: MainAxisSize.min,
               children: [
-                const CircularProgressIndicator(color: Colors.white54),
+                CircularProgressIndicator(color: _ink),
                 const SizedBox(height: 8),
-                Text(
-                  '第 ${index + 1} 页加载中',
-                  style: const TextStyle(color: Colors.white70),
-                ),
+                Text('第 ${index + 1} 页加载中', style: TextStyle(color: _ink)),
               ],
             ),
           ),
@@ -1142,14 +1414,29 @@ class _MangaReaderPageState extends ConsumerState<MangaReaderPage> {
           child: Column(
             mainAxisSize: MainAxisSize.min,
             children: [
-              Text(
-                '第 ${index + 1} 页图片加载失败',
-                style: const TextStyle(color: Colors.white70),
-              ),
+              Text('第 ${index + 1} 页图片加载失败', style: TextStyle(color: _ink)),
               const SizedBox(height: 8),
-              OutlinedButton(
-                onPressed: () => setState(() => _retrySeeds[index] = seed + 1),
-                child: const Text('重试本页'),
+              Wrap(
+                spacing: 8,
+                alignment: WrapAlignment.center,
+                children: [
+                  OutlinedButton(
+                    style: OutlinedButton.styleFrom(foregroundColor: _ink),
+                    onPressed: () =>
+                        setState(() => _retrySeeds[index] = seed + 1),
+                    child: const Text('重试本页'),
+                  ),
+                  if (!_isDemo)
+                    TextButton(
+                      style: TextButton.styleFrom(foregroundColor: _ink),
+                      onPressed: () => _loadChapter(
+                        _chapterIndex,
+                        initialPage: index,
+                        forceRefresh: true,
+                      ),
+                      child: const Text('刷新本话'),
+                    ),
+                ],
               ),
             ],
           ),
@@ -1158,140 +1445,169 @@ class _MangaReaderPageState extends ConsumerState<MangaReaderPage> {
     );
   }
 
-  Future<void> _showModeSheet(BuildContext context) =>
-      showModalBottomSheet<void>(
-        context: context,
-        useSafeArea: true,
-        isScrollControlled: true,
-        showDragHandle: true,
-        builder: (BuildContext sheetContext) => StatefulBuilder(
-          builder: (BuildContext sheetContext, StateSetter setSheetState) {
-            final MangaReadingMode active = ref
-                .read(playerPrefsProvider)
-                .mangaReadingMode;
-            void pick(MangaReadingMode next) {
-              _setMode(next);
-              setSheetState(() {});
-            }
+  Future<void> _showModeSheet(BuildContext context) async {
+    final wasRtl = _preferredRtl;
+    await showModalBottomSheet<void>(
+      context: context,
+      useSafeArea: true,
+      isScrollControlled: true,
+      showDragHandle: true,
+      builder: (BuildContext sheetContext) => StatefulBuilder(
+        builder: (BuildContext sheetContext, StateSetter setSheetState) {
+          final MangaReadingMode active = ref
+              .read(playerPrefsProvider)
+              .mangaReadingMode;
+          void pick(MangaReadingMode next) {
+            _setMode(next);
+            setSheetState(() {});
+          }
 
-            final bool rtl = active.isWebtoon ? _preferredRtl : active.isRtl;
-            return SafeArea(
-              child: SingleChildScrollView(
-                padding: const EdgeInsets.fromLTRB(20, 0, 20, 20),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    Row(
-                      children: [
-                        Expanded(
-                          child: Text(
-                            '阅读与翻页模式',
-                            style: Theme.of(sheetContext).textTheme.titleLarge,
-                          ),
+          final bool rtl = active.isWebtoon ? _preferredRtl : active.isRtl;
+          return SafeArea(
+            child: SingleChildScrollView(
+              padding: const EdgeInsets.fromLTRB(20, 0, 20, 20),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Row(
+                    children: [
+                      Expanded(
+                        child: Text(
+                          '阅读与翻页模式',
+                          style: Theme.of(sheetContext).textTheme.titleLarge,
                         ),
-                        TextButton(
-                          onPressed: () => Navigator.pop(sheetContext),
-                          child: const Text('完成'),
-                        ),
-                      ],
-                    ),
-                    const SizedBox(height: 10),
-                    Text(
-                      '翻页方向',
-                      style: Theme.of(sheetContext).textTheme.titleSmall,
-                    ),
-                    const SizedBox(height: 8),
-                    Wrap(
-                      spacing: 8,
-                      runSpacing: 8,
-                      children: [
-                        ChoiceChip(
-                          label: const Text('右到左（日漫）'),
-                          selected: !active.isWebtoon && active.isRtl,
-                          onSelected: (_) {
-                            _preferredRtl = true;
-                            pick(
-                              active.isWebtoon
-                                  ? MangaReadingMode.singleRtl
-                                  : active.withRtl(true),
-                            );
-                          },
-                        ),
-                        ChoiceChip(
-                          label: const Text('左到右（国漫/美漫）'),
-                          selected: !active.isWebtoon && !active.isRtl,
-                          onSelected: (_) {
-                            _preferredRtl = false;
-                            pick(
-                              active.isWebtoon
-                                  ? MangaReadingMode.single
-                                  : active.withRtl(false),
-                            );
-                          },
-                        ),
-                      ],
-                    ),
-                    const SizedBox(height: 14),
-                    Text(
-                      '页面布局',
-                      style: Theme.of(sheetContext).textTheme.titleSmall,
-                    ),
-                    const SizedBox(height: 8),
-                    Wrap(
-                      spacing: 8,
-                      runSpacing: 8,
-                      children: [
-                        ChoiceChip(
-                          label: const Text('单页翻页'),
-                          selected: active.isSingle,
-                          onSelected: (_) => pick(
-                            rtl
+                      ),
+                      TextButton(
+                        onPressed: () => Navigator.pop(sheetContext),
+                        child: const Text('完成'),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 10),
+                  Text(
+                    '翻页方向',
+                    style: Theme.of(sheetContext).textTheme.titleSmall,
+                  ),
+                  const SizedBox(height: 8),
+                  Wrap(
+                    spacing: 8,
+                    runSpacing: 8,
+                    children: [
+                      ChoiceChip(
+                        label: const Text('右到左（日漫）'),
+                        selected: !active.isWebtoon && active.isRtl,
+                        onSelected: (_) {
+                          pick(
+                            active.isWebtoon
                                 ? MangaReadingMode.singleRtl
-                                : MangaReadingMode.single,
-                          ),
+                                : active.withRtl(true),
+                          );
+                        },
+                      ),
+                      ChoiceChip(
+                        label: const Text('左到右（国漫/美漫）'),
+                        selected: !active.isWebtoon && !active.isRtl,
+                        onSelected: (_) {
+                          pick(
+                            active.isWebtoon
+                                ? MangaReadingMode.single
+                                : active.withRtl(false),
+                          );
+                        },
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 14),
+                  Text(
+                    '页面布局',
+                    style: Theme.of(sheetContext).textTheme.titleSmall,
+                  ),
+                  const SizedBox(height: 8),
+                  Wrap(
+                    spacing: 8,
+                    runSpacing: 8,
+                    children: [
+                      ChoiceChip(
+                        label: const Text('单页翻页'),
+                        selected: active.isSingle,
+                        onSelected: (_) => pick(
+                          rtl
+                              ? MangaReadingMode.singleRtl
+                              : MangaReadingMode.single,
                         ),
+                      ),
+                      ChoiceChip(
+                        label: const Text('双页对开'),
+                        selected: active.isDouble && !active.hasSingleCover,
+                        onSelected: (_) => pick(
+                          rtl
+                              ? MangaReadingMode.doubleRtl
+                              : MangaReadingMode.doubleLtr,
+                        ),
+                      ),
+                      ChoiceChip(
+                        label: const Text('双页 · 首页单排'),
+                        selected: active.hasSingleCover,
+                        onSelected: (_) => pick(
+                          rtl
+                              ? MangaReadingMode.doubleCoverRtl
+                              : MangaReadingMode.doubleCoverLtr,
+                        ),
+                      ),
+                      ChoiceChip(
+                        label: const Text('条漫长滑'),
+                        selected: active.isWebtoon,
+                        onSelected: (_) => pick(MangaReadingMode.webtoon),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 14),
+                  Text(
+                    '阅读底色',
+                    style: Theme.of(sheetContext).textTheme.titleSmall,
+                  ),
+                  const SizedBox(height: 8),
+                  Wrap(
+                    spacing: 8,
+                    children: [
+                      for (final paper in _Paper.values)
                         ChoiceChip(
-                          label: const Text('双页对开'),
-                          selected: active.isDouble && !active.hasSingleCover,
-                          onSelected: (_) => pick(
-                            rtl
-                                ? MangaReadingMode.doubleRtl
-                                : MangaReadingMode.doubleLtr,
+                          label: Text(paper.label),
+                          selected: paper == _paper,
+                          showCheckmark: false,
+                          avatar: CircleAvatar(
+                            backgroundColor: paper.color,
+                            child: paper == _paper
+                                ? Icon(Icons.check, size: 14, color: _ink)
+                                : null,
                           ),
+                          onSelected: (_) {
+                            setState(() => _paper = paper);
+                            setSheetState(() {});
+                          },
                         ),
-                        ChoiceChip(
-                          label: const Text('双页 · 首页单排'),
-                          selected: active.hasSingleCover,
-                          onSelected: (_) => pick(
-                            rtl
-                                ? MangaReadingMode.doubleCoverRtl
-                                : MangaReadingMode.doubleCoverLtr,
-                          ),
-                        ),
-                        ChoiceChip(
-                          label: const Text('条漫长滑'),
-                          selected: active.isWebtoon,
-                          onSelected: (_) => pick(MangaReadingMode.webtoon),
-                        ),
-                      ],
-                    ),
-                    const SizedBox(height: 12),
-                    Text(
-                      active.isWebtoon
-                          ? '条漫模式：上下连续滑动，轻点中央显隐工具栏，双击可 2.0x 放大查看细节。'
-                          : rtl
-                          ? '日漫右到左：点左侧 / 按 ← / 滚轮下滚 / 向右拖拽 = 下一页；双击可 2.2x 精准放大或复原。'
-                          : '左到右：点右侧 / 按 → / 滚轮下滚 / 向左拖拽 = 下一页；双击可 2.2x 精准放大或复原。',
-                      style: Theme.of(sheetContext).textTheme.bodySmall,
-                    ),
-                  ],
-                ),
+                    ],
+                  ),
+                  const SizedBox(height: 12),
+                  Text(
+                    active.isWebtoon
+                        ? '条漫模式：上下连续滑动，轻点中央显隐工具栏，双击可 2.0x 放大查看细节。'
+                        : rtl
+                        ? '日漫右到左：点左侧 / 按 ← / 滚轮下滚 / 向右拖拽 = 下一页；双击可 2.2x 精准放大或复原。'
+                        : '左到右：点右侧 / 按 → / 滚轮下滚 / 向左拖拽 = 下一页；双击可 2.2x 精准放大或复原。',
+                    style: Theme.of(sheetContext).textTheme.bodySmall,
+                  ),
+                ],
               ),
-            );
-          },
-        ),
-      );
+            ),
+          );
+        },
+      ),
+    );
+
+    if (mounted && wasRtl != _preferredRtl) _flashDirection();
+  }
 
   Future<void> _showChaptersSheet(BuildContext context) {
     final List<MangaChapter> chapters = _args.detail!.chapters;
@@ -1329,10 +1645,14 @@ class _ZoomableSpread extends StatefulWidget {
     super.key,
     required this.child,
     required this.onZoomChanged,
+    required this.zoomRequest,
+    required this.index,
   });
 
   final Widget child;
   final ValueChanged<bool> onZoomChanged;
+  final int index;
+  final ValueNotifier<_ZoomRequest?> zoomRequest;
 
   @override
   State<_ZoomableSpread> createState() => _ZoomableSpreadState();
@@ -1353,6 +1673,14 @@ class _ZoomableSpreadState extends State<_ZoomableSpread>
   void initState() {
     super.initState();
     _controller.addListener(_notifyZoom);
+    widget.zoomRequest.addListener(_handleZoom);
+  }
+
+  void _handleZoom() {
+    final request = widget.zoomRequest.value;
+    if (request == null || request.index != widget.index) return;
+    _anim.stop();
+    _zoomAtCenter(_controller, context.size!, request.step);
   }
 
   void _notifyZoom() {
@@ -1369,9 +1697,10 @@ class _ZoomableSpreadState extends State<_ZoomableSpread>
       return;
     }
     _tweenAnim?.removeListener(_tickAnim);
-    _tweenAnim = Matrix4Tween(begin: _controller.value, end: target).animate(
-      CurvedAnimation(parent: _anim, curve: GemiNekoMotion.smoothOut),
-    );
+    _tweenAnim = Matrix4Tween(
+      begin: _controller.value,
+      end: target,
+    ).animate(CurvedAnimation(parent: _anim, curve: GemiNekoMotion.smoothOut));
     _tweenAnim!.addListener(_tickAnim);
     _anim.forward(from: 0);
   }
@@ -1398,6 +1727,7 @@ class _ZoomableSpreadState extends State<_ZoomableSpread>
   @override
   void dispose() {
     _tweenAnim?.removeListener(_tickAnim);
+    widget.zoomRequest.removeListener(_handleZoom);
     _anim.dispose();
     _controller.removeListener(_notifyZoom);
     _controller.dispose();
@@ -1414,9 +1744,20 @@ class _ZoomableSpreadState extends State<_ZoomableSpread>
       child: InteractiveViewer(
         transformationController: _controller,
         minScale: 1.0,
-        maxScale: 3.5,
+        maxScale: 3.0,
         panEnabled: _zoomed,
-        child: widget.child,
+        child: Listener(
+          // 拦截普通鼠标滚轮缩放，保持滚轮归外层翻页、双指/双击/快捷键负责缩放。
+          onPointerSignal: (PointerSignalEvent event) {
+            if (event is PointerScrollEvent) {
+              GestureBinding.instance.pointerSignalResolver.register(
+                event,
+                (_) {},
+              );
+            }
+          },
+          child: widget.child,
+        ),
       ),
     );
   }

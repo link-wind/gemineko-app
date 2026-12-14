@@ -16,9 +16,40 @@ import 'theme.dart';
 /// 滚动时海报与卡片会从顶部液态玻璃控件与底部悬浮底岛下方流畅穿过并产生真实折射。
 const double kGemiNekoHeaderHeight = 72;
 
+typedef _SearchRequest = ({String title, SearchDomain domain});
+
+final _pendingSearch = NotifierProvider<_PendingSearch, _SearchRequest?>(
+  _PendingSearch.new,
+);
+
+class _PendingSearch extends Notifier<_SearchRequest?> {
+  @override
+  _SearchRequest? build() => null;
+
+  void update(_SearchRequest? request) => state = request;
+}
+
 class GemiNekoShell extends ConsumerStatefulWidget {
   const GemiNekoShell({super.key, required this.navigationShell});
   final StatefulNavigationShell navigationShell;
+
+  static void searchTitle(
+    BuildContext context,
+    WidgetRef ref,
+    String title, {
+    bool manga = false,
+  }) {
+    if (ModalRoute.isCurrentOf(context) != true) return;
+    ref.read(_pendingSearch.notifier).update((
+      title: title,
+      domain: manga ? SearchDomain.manga : SearchDomain.video,
+    ));
+    if (context.canPop()) {
+      context.pop();
+    } else {
+      context.go('/discover');
+    }
+  }
 
   static MorphingTopSearchController searchOf(BuildContext context) =>
       context.findAncestorStateOfType<_GemiNekoShellState>()!.search;
@@ -36,6 +67,15 @@ class _GemiNekoShellState extends ConsumerState<GemiNekoShell> {
   void initState() {
     super.initState();
     search.addListener(_onSearchToggled);
+    // 详情页也可能由深链直接打开，等主壳和搜索覆盖层挂载后再消费一次。
+    ref.listenManual(_pendingSearch, (_, request) {
+      if (request == null) return;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted || ref.read(_pendingSearch) != request) return;
+        ref.read(_pendingSearch.notifier).update(null);
+        search.openWithQuery(request.title, domain: request.domain);
+      });
+    }, fireImmediately: true);
   }
 
   void _onSearchToggled() {
@@ -75,8 +115,7 @@ class _GemiNekoShellState extends ConsumerState<GemiNekoShell> {
 
   bool _handleShellScroll(ScrollNotification notification, bool wide) {
     if (wide) return false;
-    if (notification.depth != 0 ||
-        notification.metrics.axis != Axis.vertical) {
+    if (notification.depth != 0 || notification.metrics.axis != Axis.vertical) {
       return false;
     }
     if (notification is! ScrollUpdateNotification) return false;
@@ -370,9 +409,7 @@ class _Header extends StatelessWidget {
                 Align(
                   alignment: wide ? Alignment.centerLeft : Alignment.center,
                   child: ConstrainedBox(
-                    constraints: BoxConstraints(
-                      maxWidth: wide ? 236 : 196,
-                    ),
+                    constraints: BoxConstraints(maxWidth: wide ? 236 : 196),
                     child: const SpringChannelSwitcher(),
                   ),
                 ),

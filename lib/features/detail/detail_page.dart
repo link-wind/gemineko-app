@@ -3,6 +3,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 import 'package:material_ui/material_ui.dart';
 
+import '../../app/app_shell.dart';
 import '../../app/app_state.dart';
 import '../../app/motion.dart';
 import '../../app/offline_state.dart';
@@ -145,6 +146,9 @@ class _DetailPageState extends ConsumerState<DetailPage> {
       body: CoverAmbientBackdrop(
         coverUrl: coverUrl,
         child: CustomScrollView(
+          physics: const BouncingScrollPhysics(
+            parent: AlwaysScrollableScrollPhysics(),
+          ),
           slivers: [
             DetailBackdropSliverAppBar(
               title: loadedDetail?.title ?? '',
@@ -153,29 +157,31 @@ class _DetailPageState extends ConsumerState<DetailPage> {
               onBack: () =>
                   context.canPop() ? context.pop() : context.go('/discover'),
             ),
-            if (alternatives.length > 1)
-              SliverPadding(
-                padding: EdgeInsets.fromLTRB(hPad, 8, hPad, 8),
-                sliver: SliverToBoxAdapter(
-                  child: Wrap(
-                    spacing: 8,
-                    runSpacing: 6,
-                    children: [
-                      for (final s in alternatives.values)
-                        ChoiceChip(
-                          label: Text(s.sourceName),
-                          selected: s.sourceKey == key,
-                          onSelected: (_) => select(s),
-                        ),
-                    ],
-                  ),
-                ),
-              ),
             if (provider == null)
               SliverPadding(
                 padding: EdgeInsets.fromLTRB(hPad, 12, hPad, 32),
                 sliver: SliverToBoxAdapter(
-                  child: recovery('片源不存在或已停用，请在设置中恢复'),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      if (alternatives.length > 1) ...[
+                        Wrap(
+                          spacing: 8,
+                          runSpacing: 6,
+                          children: [
+                            for (final VodSummary s in alternatives.values)
+                              ChoiceChip(
+                                label: Text(s.sourceName),
+                                selected: s.sourceKey == key,
+                                onSelected: (_) => select(s),
+                              ),
+                          ],
+                        ),
+                        const SizedBox(height: 12),
+                      ],
+                      recovery('片源不存在或已停用，请在设置中恢复'),
+                    ],
+                  ),
                 ),
               )
             else
@@ -191,7 +197,27 @@ class _DetailPageState extends ConsumerState<DetailPage> {
                   SliverPadding(
                     padding: EdgeInsets.fromLTRB(hPad, 12, hPad, 32),
                     sliver: SliverToBoxAdapter(
-                      child: recovery(MacCmsClient.safeErrorSummary(e)),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: [
+                          if (alternatives.length > 1) ...[
+                            Wrap(
+                              spacing: 8,
+                              runSpacing: 6,
+                              children: [
+                                for (final VodSummary s in alternatives.values)
+                                  ChoiceChip(
+                                    label: Text(s.sourceName),
+                                    selected: s.sourceKey == key,
+                                    onSelected: (_) => select(s),
+                                  ),
+                              ],
+                            ),
+                            const SizedBox(height: 12),
+                          ],
+                          recovery(MacCmsClient.safeErrorSummary(e)),
+                        ],
+                      ),
                     ),
                   ),
                 ],
@@ -200,9 +226,7 @@ class _DetailPageState extends ConsumerState<DetailPage> {
                   d,
                   tmdbState: tmdbState!,
                   recovery: recovery,
-                  alternatives: alternatives.values
-                      .where((s) => s.sourceKey != key)
-                      .toList(),
+                  sources: alternatives.values.toList(),
                   hPad: hPad,
                 ),
               ),
@@ -218,9 +242,10 @@ class _DetailPageState extends ConsumerState<DetailPage> {
     VodDetail d, {
     required AsyncValue<TmdbEnrichment?> tmdbState,
     required Widget Function(String) recovery,
-    required List<VodSummary> alternatives,
+    required List<VodSummary> sources,
     required double hPad,
   }) {
+    final alternatives = sources.where((s) => s.sourceKey != key).toList();
     final TmdbEnrichment? extra = tmdbState.value;
     final Object? tmdbError = tmdbState.hasError ? tmdbState.error : null;
     final bool tmdbAuthFailed =
@@ -316,19 +341,7 @@ class _DetailPageState extends ConsumerState<DetailPage> {
         widget.heroTag!.isNotEmpty &&
         key == widget.sourceKey &&
         id == widget.vodId;
-    final Widget poster = DecoratedBox(
-      decoration: BoxDecoration(
-        borderRadius: BorderRadius.circular(18),
-        boxShadow: <BoxShadow>[
-          BoxShadow(
-            color: Colors.black.withValues(alpha: 0.28),
-            blurRadius: 20,
-            offset: const Offset(0, 10),
-          ),
-        ],
-      ),
-      child: Cover(d.cover),
-    );
+    final Widget poster = DetailPoster(child: Cover(d.cover));
 
     final String metaLine = [
       d.year,
@@ -424,7 +437,10 @@ class _DetailPageState extends ConsumerState<DetailPage> {
                         ] else if (tmdbAuthFailed) ...[
                           const SizedBox(height: 8),
                           ActionChip(
-                            avatar: const Icon(Icons.key_off_outlined, size: 16),
+                            avatar: const Icon(
+                              Icons.key_off_outlined,
+                              size: 16,
+                            ),
                             label: const Text('TMDB 凭据无效，前往设置检查'),
                             onPressed: () => context.go('/settings'),
                           ),
@@ -462,15 +478,17 @@ class _DetailPageState extends ConsumerState<DetailPage> {
                   ),
                   if (rawEpisodes.isNotEmpty)
                     OutlinedButton.icon(
-                      onPressed: () => _showOfflineCacheSheet(
-                        context,
-                        d,
-                        index,
-                        activeSite,
-                      ),
+                      onPressed: () =>
+                          _showOfflineCacheSheet(context, d, index, activeSite),
                       icon: const Icon(Icons.download_for_offline_outlined),
                       label: const Text('离线缓存'),
                     ),
+                  TextButton.icon(
+                    onPressed: () =>
+                        GemiNekoShell.searchTitle(context, ref, d.title),
+                    icon: const Icon(Icons.search_rounded, size: 18),
+                    label: const Text('全源搜同片'),
+                  ),
                 ],
               ),
               if (d.summary.trim().isNotEmpty) ...[
@@ -492,6 +510,21 @@ class _DetailPageState extends ConsumerState<DetailPage> {
                   lines.isNotEmpty) ...[
                 const SizedBox(height: 10),
                 const Text('上次观看的线路或剧集已变更，请重新选择。'),
+              ],
+              if (sources.length > 1) ...[
+                const SizedBox(height: 16),
+                Wrap(
+                  spacing: 8,
+                  runSpacing: 6,
+                  children: [
+                    for (final s in sources)
+                      ChoiceChip(
+                        label: Text(s.sourceName),
+                        selected: s.sourceKey == key,
+                        onSelected: (_) => select(s),
+                      ),
+                  ],
+                ),
               ],
               if (lines.isEmpty) ...[
                 const SizedBox(height: 12),
@@ -603,12 +636,8 @@ class _DetailPageState extends ConsumerState<DetailPage> {
                     label: ep.title,
                     selected: isResumed,
                     cached: cached != null && cached.isCompleted,
-                    onTap: () => play(
-                      d,
-                      index,
-                      ep.ordinal,
-                      alternatives: alternatives,
-                    ),
+                    onTap: () =>
+                        play(d, index, ep.ordinal, alternatives: alternatives),
                   );
                 },
               );

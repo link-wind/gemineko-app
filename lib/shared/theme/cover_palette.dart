@@ -192,32 +192,29 @@ CoverPaletteHandle startCoverPaletteSample(
     }
   }
 
-  listener = ImageStreamListener(
-    (ImageInfo info, bool _) async {
-      detach();
-      try {
-        final ByteData? data = await info.image.toByteData(
-          format: ui.ImageByteFormat.rawRgba,
-        );
-        if (data == null) {
-          finish(null);
-          return;
-        }
-        final Color? color = extractDominantColorFromRgba(
-          data.buffer.asUint8List(data.offsetInBytes, data.lengthInBytes),
-          info.image.width,
-          info.image.height,
-        );
-        _PaletteCache.put(cacheKey, color);
-        finish(color);
-      } catch (_) {
+  listener = ImageStreamListener((ImageInfo info, bool _) async {
+    detach();
+    try {
+      final ByteData? data = await info.image.toByteData(
+        format: ui.ImageByteFormat.rawRgba,
+      );
+      if (data == null) {
         finish(null);
-      } finally {
-        info.dispose();
+        return;
       }
-    },
-    onError: (_, _) => finish(null),
-  );
+      final Color? color = extractDominantColorFromRgba(
+        data.buffer.asUint8List(data.offsetInBytes, data.lengthInBytes),
+        info.image.width,
+        info.image.height,
+      );
+      _PaletteCache.put(cacheKey, color);
+      finish(color);
+    } catch (_) {
+      finish(null);
+    } finally {
+      info.dispose();
+    }
+  }, onError: (_, _) => finish(null));
 
   stream.addListener(listener);
   return CoverPaletteHandle._(completer.future, () => finish(null));
@@ -233,6 +230,21 @@ Future<Color?> sampleCoverPalette(
   cacheKey: cacheKey,
   sampleSize: sampleSize,
 ).future;
+
+/// 只传递已采样的颜色，避免把主题兜底色当作封面主色。
+class CoverAmbientScope extends InheritedWidget {
+  const CoverAmbientScope({
+    super.key,
+    required this.color,
+    required super.child,
+  });
+  final Color? color;
+  static Color? colorOf(BuildContext context) =>
+      context.dependOnInheritedWidgetOfExactType<CoverAmbientScope>()?.color;
+  @override
+  bool updateShouldNotify(CoverAmbientScope oldWidget) =>
+      color != oldWidget.color;
+}
 
 /// 沉浸详情页真实封面取色氛围光容器。
 ///
@@ -297,12 +309,9 @@ class _CoverAmbientBackdropState extends ConsumerState<CoverAmbientBackdrop> {
     if (!enabled || cleanUrl.isEmpty) {
       _activeHandle?.cancel();
       _activeHandle = null;
-      if (_sampledColor != null) {
-        setState(() {
-          _sampledColor = null;
-          _lastResolvedKey = '';
-        });
-      }
+      _generation++;
+      _sampledColor = null;
+      _lastResolvedKey = '';
       return;
     }
 
@@ -316,6 +325,8 @@ class _CoverAmbientBackdropState extends ConsumerState<CoverAmbientBackdrop> {
         '$cleanUrl|${widget.proxyKey ?? (useMetadataProxy ? prefs.metadataProxyUrl.trim() : 'direct')}';
     if (cacheKey == _lastResolvedKey) return;
     _lastResolvedKey = cacheKey;
+    _sampledColor = null;
+    final int ticket = ++_generation;
 
     if (_PaletteCache.contains(cacheKey)) {
       _activeHandle?.cancel();
@@ -346,7 +357,6 @@ class _CoverAmbientBackdropState extends ConsumerState<CoverAmbientBackdrop> {
     }
 
     _activeHandle?.cancel();
-    final int ticket = ++_generation;
     final CoverPaletteHandle handle = startCoverPaletteSample(
       provider,
       cacheKey: cacheKey,
@@ -368,7 +378,14 @@ class _CoverAmbientBackdropState extends ConsumerState<CoverAmbientBackdrop> {
     final bool showAmbient =
         config.coverAmbientEnabled &&
         config.surfaceMode != GemiNekoSurfaceMode.oledBlack;
-    if (!showAmbient) return widget.child;
+    ref.listen(
+      themeConfigProvider.select(
+        (c) =>
+            c.coverAmbientEnabled &&
+            c.surfaceMode != GemiNekoSurfaceMode.oledBlack,
+      ),
+      (_, _) => _maybeSample(),
+    );
 
     final Color targetColor = _sampledColor ?? context.gemiColors.ambientGlow;
     final double peakAlpha = config.surfaceMode.isDark ? 0.44 : 0.14;
@@ -376,29 +393,34 @@ class _CoverAmbientBackdropState extends ConsumerState<CoverAmbientBackdrop> {
         ? Duration.zero
         : GemiNekoMotion.themeWave;
 
-    return TweenAnimationBuilder<Color?>(
-      tween: ColorTween(end: targetColor),
-      duration: duration,
-      curve: GemiNekoMotion.smoothOut,
-      builder: (BuildContext context, Color? color, Widget? child) {
-        final Color glow = color ?? targetColor;
-        return DecoratedBox(
-          decoration: BoxDecoration(
-            gradient: RadialGradient(
-              center: const Alignment(-0.35, -0.88),
-              radius: 1.15,
-              colors: <Color>[
-                glow.withValues(alpha: peakAlpha),
-                glow.withValues(alpha: peakAlpha * 0.35),
-                glow.withValues(alpha: 0),
-              ],
-              stops: const <double>[0.0, 0.45, 1.0],
+    return CoverAmbientScope(
+      color: showAmbient ? _sampledColor : null,
+      child: TweenAnimationBuilder<Color?>(
+        tween: ColorTween(end: targetColor),
+        duration: duration,
+        curve: GemiNekoMotion.smoothOut,
+        builder: (BuildContext context, Color? color, Widget? child) {
+          final Color glow = color ?? targetColor;
+          return DecoratedBox(
+            decoration: BoxDecoration(
+              gradient: !showAmbient
+                  ? null
+                  : RadialGradient(
+                      center: const Alignment(-0.35, -0.88),
+                      radius: 1.15,
+                      colors: <Color>[
+                        glow.withValues(alpha: peakAlpha),
+                        glow.withValues(alpha: peakAlpha * 0.35),
+                        glow.withValues(alpha: 0),
+                      ],
+                      stops: const <double>[0.0, 0.45, 1.0],
+                    ),
             ),
-          ),
-          child: child,
-        );
-      },
-      child: widget.child,
+            child: child,
+          );
+        },
+        child: widget.child,
+      ),
     );
   }
 }

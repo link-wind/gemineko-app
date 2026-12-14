@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:math' as math;
 
 import 'package:dio/dio.dart' show CancelToken;
 import 'package:flutter/services.dart';
@@ -13,6 +14,8 @@ import '../../app/theme.dart';
 import '../../core/hls/hls_ad_filter.dart';
 import '../../protocols/maccms/maccms_client.dart';
 import '../../shared/widgets/ad_shield_switch.dart';
+import '../../shared/widgets/detail_components.dart';
+import '../../shared/widgets/gemi_surfaces.dart';
 import '../../shared/widgets/floating_glass_dock.dart';
 import '../../shared/widgets/moon_scene.dart';
 import '../../shared/widgets/source_import_sheet.dart';
@@ -87,14 +90,20 @@ class _PlayerPageState extends ConsumerState<PlayerPage>
     final int seq = ++_presetSeq;
     try {
       await engine.setAnime4kPreset(preset);
-      if (mounted && !leaving && session?.engine == engine && seq == _presetSeq) {
+      if (mounted &&
+          !leaving &&
+          session?.engine == engine &&
+          seq == _presetSeq) {
         setState(() {
           appliedAnime4k = preset;
           anime4kWarning = null;
         });
       }
     } catch (e) {
-      if (!mounted || leaving || session?.engine != engine || seq != _presetSeq) {
+      if (!mounted ||
+          leaving ||
+          session?.engine != engine ||
+          seq != _presetSeq) {
         return;
       }
       final String message = e is FormatException
@@ -115,17 +124,20 @@ class _PlayerPageState extends ConsumerState<PlayerPage>
           SnackBar(
             content: Text(message),
             action: SnackBarAction(
-              label: preset != Anime4kPreset.modeA &&
-                      preset != Anime4kPreset.off
+              label:
+                  preset != Anime4kPreset.modeA && preset != Anime4kPreset.off
                   ? '降级模式 A'
                   : '关闭超清',
               onPressed: () {
                 if (!mounted || leaving) return;
-                ref.read(playerPrefsProvider.notifier).setAnime4kPreset(
-                  preset != Anime4kPreset.modeA && preset != Anime4kPreset.off
-                      ? Anime4kPreset.modeA
-                      : Anime4kPreset.off,
-                );
+                ref
+                    .read(playerPrefsProvider.notifier)
+                    .setAnime4kPreset(
+                      preset != Anime4kPreset.modeA &&
+                              preset != Anime4kPreset.off
+                          ? Anime4kPreset.modeA
+                          : Anime4kPreset.off,
+                    );
               },
             ),
           ),
@@ -258,10 +270,7 @@ class _PlayerPageState extends ConsumerState<PlayerPage>
       );
       if (id != generation || leaving) return;
       if (localUri != null) {
-        offlineTarget = PlaybackTarget(
-          localUri,
-          '离线缓存 · 本地播放',
-        );
+        offlineTarget = PlaybackTarget(localUri, '离线缓存 · 本地播放');
       } else if (args?.offlineTask != null) {
         fail('本地离线缓存文件已丢失，请重新缓存或在线播放');
         return;
@@ -331,6 +340,7 @@ class _PlayerPageState extends ConsumerState<PlayerPage>
       );
       s.onPlaybackConfirmed = () {
         if (id != generation || leaving) return;
+        stageKey.currentState?.confirmPlayback();
         if (previousSource != null) {
           previousSource = null;
           _pendingSwitchLines = const <int>[];
@@ -538,6 +548,12 @@ class _PlayerPageState extends ConsumerState<PlayerPage>
     }
   }
 
+  bool get hasNext => episode < (args?.lines[line - 1].episodes.length ?? 12);
+
+  void nextEpisode() {
+    if (hasNext && !locked && !failed) selectEpisode(episode + 1);
+  }
+
   void selectEpisode(int number) {
     save();
     switching?.cancel();
@@ -575,9 +591,8 @@ class _PlayerPageState extends ConsumerState<PlayerPage>
     leaving = true;
     if (fullscreen) {
       unawaited(
-        SystemChrome.setEnabledSystemUIMode(
-          SystemUiMode.edgeToEdge,
-        ).catchError((Object _) {}),
+        SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge)
+            .catchError((Object _) {}),
       );
     }
     resolving?.cancel();
@@ -662,7 +677,13 @@ class _PlayerPageState extends ConsumerState<PlayerPage>
 
   void toggleFullscreen() {
     final bool next = !fullscreen;
-    setState(() => fullscreen = next);
+    if (!next && _scaffold.currentState?.isEndDrawerOpen == true) {
+      _scaffold.currentState!.closeEndDrawer();
+    }
+    setState(() {
+      fullscreen = next;
+      if (!next) drawerOpen = false;
+    });
     unawaited(
       SystemChrome.setEnabledSystemUIMode(
         next ? SystemUiMode.immersiveSticky : SystemUiMode.edgeToEdge,
@@ -690,10 +711,29 @@ class _PlayerPageState extends ConsumerState<PlayerPage>
     }
   }
 
+  final _scaffold = GlobalKey<ScaffoldState>();
+  bool drawerOpen = false;
+  void back() {
+    if (_scaffold.currentState?.isEndDrawerOpen == true) {
+      _scaffold.currentState!.closeEndDrawer();
+    } else if (fullscreen) {
+      toggleFullscreen();
+    } else {
+      exit();
+    }
+  }
+
   final stageKey = GlobalKey<_PlayerStageState>();
   void toggleLock() {
     hold(false);
-    setState(() => locked = !locked);
+    final bool nextLocked = !locked;
+    if (nextLocked && _scaffold.currentState?.isEndDrawerOpen == true) {
+      _scaffold.currentState!.closeEndDrawer();
+    }
+    setState(() {
+      locked = nextLocked;
+      if (nextLocked) drawerOpen = false;
+    });
   }
 
   void nextLine() {
@@ -802,9 +842,15 @@ class _PlayerPageState extends ConsumerState<PlayerPage>
       config: ref.watch(playerPrefsProvider).danmaku,
       skip: args == null ? 0 : ref.watch(playerPrefsProvider).skipIntroSeconds,
     );
+    final clean = ref.watch(
+      playerPrefsProvider.select((prefs) => prefs.hlsAdCleanEnabled),
+    );
     final controls = ExcludeFocus(
       excluding: locked,
-      child: IgnorePointer(ignoring: locked, child: panel(enabled, source)),
+      child: IgnorePointer(
+        ignoring: locked,
+        child: panel(context, enabled, source, clean),
+      ),
     );
     final wide = MediaQuery.sizeOf(context).width >= 840;
     return PopScope(
@@ -814,15 +860,13 @@ class _PlayerPageState extends ConsumerState<PlayerPage>
           save();
           shutdown();
         } else if (fullscreen) {
-          toggleFullscreen();
+          back();
         }
       },
       child: CallbackShortcuts(
         bindings: {
-          const SingleActivator(LogicalKeyboardKey.escape): _shortcut(
-            () => fullscreen ? toggleFullscreen() : exit(),
-          ),
-          if (!locked) ...{
+          const SingleActivator(LogicalKeyboardKey.escape): _shortcut(back),
+          if (!locked && !drawerOpen) ...{
             const SingleActivator(LogicalKeyboardKey.keyD): _shortcut(
               toggleDanmaku,
             ),
@@ -830,6 +874,13 @@ class _PlayerPageState extends ConsumerState<PlayerPage>
               toggleFullscreen,
             ),
             if (!failed) ...{
+              if (hasNext)
+                const SingleActivator(
+                  LogicalKeyboardKey.keyN,
+                  includeRepeats: false,
+                ): _shortcut(
+                  nextEpisode,
+                ),
               const SingleActivator(LogicalKeyboardKey.space): _shortcut(
                 () => play(!playing),
               ),
@@ -855,6 +906,51 @@ class _PlayerPageState extends ConsumerState<PlayerPage>
         child: Focus(
           autofocus: true,
           child: Scaffold(
+            key: _scaffold,
+            endDrawerEnableOpenDragGesture: false,
+            drawerScrimColor: Colors.black45,
+            onEndDrawerChanged: (open) {
+              setState(() => drawerOpen = open);
+              stageKey.currentState?.wake();
+            },
+            endDrawer: !fullscreen
+                ? null
+                : SafeArea(
+                    child: Padding(
+                      padding: const EdgeInsets.all(10),
+                      child: SizedBox(
+                        width: math.min(
+                          340,
+                          MediaQuery.sizeOf(context).width * .82,
+                        ),
+                        child: Theme(
+                          data: Theme.of(context).brightness == Brightness.dark
+                              ? Theme.of(context)
+                              : GemiNekoTheme.build(
+                                  ref
+                                      .watch(themeConfigProvider)
+                                      .copyWith(
+                                        surfaceMode:
+                                            GemiNekoSurfaceMode.tintedDark,
+                                      ),
+                                  activeChannel: ref.watch(
+                                    activeChannelProvider,
+                                  ),
+                                ),
+                          child: GlassPanel(
+                            forceDark: true,
+                            child: Material(
+                              color: Colors.transparent,
+                              child: Builder(
+                                builder: (ctx) =>
+                                    panel(ctx, enabled, source, clean),
+                              ),
+                            ),
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
             body: SafeArea(
               child: fullscreen
                   ? video
@@ -893,164 +989,253 @@ class _PlayerPageState extends ConsumerState<PlayerPage>
     );
   }
 
-  Widget panel(List<ManagedSource> enabled, String? source) {
+  Widget _shield(bool clean) {
+    if (args != null) {
+      if ((resolvedEpisode ?? current)?.kind == 'mp4') {
+        return const AdShieldSwitch(
+          labelOverride: 'MP4 直连',
+          activeOverride: false,
+        );
+      }
+      if (clean && target?.proxied == false) {
+        return const AdShieldSwitch(
+          labelOverride: '偏好已开 · 当前直连',
+          activeOverride: false,
+        );
+      }
+    }
+    return const AdShieldSwitch();
+  }
+
+  Widget panel(
+    BuildContext context,
+    List<ManagedSource> enabled,
+    String? source,
+    bool clean,
+  ) {
     final args = this.args;
     final episodes = args?.lines[line - 1].episodes;
     final info = stats;
     final TextStyle? heading = Theme.of(context).textTheme.titleMedium
         ?.copyWith(fontWeight: FontWeight.bold);
-    return ListView(
-      padding: const EdgeInsets.fromLTRB(18, 14, 18, 28),
-      children: [
-        Wrap(
-          alignment: WrapAlignment.spaceBetween,
-          crossAxisAlignment: WrapCrossAlignment.center,
-          spacing: 10,
-          children: [
-            Text(args?.lines[line - 1].name ?? '线路 $line', style: heading),
-            Builder(
-              builder: (BuildContext context) {
-                final bool prefOn = ref
-                    .watch(playerPrefsProvider)
-                    .hlsAdCleanEnabled;
-                String? labelOverride;
-                bool? activeOverride;
-                if (args != null) {
-                  if ((resolvedEpisode ?? current)?.kind == 'mp4') {
-                    labelOverride = 'MP4 直连';
-                    activeOverride = false;
-                  } else if (prefOn && target != null && !target!.proxied) {
-                    labelOverride = '偏好已开 · 当前直连';
-                    activeOverride = false;
-                  }
-                }
-                return AdShieldSwitch(
-                  labelOverride: labelOverride,
-                  activeOverride: activeOverride,
-                );
-              },
-            ),
-          ],
+    final count = episodes?.length ?? 12;
+    return CustomScrollView(
+      primary: false,
+      slivers: [
+        SliverPadding(
+          padding: const EdgeInsets.fromLTRB(14, 14, 14, 10),
+          sliver: SliverList.list(
+            children: [
+              if (fullscreen)
+                Row(
+                  children: [
+                    Expanded(child: Text('选集与换源', style: heading)),
+                    IconButton(
+                      tooltip: '关闭选集',
+                      onPressed: back,
+                      icon: const Icon(Icons.close_rounded),
+                    ),
+                  ],
+                ),
+              GemiSectionCard(
+                padding: const EdgeInsets.all(12),
+                children: [
+                  Wrap(
+                    alignment: WrapAlignment.spaceBetween,
+                    crossAxisAlignment: WrapCrossAlignment.center,
+                    spacing: 10,
+                    children: [
+                      Text(
+                        args?.lines[line - 1].name ?? '线路 $line',
+                        style: heading,
+                      ),
+                      _shield(clean),
+                    ],
+                  ),
+                  if (args != null) ...[
+                    Text(target?.mode ?? '正在解析播放地址…'),
+                    if (info != null)
+                      Text(
+                        info.guardAborted
+                            ? '护栏保护 · 原样透传'
+                            : '已拦截 ${info.removedSegments} 段广告 · ${info.removedDurationSec}s',
+                      ),
+                    Text('当前片源 · ${args.detail.sourceName}'),
+                  ],
+                ],
+              ),
+              const SizedBox(height: 8),
+              if (args != null) ...[
+                if (switching != null) const LinearProgressIndicator(),
+                if (sources.length > 1)
+                  Wrap(
+                    spacing: 8,
+                    children: [
+                      for (final s in sources.values)
+                        ChoiceChip(
+                          label: Text(s.sourceName),
+                          selected: s.sourceKey == args.detail.sourceKey,
+                          onSelected: (v) {
+                            if (v) switchSource(s);
+                          },
+                        ),
+                    ],
+                  ),
+                Wrap(
+                  spacing: 8,
+                  children: [
+                    for (final (i, l) in args.lines.indexed)
+                      ChoiceChip(
+                        label: Text(l.name),
+                        selected: line == i + 1,
+                        onSelected: (_) => changeLine(i + 1),
+                      ),
+                  ],
+                ),
+              ] else
+                SwitchListTile(
+                  contentPadding: EdgeInsets.zero,
+                  title: const Text('模拟流异常'),
+                  value: failed,
+                  onChanged: simulate,
+                ),
+              const Divider(),
+              Text('选集', style: heading),
+              const SizedBox(height: 10),
+            ],
+          ),
         ),
-        if (args != null) ...[
-          Text(target?.mode ?? '正在解析播放地址…'),
-          if (info != null)
-            Align(
-              alignment: Alignment.centerLeft,
-              child: Chip(
-                label: Text(
-                  info.guardAborted
-                      ? '护栏保护 · 原样透传'
-                      : '已拦截 ${info.removedSegments} 段广告 · ${info.removedDurationSec}s',
+        _EpisodeGrid(
+          key: ValueKey((
+            args?.detail.sourceKey,
+            line,
+            episode,
+            count,
+            fullscreen,
+          )),
+          count: count,
+          episode: episode,
+          demo: args == null,
+          itemBuilder: (context, i) => Semantics(
+            selected: episode == i,
+            button: true,
+            child: InkWell(
+              borderRadius: BorderRadius.circular(24),
+              onTap: () => selectEpisode(i),
+              child: AnimatedContainer(
+                duration: GemiNekoMotion.fast,
+                curve: GemiNekoMotion.springOvershoot,
+                alignment: Alignment.center,
+                decoration: BoxDecoration(
+                  color: episode == i
+                      ? context.gemiColors.accent
+                      : context.gemiColors.subtleSurface,
+                  borderRadius: BorderRadius.circular(episode == i ? 13 : 23),
+                ),
+                child: Text(
+                  episodes?[i - 1].title ?? i.toString().padLeft(2, '0'),
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    color: episode == i
+                        ? context.gemiColors.accentForeground
+                        : null,
+                  ),
                 ),
               ),
             ),
-          Text('当前片源 · ${args.detail.sourceName}'),
-          if (switching != null) const LinearProgressIndicator(),
-          if (sources.length > 1)
-            Wrap(
-              spacing: 8,
+          ),
+        ),
+        if (args == null)
+          SliverPadding(
+            padding: const EdgeInsets.fromLTRB(14, 18, 14, 28),
+            sliver: SliverList.list(
               children: [
-                for (final s in sources.values)
-                  ChoiceChip(
-                    label: Text(s.sourceName),
-                    selected: s.sourceKey == args.detail.sourceKey,
-                    onSelected: (v) {
-                      if (v) switchSource(s);
-                    },
-                  ),
+                Text('切换片源', style: heading),
+                if (enabled.isEmpty) const Text('暂无已启用的外部片源。'),
+                Wrap(
+                  spacing: 8,
+                  children: [
+                    for (final ManagedSource s in enabled)
+                      ChoiceChip(
+                        label: Text(
+                          s.site.name,
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                        selected: source == s.site.sourceKey,
+                        onSelected: (_) {
+                          setState(() => selected = s.site.sourceKey);
+                          if (failed) recover();
+                        },
+                      ),
+                    TextButton.icon(
+                      onPressed: () async {
+                        if (playing) play(false);
+                        await showSourceImportSheet(context);
+                      },
+                      icon: const Icon(Icons.add),
+                      label: const Text('导入订阅'),
+                    ),
+                  ],
+                ),
+                const Text('仅模拟播放和清单清洗状态，不访问外部网络。'),
               ],
             ),
-          Wrap(
-            spacing: 8,
-            children: [
-              for (final (i, l) in args.lines.indexed)
-                ChoiceChip(
-                  label: Text(l.name),
-                  selected: line == i + 1,
-                  onSelected: (_) => changeLine(i + 1),
-                ),
-            ],
           ),
-        ] else
-          SwitchListTile(
-            contentPadding: EdgeInsets.zero,
-            title: const Text('模拟流异常'),
-            value: failed,
-            onChanged: simulate,
-          ),
-        const Divider(),
-        Text('选集', style: heading),
-        const SizedBox(height: 10),
-        Wrap(
-          spacing: 8,
-          runSpacing: 8,
-          children: [
-            for (int i = 1; i <= (episodes?.length ?? 12); i++)
-              Semantics(
-                selected: episode == i,
-                button: true,
-                child: InkWell(
-                  borderRadius: BorderRadius.circular(24),
-                  onTap: () => selectEpisode(i),
-                  child: AnimatedContainer(
-                    duration: GemiNekoMotion.fast,
-                    curve: GemiNekoMotion.springOvershoot,
-                    width: args == null ? 49 : 86,
-                    height: 46,
-                    alignment: Alignment.center,
-                    decoration: BoxDecoration(
-                      color: episode == i
-                          ? context.gemiColors.accent
-                          : context.gemiColors.subtleSurface,
-                      borderRadius: BorderRadius.circular(
-                        episode == i ? 13 : 23,
-                      ),
-                    ),
-                    child: Text(
-                      episodes?[i - 1].title ?? i.toString().padLeft(2, '0'),
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: TextStyle(
-                        color: episode == i
-                            ? context.gemiColors.accentForeground
-                            : null,
-                      ),
-                    ),
-                  ),
-                ),
-              ),
-          ],
-        ),
-        const SizedBox(height: 18),
-        if (args == null) ...[
-          Text('切换片源', style: heading),
-          if (enabled.isEmpty) const Text('暂无已启用的外部片源。'),
-          Wrap(
-            spacing: 8,
-            children: [
-              for (final ManagedSource s in enabled)
-                ChoiceChip(
-                  label: Text(s.site.name, overflow: TextOverflow.ellipsis),
-                  selected: source == s.site.sourceKey,
-                  onSelected: (_) {
-                    setState(() => selected = s.site.sourceKey);
-                    if (failed) recover();
-                  },
-                ),
-              TextButton.icon(
-                onPressed: () async {
-                  if (playing) play(false);
-                  await showSourceImportSheet(context);
-                },
-                icon: const Icon(Icons.add),
-                label: const Text('导入订阅'),
-              ),
-            ],
-          ),
-          const Text('仅模拟播放和清单清洗状态，不访问外部网络。'),
-        ],
       ],
+    );
+  }
+}
+
+class _EpisodeGrid extends StatefulWidget {
+  const _EpisodeGrid({
+    super.key,
+    required this.count,
+    required this.episode,
+    required this.demo,
+    required this.itemBuilder,
+  });
+  final int count, episode;
+  final bool demo;
+  final IndexedWidgetBuilder itemBuilder;
+  @override
+  State<_EpisodeGrid> createState() => _EpisodeGridState();
+}
+
+class _EpisodeGridState extends State<_EpisodeGrid> {
+  late int chunk = detailRangeChunkForIndex(widget.episode - 1);
+
+  @override
+  Widget build(BuildContext context) {
+    final (start, end) = detailRangeBounds(chunk, widget.count);
+    return SliverPadding(
+      padding: const EdgeInsets.fromLTRB(14, 0, 14, 16),
+      sliver: SliverMainAxisGroup(
+        slivers: [
+          if (widget.count > kDetailRangeChunkSize)
+            SliverToBoxAdapter(
+              child: Padding(
+                padding: const EdgeInsets.only(bottom: 10),
+                child: DetailRangeChunkBar(
+                  totalCount: widget.count,
+                  selectedChunk: chunk,
+                  onSelected: (i) => setState(() => chunk = i),
+                ),
+              ),
+            ),
+          SliverGrid.builder(
+            gridDelegate: SliverGridDelegateWithMaxCrossAxisExtent(
+              maxCrossAxisExtent: widget.demo ? 62 : 112,
+              mainAxisExtent: 46,
+              mainAxisSpacing: 8,
+              crossAxisSpacing: 8,
+            ),
+            itemCount: end - start,
+            itemBuilder: (context, index) =>
+                widget.itemBuilder(context, start + index + 1),
+          ),
+        ],
+      ),
     );
   }
 }

@@ -6,6 +6,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 import 'package:material_ui/material_ui.dart';
 
+import '../../app/app_shell.dart';
 import '../../app/app_state.dart';
 import '../../app/motion.dart';
 import '../../app/theme.dart';
@@ -113,6 +114,9 @@ class _MangaDetailPageState extends ConsumerState<MangaDetailPage> {
         proxyKey: proxyTag,
         headers: loaded?.headers ?? const <String, String>{},
         child: CustomScrollView(
+          physics: const BouncingScrollPhysics(
+            parent: AlwaysScrollableScrollPhysics(),
+          ),
           slivers: [
             DetailBackdropSliverAppBar(
               title: loaded?.title ?? '',
@@ -217,17 +221,7 @@ class _MangaDetailPageState extends ConsumerState<MangaDetailPage> {
     );
 
     final GemiNekoSemanticColors gemi = context.gemiColors;
-    final Widget cover = DecoratedBox(
-      decoration: BoxDecoration(
-        borderRadius: BorderRadius.circular(18),
-        boxShadow: <BoxShadow>[
-          BoxShadow(
-            color: Colors.black.withValues(alpha: 0.28),
-            blurRadius: 20,
-            offset: const Offset(0, 10),
-          ),
-        ],
-      ),
+    final Widget cover = DetailPoster(
       child: Cover(
         detail.coverUrl,
         placeholderIcon: Icons.menu_book_outlined,
@@ -274,6 +268,14 @@ class _MangaDetailPageState extends ConsumerState<MangaDetailPage> {
                           '${detail.sourceName} · 共 ${detail.chapters.length} 话',
                           style: Theme.of(context).textTheme.bodySmall,
                         ),
+                        if (prev != null) ...[
+                          const SizedBox(height: 8),
+                          Text(
+                            '上次读到：${prev.episodeLabel.isEmpty ? "第 ${prev.episodeOrdinal} 话" : prev.episodeLabel} · 第 ${resumePage + 1} 页',
+                            style: Theme.of(context).textTheme.bodySmall
+                                ?.copyWith(color: gemi.readableAccent),
+                          ),
+                        ],
                       ],
                     ),
                   ),
@@ -301,8 +303,19 @@ class _MangaDetailPageState extends ConsumerState<MangaDetailPage> {
                     active: saved,
                     icon: saved ? Icons.bookmark : Icons.bookmark_border,
                     tooltip: saved ? '取消收藏' : '收藏',
-                    onPressed: () =>
-                        ref.read(favoritesProvider.notifier).toggleManga(detail),
+                    onPressed: () => ref
+                        .read(favoritesProvider.notifier)
+                        .toggleManga(detail),
+                  ),
+                  TextButton.icon(
+                    onPressed: () => GemiNekoShell.searchTitle(
+                      context,
+                      ref,
+                      detail.title,
+                      manga: true,
+                    ),
+                    icon: const Icon(Icons.search_rounded, size: 18),
+                    label: const Text('全源搜同漫'),
                   ),
                 ],
               ),
@@ -342,8 +355,7 @@ class _MangaDetailPageState extends ConsumerState<MangaDetailPage> {
                 ),
               ],
               const SizedBox(height: 12),
-              if (detail.chapters.isEmpty)
-                const Text('该漫画暂未提取到章节，请检查漫画规则。'),
+              if (detail.chapters.isEmpty) const Text('该漫画暂未提取到章节，请检查漫画规则。'),
             ],
           ),
         ),
@@ -378,9 +390,7 @@ class _MangaDetailPageState extends ConsumerState<MangaDetailPage> {
                       padding: const EdgeInsets.symmetric(horizontal: 12),
                       alignment: Alignment.center,
                       decoration: BoxDecoration(
-                        color: isCurrent
-                            ? gemi.accentSoft
-                            : gemi.subtleSurface,
+                        color: isCurrent ? gemi.accentSoft : gemi.subtleSurface,
                         borderRadius: BorderRadius.circular(
                           isCurrent ? 12 : 16,
                         ),

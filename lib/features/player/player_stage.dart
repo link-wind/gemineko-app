@@ -5,11 +5,13 @@ class _GestureFeedback {
     required this.icon,
     required this.label,
     this.progress,
+    this.forward,
   });
 
   final IconData icon;
   final String label;
   final double? progress;
+  final bool? forward;
 }
 
 class _PlayerStage extends StatefulWidget {
@@ -29,10 +31,55 @@ class _PlayerStage extends StatefulWidget {
 class _PlayerStageState extends State<_PlayerStage> {
   _PlayerPageState get p => widget.page;
   Timer? hide;
-  Timer? _flashTimer;
+  Timer? _flashTimer, _streakTimer;
+  int _seconds = 0;
+  int? _episode;
+
+  void confirmPlayback() {
+    if (!wasPlaying && _activelyPlaying) {
+      wasPlaying = true;
+      setState(() => visible = true);
+      scheduleHide();
+    }
+  }
+
+  void wake() {
+    if (!visible) setState(() => visible = true);
+    scheduleHide();
+  }
+
+  void _skip(bool forward) {
+    final int step = forward ? 10 : -10;
+    final Duration before = p.position;
+    final Duration target = p.bound(before + Duration(seconds: step));
+    final int actual = (target - before).inSeconds;
+    p.seek(target);
+    if (actual != 0) {
+      _seconds = _seconds.sign == actual.sign ? _seconds + actual : actual;
+    } else if (_seconds == 0) {
+      _seconds = step;
+    }
+    _streakTimer?.cancel();
+    _streakTimer = Timer(
+      const Duration(milliseconds: 1200),
+      () => _seconds = 0,
+    );
+    _flashGesture(
+      _GestureFeedback(
+        icon: forward ? Icons.fast_forward_rounded : Icons.fast_rewind_rounded,
+        label: actual == 0
+            ? (forward ? '已到片尾' : '已到片头')
+            : '${forward ? "快进" : "快退"} ${_seconds.abs()}s',
+        forward: forward,
+      ),
+    );
+  }
+
   bool visible = true, right = false;
   late Duration origin;
   double delta = 0;
+  (int generation, int episode)? _dragContext;
+  (int generation, int episode)? _barDragContext;
   bool wasPlaying = false;
   int generation = -1;
   Offset? _lastDoubleTapPos;
@@ -50,12 +97,21 @@ class _PlayerStageState extends State<_PlayerStage> {
   @override
   void didUpdateWidget(_PlayerStage oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (generation != p.generation || _activelyPlaying != wasPlaying) {
+    final changed = generation != p.generation || _episode != p.episode;
+    if (changed) {
+      _episode = p.episode;
+      _seconds = 0;
+      _dragContext = null;
+      _barDragContext = null;
       generation = p.generation;
+    }
+    if (changed || _activelyPlaying != wasPlaying) {
       wasPlaying = _activelyPlaying;
       visible = true;
       _seekPreview.value = null;
-      _gestureFeedback.value = null;
+      if (changed || _gestureFeedback.value?.forward == null) {
+        _gestureFeedback.value = null;
+      }
       scheduleHide();
     }
   }
@@ -63,6 +119,7 @@ class _PlayerStageState extends State<_PlayerStage> {
   void scheduleHide() {
     hide?.cancel();
     if (visible &&
+        !p.drawerOpen &&
         _activelyPlaying &&
         _seekPreview.value == null &&
         !p.holding) {
@@ -86,6 +143,7 @@ class _PlayerStageState extends State<_PlayerStage> {
   void dispose() {
     hide?.cancel();
     _flashTimer?.cancel();
+    _streakTimer?.cancel();
     _brightness.dispose();
     _seekPreview.dispose();
     _gestureFeedback.dispose();
@@ -121,9 +179,7 @@ class _PlayerStageState extends State<_PlayerStage> {
                     style: const TextStyle(
                       color: Colors.white,
                       fontWeight: FontWeight.w600,
-                      fontFeatures: <FontFeature>[
-                        FontFeature.tabularFigures(),
-                      ],
+                      fontFeatures: <FontFeature>[FontFeature.tabularFigures()],
                     ),
                   ),
                 ],
@@ -168,13 +224,13 @@ class _PlayerStageState extends State<_PlayerStage> {
             child: engine.buildVideoView(context),
           );
 
-    return Listener(
+    final stage = Listener(
       onPointerDown: (_) => hide?.cancel(),
       onPointerUp: (_) => scheduleHide(),
       onPointerCancel: (_) => scheduleHide(),
       child: LayoutBuilder(
         builder: (context, box) {
-          final bool compact = box.maxHeight < 340;
+          final bool compact = box.maxHeight < 340 || box.maxWidth < 350;
           return Stack(
             fit: StackFit.expand,
             children: [
@@ -195,22 +251,11 @@ class _PlayerStageState extends State<_PlayerStage> {
                     : () {
                         final double? dx = _lastDoubleTapPos?.dx;
                         if (dx != null && dx < box.maxWidth * 0.30) {
-                          p.seek(p.position - const Duration(seconds: 10));
-                          _flashGesture(
-                            const _GestureFeedback(
-                              icon: Icons.fast_rewind_rounded,
-                              label: '快退 10s',
-                            ),
-                          );
+                          _skip(false);
                         } else if (dx != null && dx > box.maxWidth * 0.70) {
-                          p.seek(p.position + const Duration(seconds: 10));
-                          _flashGesture(
-                            const _GestureFeedback(
-                              icon: Icons.fast_forward_rounded,
-                              label: '快进 10s',
-                            ),
-                          );
+                          _skip(true);
                         } else {
+                          _seconds = 0;
                           p.play(!p.playing);
                         }
                       },
@@ -226,12 +271,14 @@ class _PlayerStageState extends State<_PlayerStage> {
                     ? null
                     : (_) {
                         _flashTimer?.cancel();
+                        _dragContext = (p.generation, p.episode);
                         origin = p.position;
                         delta = 0;
                       },
                 onHorizontalDragUpdate: !interactive
                     ? null
                     : (details) {
+                        if (_dragContext != (p.generation, p.episode)) return;
                         delta += details.delta.dx;
                         final double totalMs = p.duration.inMilliseconds
                             .toDouble();
@@ -259,10 +306,18 @@ class _PlayerStageState extends State<_PlayerStage> {
                       },
                 onHorizontalDragEnd: !interactive
                     ? null
-                    : (_) => finishGesture(),
+                    : (_) {
+                        final bool valid =
+                            _dragContext == (p.generation, p.episode);
+                        _dragContext = null;
+                        finishGesture(commit: valid);
+                      },
                 onHorizontalDragCancel: !interactive
                     ? null
-                    : () => finishGesture(commit: false),
+                    : () {
+                        _dragContext = null;
+                        finishGesture(commit: false);
+                      },
                 onVerticalDragStart: !interactive
                     ? null
                     : (d) {
@@ -347,34 +402,40 @@ class _PlayerStageState extends State<_PlayerStage> {
                 top: compact ? 4 : 6,
                 left: compact ? 6 : 8,
                 right: compact ? 8 : 12,
-                child: AnimatedSwitcher(
-                  duration: hudDuration,
-                  reverseDuration: GemiNekoMotion.resolve(
-                    context,
-                    const Duration(milliseconds: 90),
-                  ),
-                  switchInCurve: GemiNekoMotion.smoothOut,
-                  switchOutCurve: Curves.easeInCubic,
-                  transitionBuilder:
-                      (Widget child, Animation<double> animation) =>
-                          FadeTransition(
-                            opacity: animation,
-                            child: SlideTransition(
-                              position: Tween<Offset>(
-                                begin: const Offset(0, -0.22),
-                                end: Offset.zero,
-                              ).animate(animation),
-                              child: child,
+                child: ExcludeFocus(
+                  excluding: !hud && !p.failed,
+                  child: IgnorePointer(
+                    ignoring: !hud && !p.failed,
+                    child: AnimatedSwitcher(
+                      duration: hudDuration,
+                      reverseDuration: GemiNekoMotion.resolve(
+                        context,
+                        const Duration(milliseconds: 90),
+                      ),
+                      switchInCurve: GemiNekoMotion.smoothOut,
+                      switchOutCurve: Curves.easeInCubic,
+                      transitionBuilder:
+                          (Widget child, Animation<double> animation) =>
+                              FadeTransition(
+                                opacity: animation,
+                                child: SlideTransition(
+                                  position: Tween<Offset>(
+                                    begin: const Offset(0, -0.22),
+                                    end: Offset.zero,
+                                  ).animate(animation),
+                                  child: child,
+                                ),
+                              ),
+                      child: (hud || p.failed)
+                          ? KeyedSubtree(
+                              key: const ValueKey<String>('player-top-hud'),
+                              child: top(compact: compact),
+                            )
+                          : const SizedBox.shrink(
+                              key: ValueKey<String>('player-top-empty'),
                             ),
-                          ),
-                  child: (hud || p.failed)
-                      ? KeyedSubtree(
-                          key: const ValueKey<String>('player-top-hud'),
-                          child: top(compact: compact),
-                        )
-                      : const SizedBox.shrink(
-                          key: ValueKey<String>('player-top-empty'),
-                        ),
+                    ),
+                  ),
                 ),
               ),
               if (p.failed)
@@ -401,34 +462,42 @@ class _PlayerStageState extends State<_PlayerStage> {
                   left: compact ? 10 : 18,
                   right: compact ? 10 : 18,
                   bottom: compact ? 4 : 6,
-                  child: AnimatedSwitcher(
-                    duration: hudDuration,
-                    reverseDuration: GemiNekoMotion.resolve(
-                      context,
-                      const Duration(milliseconds: 90),
-                    ),
-                    switchInCurve: GemiNekoMotion.smoothOut,
-                    switchOutCurve: Curves.easeInCubic,
-                    transitionBuilder:
-                        (Widget child, Animation<double> animation) =>
-                            FadeTransition(
-                              opacity: animation,
-                              child: SlideTransition(
-                                position: Tween<Offset>(
-                                  begin: const Offset(0, 0.22),
-                                  end: Offset.zero,
-                                ).animate(animation),
-                                child: child,
+                  child: ExcludeFocus(
+                    excluding: !hud,
+                    child: IgnorePointer(
+                      ignoring: !hud,
+                      child: AnimatedSwitcher(
+                        duration: hudDuration,
+                        reverseDuration: GemiNekoMotion.resolve(
+                          context,
+                          const Duration(milliseconds: 90),
+                        ),
+                        switchInCurve: GemiNekoMotion.smoothOut,
+                        switchOutCurve: Curves.easeInCubic,
+                        transitionBuilder:
+                            (Widget child, Animation<double> animation) =>
+                                FadeTransition(
+                                  opacity: animation,
+                                  child: SlideTransition(
+                                    position: Tween<Offset>(
+                                      begin: const Offset(0, 0.22),
+                                      end: Offset.zero,
+                                    ).animate(animation),
+                                    child: child,
+                                  ),
+                                ),
+                        child: hud
+                            ? KeyedSubtree(
+                                key: const ValueKey<String>(
+                                  'player-bottom-hud',
+                                ),
+                                child: bottom(compact: compact),
+                              )
+                            : const SizedBox.shrink(
+                                key: ValueKey<String>('player-bottom-empty'),
                               ),
-                            ),
-                    child: hud
-                        ? KeyedSubtree(
-                            key: const ValueKey<String>('player-bottom-hud'),
-                            child: bottom(compact: compact),
-                          )
-                        : const SizedBox.shrink(
-                            key: ValueKey<String>('player-bottom-empty'),
-                          ),
+                      ),
+                    ),
                   ),
                 ),
                 if (widget.skip > 0 && !p.locked)
@@ -481,6 +550,12 @@ class _PlayerStageState extends State<_PlayerStage> {
                       valueListenable: _gestureFeedback,
                       builder: (_, _GestureFeedback? feedback, _) {
                         if (feedback == null) return const SizedBox.shrink();
+                        if (feedback.forward != null) {
+                          return _SeekRipple(
+                            key: ObjectKey(feedback),
+                            feedback: feedback,
+                          );
+                        }
                         return capsule(
                           feedback.label,
                           icon: feedback.icon,
@@ -495,6 +570,19 @@ class _PlayerStageState extends State<_PlayerStage> {
           );
         },
       ),
+    );
+    return MouseRegion(
+      cursor: !hud && _activelyPlaying && interactive && !p.drawerOpen
+          ? SystemMouseCursors.none
+          : MouseCursor.defer,
+      onHover: (_) {
+        if (interactive &&
+            !p.drawerOpen &&
+            ModalRoute.of(context)?.isCurrent != false) {
+          wake();
+        }
+      },
+      child: stage,
     );
   }
 
@@ -527,6 +615,20 @@ class _PlayerStageState extends State<_PlayerStage> {
               ),
             ),
           ),
+          if (p.fullscreen && !p.locked)
+            IconButton(
+              visualDensity: density,
+              tooltip: '选集与换源',
+              onPressed: () {
+                if (!p.locked && p.fullscreen) {
+                  Scaffold.of(context).openEndDrawer();
+                }
+              },
+              icon: const Icon(
+                Icons.playlist_play_rounded,
+                color: Colors.white,
+              ),
+            ),
           if (!p.failed) ...[
             IconButton(
               visualDensity: density,
@@ -591,10 +693,18 @@ class _PlayerStageState extends State<_PlayerStage> {
                         : pos.inMilliseconds / duration.inMilliseconds,
                     duration: duration,
                     isPlaying: _activelyPlaying && visible && !p.locked,
-                    onChanged: (v) => _seekPreview.value = duration * v,
-                    onChangeEnd: (v) {
+                    onChanged: (v) {
+                      _barDragContext ??= (p.generation, p.episode);
+                      if (_barDragContext != (p.generation, p.episode)) return;
                       _seekPreview.value = duration * v;
-                      finishGesture();
+                    },
+                    onChangeEnd: (v) {
+                      final bool valid =
+                          _barDragContext == null ||
+                          _barDragContext == (p.generation, p.episode);
+                      _barDragContext = null;
+                      if (valid) _seekPreview.value = duration * v;
+                      finishGesture(commit: valid);
                     },
                   ),
                 ),
@@ -612,6 +722,16 @@ class _PlayerStageState extends State<_PlayerStage> {
                         size: compact ? 26 : 30,
                       ),
                     ),
+                    if (p.hasNext)
+                      IconButton(
+                        visualDensity: VisualDensity.compact,
+                        tooltip: '下一集',
+                        onPressed: p.nextEpisode,
+                        icon: const Icon(
+                          Icons.skip_next_rounded,
+                          color: Colors.white,
+                        ),
+                      ),
                     Expanded(
                       child: Align(
                         alignment: Alignment.centerLeft,
@@ -751,4 +871,80 @@ class _PlayerStageState extends State<_PlayerStage> {
       ),
     ),
   );
+}
+
+class _SeekRipple extends StatelessWidget {
+  const _SeekRipple({super.key, required this.feedback});
+  final _GestureFeedback feedback;
+
+  @override
+  Widget build(BuildContext context) {
+    final forward = feedback.forward!;
+    final reduced = GemiNekoMotion.reduced(context);
+    return Align(
+      alignment: forward ? Alignment.centerRight : Alignment.centerLeft,
+      child: FractionallySizedBox(
+        widthFactor: .5,
+        heightFactor: 1,
+        child: TweenAnimationBuilder<double>(
+          tween: Tween(begin: 0, end: 1),
+          duration: const Duration(milliseconds: 850),
+          builder: (_, t, child) => Opacity(
+            opacity: reduced ? 1 : ((1 - t) * 4).clamp(0, 1),
+            child: CustomPaint(
+              painter: _ArcLight(
+                forward,
+                reduced ? 1 : Curves.easeOut.transform(t),
+              ),
+              child: child,
+            ),
+          ),
+          child: Column(
+            mainAxisAlignment: MainAxisAlignment.center,
+            children: [
+              Icon(feedback.icon, size: 32, color: Colors.white),
+              Text(
+                feedback.label,
+                style: const TextStyle(
+                  color: Colors.white,
+                  fontWeight: FontWeight.bold,
+                  shadows: [Shadow(blurRadius: 6, color: Colors.black87)],
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _ArcLight extends CustomPainter {
+  const _ArcLight(this.forward, this.progress);
+  final bool forward;
+  final double progress;
+  @override
+  void paint(Canvas canvas, Size size) {
+    final center = Offset(forward ? size.width : 0, size.height / 2);
+    final radius = size.width * (.68 + .32 * progress);
+    canvas.clipRect(Offset.zero & size);
+    canvas.drawCircle(
+      center,
+      radius,
+      Paint()
+        ..shader = const RadialGradient(
+          colors: [
+            Colors.black45,
+            Colors.black26,
+            Colors.white24,
+            Colors.transparent,
+          ],
+          stops: [0, .76, .95, 1],
+        ).createShader(Rect.fromCircle(center: center, radius: radius)),
+    );
+  }
+
+  @override
+  bool shouldRepaint(_ArcLight old) =>
+      progress != old.progress || forward != old.forward;
 }

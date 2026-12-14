@@ -9,6 +9,7 @@ import 'package:material_ui/material_ui.dart';
 import '../../app/motion.dart';
 import '../../app/theme.dart';
 import '../../protocols/maccms/maccms_client.dart';
+import '../theme/cover_palette.dart';
 import 'catalog.dart';
 
 /// 每段默认展示的剧集/章节数。
@@ -37,6 +38,34 @@ int detailRangeChunkForIndex(
   return (start, end);
 }
 
+class DetailPoster extends StatelessWidget {
+  const DetailPoster({super.key, required this.child});
+  final Widget child;
+  @override
+  Widget build(BuildContext context) {
+    final ambient = CoverAmbientScope.colorOf(context);
+    return DecoratedBox(
+      decoration: BoxDecoration(
+        borderRadius: BorderRadius.circular(18),
+        boxShadow: [
+          if (ambient != null)
+            BoxShadow(
+              color: ambient.withValues(alpha: .30),
+              blurRadius: 28,
+              offset: const Offset(0, 8),
+            ),
+          BoxShadow(
+            color: Colors.black.withValues(alpha: .28),
+            blurRadius: 20,
+            offset: const Offset(0, 10),
+          ),
+        ],
+      ),
+      child: child,
+    );
+  }
+}
+
 /// 沉浸详情页固定顶栏 + 全出血 Backdrop 头图（滚动收起时自动显现片名与实色背板）。
 class DetailBackdropSliverAppBar extends StatelessWidget {
   const DetailBackdropSliverAppBar({
@@ -63,9 +92,8 @@ class DetailBackdropSliverAppBar extends StatelessWidget {
     final GemiNekoSemanticColors gemi = context.gemiColors;
     final bool isDark = Theme.of(context).brightness == Brightness.dark;
     final bool wide = MediaQuery.sizeOf(context).width >= 840;
-    final bool hasBackdrop = MacCmsClient.sanitizeHttpUrl(
-      backdropUrl,
-    ).isNotEmpty;
+    final bool hasBackdrop = MacCmsClient.sanitizeHttpUrl(backdropUrl)
+        .isNotEmpty;
 
     final Widget backButton = Padding(
       padding: const EdgeInsets.all(8),
@@ -143,14 +171,33 @@ class DetailBackdropSliverAppBar extends StatelessWidget {
             );
           }
 
+          // 保持展开时的构图，只裁剪可见窗口，避免折叠时图片跟着改变宽高比。
+          final reduced = GemiNekoMotion.reduced(context);
+          final stretch = (constraints.maxHeight - maxExtent).clamp(
+            0.0,
+            double.infinity,
+          );
+          final offset = reduced
+              ? 0.0
+              : (maxExtent - minExtent) * collapseT * .35;
           return Stack(
             fit: StackFit.expand,
+            clipBehavior: Clip.hardEdge,
             children: [
-              Positioned.fill(
+              Positioned(
+                left: 0,
+                right: 0,
+                top: -offset,
+                height: maxExtent + stretch,
                 child: ClipRect(
                   child: Opacity(
                     opacity: (1.0 - collapseT * 0.72).clamp(0.0, 1.0),
-                    child: backdropImage,
+                    child: Transform.scale(
+                      scale: reduced
+                          ? 1
+                          : 1 + (stretch / maxExtent * .35).clamp(0, .18),
+                      child: backdropImage,
+                    ),
                   ),
                 ),
               ),
