@@ -989,7 +989,7 @@ void main() {
     await tap(tester, find.byTooltip('关闭搜索'));
     c.read(importedSourcesProvider.notifier).importSites([site]);
     await tester.pumpAndSettle();
-    await tap(tester, find.widgetWithText(ChoiceChip, '周二'));
+    await tap(tester, find.text('周二'));
     await tap(tester, find.byTooltip('刷新时刻表'));
     expect(find.textContaining('上次缓存'), findsOneWidget);
     await tap(tester, find.text('星河2'));
@@ -1834,7 +1834,8 @@ void main() {
       },
     );
     await configureTmdb(tester, c);
-    expect(find.text('TMDB 影片库'), findsOneWidget);
+    expect(find.text('TMDB 影片库'), findsNothing);
+    expect(find.text('本周热门'), findsOneWidget);
     await tap(tester, find.text('云端'));
     expect(find.text('尚未导入外部片源'), findsOneWidget);
     await tap(tester, find.byTooltip('关闭搜索'));
@@ -1916,10 +1917,12 @@ void main() {
       ..setMetadataProxyUrl(proxy)
       ..toggleProxySplit(true);
     await configureTmdb(tester, c);
-    expect(find.text('TMDB 影片库'), findsOneWidget);
+    expect(find.text('TMDB 影片库'), findsNothing);
+    expect(find.byType(ChoiceChip), findsNothing);
     expect(find.text('星光电影'), findsOneWidget);
     expect(find.text('★ 8.4'), findsOneWidget);
     expect(find.text('科幻 · 2025'), findsOneWidget);
+    expect(find.text('2025'), findsNothing);
     // 显示封面与低分辨率取色都必须使用指定的元数据代理。
     expect(images.map((request) => request.uri.path), [
       '/t/p/w500/mock-cover.png',
@@ -1948,6 +1951,7 @@ void main() {
     expect(calls.last.uri.path, '/3/tv/on_the_air');
     await tap(tester, find.text('高分口碑'));
     expect(calls.last.uri.path, '/3/tv/top_rated');
+    await tap(tester, find.byKey(const Key('tmdb-genre-trigger')));
     await tap(tester, find.text('科幻'));
     expect(calls.last.uri.path, '/3/discover/tv');
     expect(calls.last.uri.queryParameters['with_genres'], '7');

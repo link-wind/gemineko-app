@@ -1,5 +1,7 @@
 import 'package:dio/dio.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:forui/forui.dart';
 import 'package:go_router/go_router.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -37,10 +39,11 @@ class Cover extends ConsumerWidget {
   const Cover(
     this.url, {
     super.key,
-    this.radius = 18,
+    this.radius = 10,
     this.cacheWidth = 480,
     this.aspectRatio = 2 / 3,
-    this.placeholderIcon = Icons.movie_filter_outlined,
+    this.placeholderIcon = FLucideIcons.film,
+    this.innerBorder = true,
     this.dio,
     this.proxyKey,
     this.headers = const <String, String>{},
@@ -51,6 +54,7 @@ class Cover extends ConsumerWidget {
   final int cacheWidth;
   final double aspectRatio;
   final IconData placeholderIcon;
+  final bool innerBorder;
   final Dio? dio;
   final String? proxyKey;
   final Map<String, String> headers;
@@ -58,13 +62,27 @@ class Cover extends ConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final bool reduced = MediaQuery.disableAnimationsOf(context);
-    final Widget placeholder = ColoredBox(
-      color: context.gemiColors.subtleSurface,
+    final bool isDark = Theme.of(context).brightness == Brightness.dark;
+    final GemiNekoSemanticColors gemi = context.gemiColors;
+    final Widget placeholder = DecoratedBox(
+      decoration: BoxDecoration(
+        color: gemi.subtleSurface,
+        gradient: gemi.isOled
+            ? null
+            : LinearGradient(
+                begin: Alignment.topCenter,
+                end: Alignment.bottomCenter,
+                colors: <Color>[
+                  gemi.subtleSurface,
+                  gemi.elevatedSurface,
+                ],
+              ),
+      ),
       child: Center(
         child: Icon(
           placeholderIcon,
-          size: radius <= 12 ? 20 : 32,
-          color: context.gemiColors.readableAccent.withValues(alpha: 0.72),
+          size: radius <= 10 ? 22 : 28,
+          color: gemi.mutedText.withValues(alpha: 0.52),
         ),
       ),
     );
@@ -149,15 +167,34 @@ class Cover extends ConsumerWidget {
       );
     }
 
-    return ClipRRect(
+    final Widget clipped = ClipRRect(
       borderRadius: BorderRadius.circular(radius),
       child: AspectRatio(aspectRatio: aspectRatio, child: buildImage()),
+    );
+    if (!innerBorder || radius <= 0) {
+      return clipped;
+    }
+    return DecoratedBox(
+      position: DecorationPosition.foreground,
+      decoration: BoxDecoration(
+        borderRadius: BorderRadius.circular(radius),
+        border: Border.all(
+          color: isDark
+              ? Colors.white.withValues(alpha: 0.11)
+              : const Color(0xFF09090B).withValues(alpha: 0.08),
+          width: 0.6,
+        ),
+      ),
+      child: clipped,
     );
   }
 }
 
-/// 全频道统一海报卡片（2:3 海报 + 可选角标 + 2 行完整片名 + 按压缩放与桌面悬停反馈）。
-class MediaPosterCard extends StatelessWidget {
+/// 影院海报卡片（Apple TV+ / Infuse 质感）：
+/// - 紧致 `10px` 圆角 + `0.6px` 内高光描边；
+/// - 悬停/按压仅轻浮缩放海报画面本身，下方片名与元数据纹丝不动，始终锐利清晰；
+/// - 支持单个右上徽标或右下极简暗角评分，杜绝双角标贴纸杂乱感。
+class MediaPosterCard extends StatefulWidget {
   const MediaPosterCard({
     super.key,
     required this.title,
@@ -165,9 +202,10 @@ class MediaPosterCard extends StatelessWidget {
     required this.onTap,
     this.subtitle = '',
     this.badge = '',
+    this.bottomBadge = '',
     this.badgeIcon,
     this.badgeAccent = false,
-    this.placeholderIcon = Icons.movie_filter_outlined,
+    this.placeholderIcon = FLucideIcons.film,
     this.dio,
     this.proxyKey,
     this.headers = const <String, String>{},
@@ -179,6 +217,7 @@ class MediaPosterCard extends StatelessWidget {
   final String coverUrl;
   final String subtitle;
   final String badge;
+  final String bottomBadge;
   final IconData? badgeIcon;
   final bool badgeAccent;
   final IconData placeholderIcon;
@@ -190,62 +229,179 @@ class MediaPosterCard extends StatelessWidget {
   final VoidCallback onTap;
 
   @override
-  Widget build(BuildContext context) {
-    final Widget coverWidget = Cover(
-      coverUrl,
-      placeholderIcon: placeholderIcon,
-      dio: dio,
-      proxyKey: proxyKey,
-      headers: headers,
-    );
-    final Widget framedCover = heroTag == null
-        ? coverWidget
-        : Hero(tag: heroTag!, child: coverWidget);
+  State<MediaPosterCard> createState() => _MediaPosterCardState();
+}
 
-    return GemiInteractiveSurface(
-      borderRadius: 18,
-      onTap: onTap,
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Stack(
-            children: [
-              framedCover,
-              if (coverOverlay != null) Positioned.fill(child: coverOverlay!),
-              if (badge.isNotEmpty)
-                Positioned(
-                  top: 8,
-                  right: 8,
-                  left: 8,
-                  child: Align(
-                    alignment: Alignment.topRight,
-                    child: GemiMediaBadge(
-                      badge,
-                      icon: badgeIcon,
-                      accent: badgeAccent,
-                    ),
+class _MediaPosterCardState extends State<MediaPosterCard> {
+  bool _hovered = false;
+  bool _pressed = false;
+
+  @override
+  Widget build(BuildContext context) {
+    final bool reduced = MediaQuery.disableAnimationsOf(context);
+    final bool isDark = Theme.of(context).brightness == Brightness.dark;
+    final bool isOled = context.gemiColors.isOled;
+    final double scale = reduced
+        ? 1.0
+        : _pressed
+        ? 0.972
+        : _hovered
+        ? 1.028
+        : 1.0;
+
+    final Widget coverWidget = Cover(
+      widget.coverUrl,
+      radius: 10,
+      placeholderIcon: widget.placeholderIcon,
+      dio: widget.dio,
+      proxyKey: widget.proxyKey,
+      headers: widget.headers,
+    );
+    final Widget framedCover = widget.heroTag == null
+        ? coverWidget
+        : Hero(tag: widget.heroTag!, child: coverWidget);
+
+    final Widget posterBody = Stack(
+      children: <Widget>[
+        framedCover,
+        if (widget.coverOverlay != null)
+          Positioned.fill(child: widget.coverOverlay!),
+        if (widget.bottomBadge.isNotEmpty)
+          Positioned(
+            right: 6,
+            bottom: 6,
+            child: DecoratedBox(
+              decoration: BoxDecoration(
+                color: isOled
+                    ? const Color(0xEB000000)
+                    : const Color(0xCC09090B),
+                borderRadius: BorderRadius.circular(6),
+                border: Border.all(
+                  color: Colors.white.withValues(alpha: 0.14),
+                  width: 0.5,
+                ),
+              ),
+              child: Padding(
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 6,
+                  vertical: 2.5,
+                ),
+                child: Text(
+                  widget.bottomBadge,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(
+                    color: Colors.white,
+                    fontSize: 11,
+                    height: 1.15,
+                    fontWeight: FontWeight.w600,
+                    letterSpacing: 0.1,
+                    fontFeatures: <FontFeature>[
+                      FontFeature.tabularFigures(),
+                    ],
                   ),
                 ),
+              ),
+            ),
+          ),
+        if (widget.badge.isNotEmpty)
+          Positioned(
+            top: 7,
+            right: 7,
+            left: 7,
+            child: Align(
+              alignment: Alignment.topRight,
+              child: GemiMediaBadge(
+                widget.badge,
+                icon: widget.badgeIcon,
+                accent: widget.badgeAccent,
+              ),
+            ),
+          ),
+      ],
+    );
+
+    final List<BoxShadow>? posterShadows = isOled
+        ? null
+        : _hovered
+        ? <BoxShadow>[
+            BoxShadow(
+              color: Colors.black.withValues(alpha: isDark ? 0.36 : 0.18),
+              blurRadius: 18,
+              offset: const Offset(0, 8),
+            ),
+          ]
+        : (isDark
+              ? null
+              : const <BoxShadow>[
+                  BoxShadow(
+                    color: Color(0x1409090B),
+                    blurRadius: 10,
+                    offset: Offset(0, 3),
+                  ),
+                ]);
+
+    return MouseRegion(
+      cursor: SystemMouseCursors.click,
+      onEnter: (_) => setState(() => _hovered = true),
+      onExit: (_) => setState(() {
+        _hovered = false;
+        _pressed = false;
+      }),
+      child: Material(
+        type: MaterialType.transparency,
+        child: InkWell(
+          borderRadius: BorderRadius.circular(10),
+          hoverColor: Colors.transparent,
+          onTap: () {
+            HapticFeedback.selectionClick();
+            widget.onTap();
+          },
+          onHighlightChanged: (bool v) {
+            if (_pressed != v) setState(() => _pressed = v);
+          },
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: <Widget>[
+              // 仅海报画面随悬停/按压浮起缩放，标题与元数据纹丝不动保持绝对锐利。
+              AnimatedScale(
+                scale: scale,
+                duration: reduced ? Duration.zero : GemiNekoMotion.fast,
+                curve: _pressed
+                    ? GemiNekoMotion.smoothOut
+                    : GemiNekoMotion.springOvershoot,
+                child: AnimatedContainer(
+                  duration: reduced ? Duration.zero : GemiNekoMotion.fast,
+                  curve: GemiNekoMotion.smoothOut,
+                  decoration: BoxDecoration(
+                    borderRadius: BorderRadius.circular(10),
+                    boxShadow: posterShadows,
+                  ),
+                  child: posterBody,
+                ),
+              ),
+              const SizedBox(height: 8),
+              Text(
+                widget.title,
+                maxLines: 2,
+                overflow: TextOverflow.ellipsis,
+                style: Theme.of(context).textTheme.titleSmall?.copyWith(
+                  height: 1.25,
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
+              if (widget.subtitle.isNotEmpty) ...[
+                const SizedBox(height: 2),
+                Text(
+                  widget.subtitle,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: Theme.of(context).textTheme.bodySmall,
+                ),
+              ],
             ],
           ),
-          const SizedBox(height: 7),
-          Text(
-            title,
-            maxLines: 2,
-            overflow: TextOverflow.ellipsis,
-            style: Theme.of(context).textTheme.titleSmall
-                ?.copyWith(height: 1.24, fontWeight: FontWeight.w700),
-          ),
-          if (subtitle.isNotEmpty) ...[
-            const SizedBox(height: 2),
-            Text(
-              subtitle,
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              style: Theme.of(context).textTheme.bodySmall,
-            ),
-          ],
-        ],
+        ),
       ),
     );
   }
@@ -295,13 +451,13 @@ class AdaptivePosterGrid extends StatelessWidget {
     return SliverLayoutBuilder(
       builder: (context, constraints) {
         final double extent = constraints.crossAxisExtent;
-        final int columns = (extent / 155).round().clamp(2, 8);
-        final double width = (extent - (columns - 1) * 12) / columns;
+        final int columns = (extent / 160).round().clamp(2, 7);
+        final double width = (extent - (columns - 1) * 14) / columns;
         return SliverGrid.builder(
           gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
             crossAxisCount: columns,
-            crossAxisSpacing: 12,
-            mainAxisSpacing: 16,
+            crossAxisSpacing: 14,
+            mainAxisSpacing: 20,
             mainAxisExtent: width * 1.5 + 64 * textScale,
           ),
           itemCount: itemCount,
@@ -505,89 +661,140 @@ class ContinueWatchingCard extends ConsumerWidget {
     final coverNet = manga
         ? resolveMangaCoverTransport(ref, row.sourceKey)
         : (dio: null, proxyKey: null, headers: const <String, String>{});
+    final GemiNekoSemanticColors gemi = context.gemiColors;
+    final bool isOled = gemi.isOled;
+    const Color progressTrack = Color(0xE609090B);
+    final Color worstTrackBg = GemiNekoTheme.alphaComposite(
+      progressTrack,
+      Colors.white,
+    );
+    final Color progressFill =
+        GemiNekoTheme.contrastRatio(gemi.accent, worstTrackBg) >= 3.5
+        ? gemi.accent
+        : Colors.white;
     return GemiInteractiveSurface(
+      borderRadius: 12,
       onTap: () => row._resume(context, manga),
-      child: ClipRRect(
-        borderRadius: BorderRadius.circular(18),
-        child: Stack(
-          fit: StackFit.expand,
-          children: [
-            Cover(
-              row.coverUrl,
-              radius: 0,
-              aspectRatio: 16 / 9,
-              dio: coverNet.dio,
-              proxyKey: coverNet.proxyKey,
-              headers: coverNet.headers,
-              placeholderIcon: manga
-                  ? Icons.menu_book_outlined
-                  : Icons.movie_filter_outlined,
-            ),
-            const DecoratedBox(
-              decoration: BoxDecoration(
-                gradient: LinearGradient(
-                  begin: Alignment.topCenter,
-                  end: Alignment.bottomCenter,
-                  colors: [
-                    Color(0x18000000),
-                    Color(0x52000000),
-                    Color(0xF0090C12),
-                  ],
-                  stops: [0, 0.36, 1],
-                ),
+      child: DecoratedBox(
+        position: DecorationPosition.foreground,
+        decoration: BoxDecoration(
+          borderRadius: BorderRadius.circular(12),
+          border: Border.all(
+            color: Colors.white.withValues(alpha: 0.12),
+            width: 0.6,
+          ),
+        ),
+        child: ClipRRect(
+          borderRadius: BorderRadius.circular(12),
+          child: Stack(
+            fit: StackFit.expand,
+            children: [
+              Cover(
+                row.coverUrl,
+                radius: 0,
+                innerBorder: false,
+                aspectRatio: 16 / 9,
+                dio: coverNet.dio,
+                proxyKey: coverNet.proxyKey,
+                headers: coverNet.headers,
+                placeholderIcon: manga
+                    ? FLucideIcons.bookOpen
+                    : FLucideIcons.film,
               ),
-            ),
-            Positioned(
-              right: 10,
-              top: 10,
-              child: CircleAvatar(
-                radius: 15,
-                backgroundColor: Colors.black54,
-                child: Icon(
-                  manga ? Icons.menu_book_rounded : Icons.play_arrow_rounded,
-                  size: 19,
-                  color: Colors.white,
-                ),
-              ),
-            ),
-            Positioned(
-              left: 14,
-              right: 14,
-              bottom: 12,
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(
-                    row.title,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: Theme.of(context).textTheme.titleMedium?.copyWith(
-                      color: Colors.white,
-                      fontWeight: FontWeight.w800,
+              if (!isOled)
+                const DecoratedBox(
+                  decoration: BoxDecoration(
+                    gradient: LinearGradient(
+                      begin: Alignment.topCenter,
+                      end: Alignment.bottomCenter,
+                      colors: [
+                        Color(0x14000000),
+                        Color(0x38000000),
+                        Color(0xBA09090B),
+                        Color(0xF209090B),
+                      ],
+                      stops: [0.0, 0.28, 0.48, 1.0],
                     ),
                   ),
-                  Text(
-                    row._description(manga),
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: Theme.of(context).textTheme.bodySmall
-                        ?.copyWith(color: Colors.white),
+                ),
+              Positioned(
+                right: 10,
+                top: 10,
+                child: Container(
+                  width: 30,
+                  height: 30,
+                  decoration: BoxDecoration(
+                    shape: BoxShape.circle,
+                    color: isOled
+                        ? const Color(0xE0000000)
+                        : const Color(0x9909090B),
+                    border: Border.all(
+                      color: Colors.white.withValues(alpha: 0.22),
+                      width: 0.6,
+                    ),
                   ),
-                ],
+                  child: Icon(
+                    manga ? FLucideIcons.bookOpen : FLucideIcons.play,
+                    size: 14,
+                    color: Colors.white,
+                  ),
+                ),
               ),
-            ),
-            Positioned(
-              left: 0,
-              right: 0,
-              bottom: 0,
-              child: LinearProgressIndicator(
-                minHeight: 3.5,
-                value: row.fraction,
-                color: context.gemiColors.accent,
-                backgroundColor: Colors.black54,
+              Positioned(
+                left: 0,
+                right: 0,
+                bottom: 3,
+                child: ColoredBox(
+                  color: isOled
+                      ? const Color(0xE0000000)
+                      : Colors.transparent,
+                  child: Padding(
+                    padding: const EdgeInsets.fromLTRB(12, 8, 12, 9),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Text(
+                          row.title,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: Theme.of(context).textTheme.titleSmall
+                              ?.copyWith(
+                                color: Colors.white,
+                                fontWeight: FontWeight.w600,
+                              ),
+                        ),
+                        const SizedBox(height: 2),
+                        Text(
+                          row._description(manga),
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: Theme.of(context).textTheme.bodySmall
+                              ?.copyWith(
+                                color: Colors.white.withValues(alpha: 0.88),
+                                fontFeatures: const <FontFeature>[
+                                  FontFeature.tabularFigures(),
+                                ],
+                              ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
               ),
-            ),
-          ],
+              Positioned(
+                left: 0,
+                right: 0,
+                bottom: 0,
+                child: LinearProgressIndicator(
+                  minHeight: 3,
+                  value: row.fraction,
+                  color: progressFill,
+                  backgroundColor: progressTrack,
+                ),
+              ),
+            ],
+          ),
         ),
       ),
     );

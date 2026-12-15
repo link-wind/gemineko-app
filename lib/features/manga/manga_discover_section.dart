@@ -3,6 +3,7 @@ library;
 
 import 'package:dio/dio.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:forui/forui.dart';
 import 'package:go_router/go_router.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -121,8 +122,8 @@ class _MangaDiscoverSectionState extends ConsumerState<MangaDiscoverSection> {
               mainAxisSize: MainAxisSize.min,
               children: [
                 Icon(
-                  Icons.auto_stories_outlined,
-                  size: 56,
+                  FLucideIcons.bookOpen,
+                  size: 48,
                   color: context.gemiColors.readableAccent,
                 ),
                 const SizedBox(height: 14),
@@ -141,7 +142,7 @@ class _MangaDiscoverSectionState extends ConsumerState<MangaDiscoverSection> {
                   children: [
                     SquishPlayButton(
                       '导入漫画规则源',
-                      icon: Icons.add_rounded,
+                      icon: FLucideIcons.plus,
                       onPressed: () => showSourceImportSheet(context),
                     ),
                     OutlinedButton.icon(
@@ -149,7 +150,7 @@ class _MangaDiscoverSectionState extends ConsumerState<MangaDiscoverSection> {
                         '/manga/read',
                         extra: const MangaReaderLaunchArgs.demo(),
                       ),
-                      icon: const Icon(Icons.menu_book_rounded),
+                      icon: const Icon(FLucideIcons.bookOpen, size: 16),
                       label: const Text('体验漫画阅读器'),
                     ),
                   ],
@@ -200,12 +201,12 @@ class _MangaDiscoverSectionState extends ConsumerState<MangaDiscoverSection> {
                         IconButton(
                           tooltip: '刷新热门漫画',
                           onPressed: () => setState(() => _rankRefresh++),
-                          icon: const Icon(Icons.refresh_rounded, size: 20),
+                          icon: const Icon(FLucideIcons.refreshCw, size: 17),
                         ),
                       IconButton(
                         tooltip: '导入漫画源',
                         onPressed: () => showSourceImportSheet(context),
-                        icon: const Icon(Icons.add_circle_outline),
+                        icon: const Icon(FLucideIcons.plus, size: 18),
                       ),
                     ],
                   ),
@@ -231,7 +232,7 @@ class _MangaDiscoverSectionState extends ConsumerState<MangaDiscoverSection> {
                               onPressed: () =>
                                   GemiNekoShell.searchOf(context)
                                       .open(domain: SearchDomain.manga),
-                              icon: const Icon(Icons.search_rounded, size: 18),
+                              icon: const Icon(FLucideIcons.search, size: 15),
                               label: const Text('搜漫画'),
                             ),
                           ],
@@ -319,57 +320,75 @@ class _MangaDiscoverSectionState extends ConsumerState<MangaDiscoverSection> {
       final author = item.author.isEmpty ? item.sourceName : item.author;
       if (i < featured) {
         final text = Theme.of(context).textTheme;
+        final GemiNekoSemanticColors gemi = context.gemiColors;
+        final bool isDark = Theme.of(context).brightness == Brightness.dark;
         return GemiInteractiveSurface(
+          borderRadius: 12,
           onTap: open,
           child: DecoratedBox(
             decoration: BoxDecoration(
-              borderRadius: BorderRadius.circular(18),
-              color: context.gemiColors.subtleSurface,
+              borderRadius: BorderRadius.circular(12),
+              color: gemi.elevatedSurface,
+              border: Border.all(color: gemi.glassBorder, width: 0.6),
+              boxShadow: isDark
+                  ? null
+                  : const <BoxShadow>[
+                      BoxShadow(
+                        color: Color(0x0F09090B),
+                        blurRadius: 10,
+                        offset: Offset(0, 3),
+                      ),
+                    ],
             ),
-            child: Row(
-              children: [
-                SizedBox(
-                  width: 92,
-                  child: Hero(
-                    tag: heroTag,
-                    child: Cover(
-                      item.coverUrl,
-                      dio: coverDio,
-                      proxyKey: coverKey,
-                      headers: item.headers,
-                      placeholderIcon: Icons.menu_book_outlined,
+            child: Padding(
+              padding: const EdgeInsets.all(8),
+              child: Row(
+                children: [
+                  SizedBox(
+                    width: 82,
+                    child: Hero(
+                      tag: heroTag,
+                      child: Cover(
+                        item.coverUrl,
+                        radius: 8,
+                        dio: coverDio,
+                        proxyKey: coverKey,
+                        headers: item.headers,
+                        placeholderIcon: FLucideIcons.bookOpen,
+                      ),
                     ),
                   ),
-                ),
-                Expanded(
-                  child: Padding(
-                    padding: const EdgeInsets.symmetric(horizontal: 14),
-                    child: Column(
-                      mainAxisAlignment: MainAxisAlignment.center,
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        const GemiMediaBadge('热门精选', accent: true),
-                        const SizedBox(height: 10),
-                        Text(
-                          item.title,
-                          maxLines: 2,
-                          overflow: TextOverflow.ellipsis,
-                          style: text.titleMedium?.copyWith(
-                            fontWeight: FontWeight.w800,
+                  Expanded(
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(horizontal: 12),
+                      child: Column(
+                        mainAxisAlignment: MainAxisAlignment.center,
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          const GemiMediaBadge('热门精选', accent: true),
+                          const SizedBox(height: 8),
+                          Text(
+                            item.title,
+                            maxLines: 2,
+                            overflow: TextOverflow.ellipsis,
+                            style: text.titleSmall?.copyWith(
+                              fontWeight: FontWeight.w600,
+                              height: 1.25,
+                            ),
                           ),
-                        ),
-                        const SizedBox(height: 4),
-                        Text(
-                          author,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: text.bodySmall,
-                        ),
-                      ],
+                          const SizedBox(height: 4),
+                          Text(
+                            author,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: text.bodySmall,
+                          ),
+                        ],
+                      ),
                     ),
                   ),
-                ),
-              ],
+                ],
+              ),
             ),
           ),
         );
@@ -378,7 +397,7 @@ class _MangaDiscoverSectionState extends ConsumerState<MangaDiscoverSection> {
         title: item.title,
         coverUrl: item.coverUrl,
         subtitle: author,
-        placeholderIcon: Icons.menu_book_outlined,
+        placeholderIcon: FLucideIcons.bookOpen,
         dio: coverDio,
         proxyKey: coverKey,
         headers: item.headers,

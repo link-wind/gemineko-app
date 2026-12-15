@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:ui' show PointerDeviceKind;
 
@@ -806,6 +807,27 @@ void main() {
       expect(find.byTooltip('切换片源'), findsNothing);
       expect(find.byTooltip('导入订阅'), findsNothing);
       expect(find.text('TMDB'), findsNothing);
+      expect(find.text('TMDB 影片库'), findsNothing);
+      expect(find.byType(ChoiceChip), findsNothing);
+      // 第二批验收：全出血 Hero 顶置 y = 0 且宽满屏，位于「继续观看」与无框筛选条上方
+      final Rect heroRect = tester.getRect(
+        find.byKey(const Key('discover-hero-carousel')),
+      );
+      expect(heroRect.top, closeTo(0, 0.5));
+      expect(heroRect.width, closeTo(390, 0.5));
+      expect(
+        heroRect.bottom,
+        lessThanOrEqualTo(tester.getTopLeft(find.text('继续观看')).dy),
+      );
+      // 海报卡片仅缩放海报画面，标题文字不包在 AnimatedScale 内
+      final Finder titleFinder = find.text('画报2');
+      expect(
+        find.ancestor(
+          of: titleFinder,
+          matching: find.byType(AnimatedScale),
+        ),
+        findsNothing,
+      );
       final size = tester.getSize(find.byType(ContinueWatchingCard));
       expect(size.aspectRatio, closeTo(16 / 9, .01));
       expect((390 - 32) / size.width, inInclusiveRange(1.3, 1.4));
@@ -2269,5 +2291,158 @@ void main() {
           (ambientBox.decoration as BoxDecoration).gradient! as RadialGradient;
       expect(grad.colors.first.a, closeTo(0.14, 0.01));
     });
+
+    testWidgets(
+      '第二批审查回归：OLED 有内容零渐变、FPopover Esc 与焦点恢复、切榜占位不跳动及浅色续看进度条对比度',
+      (tester) async {
+        final Completer<void> holdReload = Completer<void>();
+        bool delayNext = false;
+        final container = await launchPage(
+          tester,
+          size: const Size(360, 640),
+          metadata: (RequestOptions r) async {
+            if (r.uri.path.contains('/genre/')) {
+              return jsonBody({
+                'genres': [
+                  {'id': 7, 'name': '科幻'},
+                  {'id': 18, 'name': '剧情'},
+                ],
+              });
+            }
+            if (delayNext) {
+              await holdReload.future;
+            }
+            return jsonBody({
+              'page': 1,
+              'total_pages': 1,
+              'total_results': 3,
+              'results': [
+                {
+                  'id': 1,
+                  'title': '全出血样片',
+                  'overview': '一段用于校验亮图对比度与全出血布局的剧情简介。',
+                  'backdrop_path': '/hero1.png',
+                  'vote_average': 8.6,
+                  'release_date': '2025-05-01',
+                },
+                {
+                  'id': 2,
+                  'title': '海报样片',
+                  'vote_average': 8.4,
+                  'genre_ids': [7],
+                  'release_date': '2025-01-01',
+                },
+              ],
+            });
+          },
+        );
+        container.read(importedSourcesProvider.notifier).importSites([site]);
+        container.read(watchHistoryProvider.notifier).save(row);
+        await LocalSecrets.update(
+          container.read(appDatabaseProvider),
+          tmdbApiKey: DateTime.now().microsecondsSinceEpoch
+              .toRadixString(16)
+              .padLeft(32, 'c'),
+        );
+        container.invalidate(secretsProvider);
+        await tester.pumpAndSettle();
+
+        // 1. 浅色默认极简黑白下，ContinueWatchingCard 进度条自动使用高对比亮色（≥ 3.5:1）
+        container
+            .read(themeConfigProvider.notifier)
+            .setSurfaceMode(GemiNekoSurfaceMode.magazineLight);
+        await tester.pumpAndSettle();
+        final LinearProgressIndicator lightBar = tester
+            .widget<LinearProgressIndicator>(
+              find.descendant(
+                of: find.byType(ContinueWatchingCard),
+                matching: find.byType(LinearProgressIndicator),
+              ),
+            );
+        final Color trackOverWhite = GemiNekoTheme.alphaComposite(
+          lightBar.backgroundColor!,
+          Colors.white,
+        );
+        expect(
+          GemiNekoTheme.contrastRatio(lightBar.color!, trackOverWhite),
+          greaterThanOrEqualTo(3.5),
+        );
+
+        // 2. OLED 纯黑下有 Hero/续看/海报内容时全页零装饰 Gradient
+        container
+            .read(themeConfigProvider.notifier)
+            .setSurfaceMode(GemiNekoSurfaceMode.oledBlack);
+        await tester.pump();
+        final Finder contentGradients = find.byWidgetPredicate(
+          (Widget w) =>
+              w is DecoratedBox &&
+              w.decoration is BoxDecoration &&
+              (w.decoration as BoxDecoration).gradient != null,
+        );
+        expect(
+          find.descendant(
+            of: find.byKey(const Key('discover-hero-carousel')),
+            matching: contentGradients,
+          ),
+          findsNothing,
+        );
+        expect(
+          find.descendant(
+            of: find.byType(ContinueWatchingCard),
+            matching: contentGradients,
+          ),
+          findsNothing,
+        );
+        expect(
+          find.descendant(
+            of: find.byType(MediaPosterCard),
+            matching: contentGradients,
+          ),
+          findsNothing,
+        );
+
+        // 3. 横滑 Hero 不收拢底岛
+        await tester.drag(
+          find.byKey(const Key('discover-hero-carousel')),
+          const Offset(-180, 0),
+        );
+        await tester.pumpAndSettle();
+        expect(find.byKey(const Key('dock-minimized-pill')), findsNothing);
+
+        // 4. FPopover 题材浮层 Esc 关闭并恢复触发器焦点
+        await tester.drag(
+          find.byType(CustomScrollView).first,
+          const Offset(0, -240),
+        );
+        await tester.pumpAndSettle();
+        final Finder genreTrigger = find.byKey(const Key('tmdb-genre-trigger'));
+        await tap(tester, genreTrigger);
+        expect(find.text('选择题材'), findsOneWidget);
+        await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+        await tester.pumpAndSettle();
+        expect(find.text('选择题材'), findsNothing);
+        expect(
+          tester.widget<InkWell>(genreTrigger).focusNode?.hasFocus,
+          isTrue,
+        );
+
+        // 5. 切榜加载期间保留等高 Hero 占位，筛选栏不跳动
+        final double filterYBefore = tester.getTopLeft(find.text('院线热映')).dy;
+        delayNext = true;
+        await tester.tap(find.text('院线热映'));
+        await tester.pump();
+        expect(
+          find.byKey(const Key('discover-hero-placeholder')),
+          findsOneWidget,
+        );
+        expect(
+          tester.getTopLeft(find.text('院线热映')).dy,
+          closeTo(filterYBefore, 1.0),
+        );
+        holdReload.complete();
+        await tester.pumpAndSettle();
+        expect(tester.takeException(), isNull);
+      },
+    );
   });
 }
