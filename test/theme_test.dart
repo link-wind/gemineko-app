@@ -302,6 +302,102 @@ void main() {
           expect(theme.splashFactory, NoSplash.splashFactory);
         }
 
+        // Forui FSwitch 轨道与滑块在全矩阵四态（开/关/禁用开/禁用关）× 双端密度下满足对比度底线
+        for (final bool touch in const <bool>[true, false]) {
+          final FThemeData forui = GemiNekoTheme.buildForui(
+            base.copyWith(surfaceMode: mode),
+            touch: touch,
+            platformBrightness: platform,
+          );
+          final Color onTrack = forui.switchStyle.trackColor.resolve(
+            <FVariant>{FSwitchVariant.selected},
+          );
+          final Color onThumb = forui.switchStyle.thumbColor.resolve(
+            <FVariant>{FSwitchVariant.selected},
+          );
+          final Color offTrack = forui.switchStyle.trackColor.resolve(
+            const <FVariant>{},
+          );
+          final Color offThumb = forui.switchStyle.thumbColor.resolve(
+            const <FVariant>{},
+          );
+          final Color disOnTrack = forui.switchStyle.trackColor.resolve(
+            <FVariant>{FSwitchVariant.selected, FSwitchVariant.disabled},
+          );
+          final Color disOnThumb = forui.switchStyle.thumbColor.resolve(
+            <FVariant>{FSwitchVariant.selected, FSwitchVariant.disabled},
+          );
+          final Color disOffTrack = forui.switchStyle.trackColor.resolve(
+            <FVariant>{FSwitchVariant.disabled},
+          );
+          final Color disOffThumb = forui.switchStyle.thumbColor.resolve(
+            <FVariant>{FSwitchVariant.disabled},
+          );
+          final List<Color> switchBgs = <Color>[
+            semantic.elevatedSurface,
+            if (resolvedDark) const Color(0xFF1A1C24),
+          ];
+          expect(
+            GemiNekoTheme.contrastRatio(onThumb, onTrack),
+            greaterThanOrEqualTo(4.5),
+            reason: '${mode.name}/${platform.name}/$label/$touch FSwitch 开启态滑块对比度不足',
+          );
+          expect(
+            GemiNekoTheme.contrastRatio(onTrack, semantic.elevatedSurface),
+            greaterThanOrEqualTo(4.5),
+            reason: '${mode.name}/${platform.name}/$label/$touch FSwitch 开启态轨道对比度不足',
+          );
+          for (final Color bg in switchBgs) {
+            expect(
+              GemiNekoTheme.contrastRatio(offTrack, bg),
+              greaterThanOrEqualTo(3.0),
+              reason: '${mode.name}/${platform.name}/$label/$touch FSwitch 关闭态轨道对比度不足',
+            );
+            expect(
+              GemiNekoTheme.contrastRatio(disOffTrack, bg),
+              greaterThanOrEqualTo(3.0),
+              reason: '${mode.name}/${platform.name}/$label/$touch FSwitch 禁用关闭轨道对比度不足',
+            );
+            expect(
+              GemiNekoTheme.contrastRatio(disOnTrack, bg),
+              greaterThanOrEqualTo(3.0),
+              reason: '${mode.name}/${platform.name}/$label/$touch FSwitch 禁用开启轨道对比度不足',
+            );
+          }
+          expect(
+            GemiNekoTheme.contrastRatio(offThumb, offTrack),
+            greaterThanOrEqualTo(3.0),
+            reason: '${mode.name}/${platform.name}/$label/$touch FSwitch 关闭态滑块对比度不足',
+          );
+          expect(
+            GemiNekoTheme.contrastRatio(disOffThumb, disOffTrack),
+            greaterThanOrEqualTo(3.0),
+            reason: '${mode.name}/${platform.name}/$label/$touch FSwitch 禁用关闭滑块对比度不足',
+          );
+          expect(
+            GemiNekoTheme.contrastRatio(disOnThumb, disOnTrack),
+            greaterThanOrEqualTo(4.5),
+            reason: '${mode.name}/${platform.name}/$label/$touch FSwitch 禁用开启滑块对比度不足',
+          );
+        }
+
+        // 深色播放器 HUD 进度条在任何应用主题下（含浅色极简黑白与自定义纯黑）相对 #1A1C24 与最亮暗玻璃 ≥ 4.5:1
+        final Color hudWave = GemiNekoTheme.glassActiveAccent(
+          semantic.accent,
+          isDark: true,
+        );
+        for (final Color hudBg in const <Color>[
+          Color(0xFF000000),
+          Color(0xFF1A1C24),
+          Color(0xFF545458),
+        ]) {
+          expect(
+            GemiNekoTheme.contrastRatio(hudWave, hudBg),
+            greaterThanOrEqualTo(4.5),
+            reason: '${mode.name}/${platform.name}/$label HUD 进度条对比度不足',
+          );
+        }
+
         // 磨砂玻璃透镜在极端背底（暗色滚入纯白、浅色滚入纯黑）下的实际合成对比度 ≥ 4.5:1
         final Color glassFg = GemiNekoTheme.glassActiveAccent(
           semantic.accent,

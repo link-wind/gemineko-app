@@ -2,6 +2,7 @@
 library;
 
 import 'package:flutter/services.dart';
+import 'package:forui/forui.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../app/motion.dart';
@@ -14,11 +15,13 @@ class GemiSectionCard extends StatelessWidget {
     required this.children,
     this.padding = const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
     this.showDividers = false,
+    this.dividerIndent = 0,
   });
 
   final List<Widget> children;
   final EdgeInsetsGeometry padding;
   final bool showDividers;
+  final double dividerIndent;
 
   @override
   Widget build(BuildContext context) {
@@ -29,7 +32,12 @@ class GemiSectionCard extends StatelessWidget {
             for (int i = 0; i < children.length; i++) ...[
               children[i],
               if (i < children.length - 1)
-                Divider(height: 1, thickness: 0.5, color: gemi.glassBorder),
+                Divider(
+                  height: 1,
+                  thickness: 0.55,
+                  indent: dividerIndent,
+                  color: gemi.glassBorder,
+                ),
             ],
           ]
         : children;
@@ -284,8 +292,12 @@ class _GemiFilterPillState extends State<GemiFilterPill> {
         ? GemiNekoTheme.contrastForeground(bg)
         : gemi.mutedText;
     final BorderRadius radius = BorderRadius.circular(9);
+    final Color onSurface = Theme.of(context).colorScheme.onSurface;
+    final Color focusRingColor = widget.selected
+        ? (GemiNekoTheme.contrastRatio(onSurface, bg) >= 3.0 ? onSurface : fg)
+        : gemi.readableAccent;
     final BorderSide border = _focused
-        ? BorderSide(color: gemi.readableAccent, width: 1.8)
+        ? BorderSide(color: focusRingColor, width: 1.8)
         : widget.selected
         ? BorderSide.none
         : BorderSide(color: gemi.glassBorder, width: 0.65);
@@ -299,8 +311,8 @@ class _GemiFilterPillState extends State<GemiFilterPill> {
         clipBehavior: Clip.antiAlias,
         child: InkWell(
           borderRadius: radius,
-          focusColor: fg.withValues(alpha: 0.16),
-          hoverColor: fg.withValues(alpha: 0.08),
+          focusColor: fg.withValues(alpha: 0.06),
+          hoverColor: fg.withValues(alpha: 0.06),
           onFocusChange: (bool value) {
             if (value != _focused) setState(() => _focused = value);
           },
@@ -449,5 +461,256 @@ class _GemiActionButtonState extends State<GemiActionButton> {
     return widget.tooltip == null
         ? button
         : Tooltip(message: widget.tooltip!, child: button);
+  }
+}
+
+/// Apple Settings / Forui 风格 28×28 圆角图标徽章（OLED 纯黑下使用实色次级表面与发丝边）。
+class GemiIconBadge extends StatelessWidget {
+  const GemiIconBadge(this.icon, {super.key, this.color});
+
+  final IconData icon;
+  final Color? color;
+
+  @override
+  Widget build(BuildContext context) {
+    final GemiNekoSemanticColors gemi = context.gemiColors;
+    final bool isDark = Theme.of(context).brightness == Brightness.dark;
+    final Color tint = color ?? gemi.readableAccent;
+    final Color bg = gemi.isOled
+        ? gemi.subtleSurface
+        : tint.withValues(alpha: isDark ? 0.16 : 0.11);
+    final Color worstBg = GemiNekoTheme.alphaComposite(bg, gemi.elevatedSurface);
+    final Color iconFg = GemiNekoTheme.contrastRatio(tint, worstBg) >= 4.5
+        ? tint
+        : GemiNekoTheme.contrastForeground(worstBg);
+    return Container(
+      width: 28,
+      height: 28,
+      decoration: BoxDecoration(
+        color: bg,
+        borderRadius: BorderRadius.circular(7.5),
+        border: Border.all(
+          color: gemi.isOled
+              ? gemi.glassBorder
+              : tint.withValues(alpha: isDark ? 0.24 : 0.16),
+          width: 0.55,
+        ),
+      ),
+      alignment: Alignment.center,
+      child: Icon(icon, size: 15, color: iconFg),
+    );
+  }
+}
+
+/// Apple Settings / Forui 风格分组设置行（28×28 图标徽章 + 清晰右侧当前值与指示箭头）。
+class GemiSettingsTile extends StatelessWidget {
+  const GemiSettingsTile({
+    super.key,
+    required this.title,
+    this.subtitle,
+    this.icon,
+    this.iconColor,
+    this.leading,
+    this.detail,
+    this.trailing,
+    this.onTap,
+    this.enabled = true,
+  });
+
+  final String title;
+  final String? subtitle;
+  final IconData? icon;
+  final Color? iconColor;
+  final Widget? leading;
+  final String? detail;
+  final Widget? trailing;
+  final VoidCallback? onTap;
+  final bool enabled;
+
+  @override
+  Widget build(BuildContext context) {
+    final GemiNekoSemanticColors gemi = context.gemiColors;
+    final TextTheme text = Theme.of(context).textTheme;
+    final bool interactive = enabled && onTap != null;
+    final bool isControl = onTap != null || !enabled;
+    final Widget? prefix =
+        leading ?? (icon == null ? null : GemiIconBadge(icon!, color: iconColor));
+    final Widget? suffix =
+        trailing ??
+        (interactive
+            ? Icon(FLucideIcons.chevronRight, size: 16, color: gemi.mutedText)
+            : null);
+    final double detailMaxWidth = (MediaQuery.sizeOf(context).width * 0.32)
+        .clamp(84.0, 132.0);
+
+    final Widget content = Material(
+      type: MaterialType.transparency,
+      child: InkWell(
+        borderRadius: BorderRadius.circular(10),
+        onTap: interactive ? onTap : null,
+        child: Padding(
+          padding: const EdgeInsets.symmetric(vertical: 11),
+          child: Row(
+            crossAxisAlignment: CrossAxisAlignment.center,
+            children: [
+              if (prefix != null) ...[prefix, const SizedBox(width: 12)],
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Text(
+                      title,
+                      style: text.titleSmall?.copyWith(
+                        fontSize: 14.5,
+                        fontWeight: FontWeight.w500,
+                        color: enabled
+                            ? Theme.of(context).colorScheme.onSurface
+                            : gemi.mutedText,
+                      ),
+                    ),
+                    if (subtitle != null && subtitle!.isNotEmpty) ...[
+                      const SizedBox(height: 2),
+                      Text(
+                        subtitle!,
+                        style: text.bodySmall?.copyWith(
+                          fontSize: 12.5,
+                          color: gemi.mutedText,
+                        ),
+                      ),
+                    ],
+                  ],
+                ),
+              ),
+              if (detail != null && detail!.isNotEmpty) ...[
+                const SizedBox(width: 8),
+                Flexible(
+                  flex: 0,
+                  child: ConstrainedBox(
+                    constraints: BoxConstraints(maxWidth: detailMaxWidth),
+                    child: Text(
+                      detail!,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      textAlign: TextAlign.right,
+                      style: text.bodySmall?.copyWith(
+                        fontSize: 13,
+                        color: gemi.mutedText,
+                        fontFeatures: const <FontFeature>[
+                          FontFeature.tabularFigures(),
+                        ],
+                      ),
+                    ),
+                  ),
+                ),
+              ],
+              if (suffix != null) ...[const SizedBox(width: 6), suffix],
+            ],
+          ),
+        ),
+      ),
+    );
+    if (!isControl) return content;
+    return Semantics(button: true, enabled: enabled, child: content);
+  }
+}
+
+/// Forui 原生 [FSwitch] 分组开关行（单一语义与单一键盘焦点，保留开关拖动与整行点击）。
+class GemiSwitchTile extends StatelessWidget {
+  const GemiSwitchTile({
+    super.key,
+    required this.title,
+    this.subtitle,
+    this.icon,
+    this.iconColor,
+    required this.value,
+    required this.onChanged,
+  });
+
+  final String title;
+  final String? subtitle;
+  final IconData? icon;
+  final Color? iconColor;
+  final bool value;
+  final ValueChanged<bool>? onChanged;
+
+  @override
+  Widget build(BuildContext context) {
+    final GemiNekoSemanticColors gemi = context.gemiColors;
+    final bool isDark = Theme.of(context).brightness == Brightness.dark;
+    final TextTheme text = Theme.of(context).textTheme;
+    final bool enabled = onChanged != null;
+    final FSwitchStyle calibratedStyle = GemiNekoTheme.buildSwitchStyle(
+      gemi,
+      isDark: isDark,
+    );
+    return Semantics(
+      container: true,
+      toggled: value,
+      enabled: enabled,
+      label: title,
+      hint: subtitle,
+      child: Material(
+        type: MaterialType.transparency,
+        child: InkWell(
+          borderRadius: BorderRadius.circular(10),
+          onTap: enabled ? () => onChanged!(!value) : null,
+          child: ExcludeSemantics(
+            child: Padding(
+              padding: const EdgeInsets.symmetric(vertical: 10),
+              child: Row(
+                crossAxisAlignment: CrossAxisAlignment.center,
+                children: [
+                  if (icon != null) ...[
+                    GemiIconBadge(icon!, color: iconColor),
+                    const SizedBox(width: 12),
+                  ],
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Text(
+                          title,
+                          style: text.titleSmall?.copyWith(
+                            fontSize: 14.5,
+                            fontWeight: FontWeight.w500,
+                            color: enabled
+                                ? Theme.of(context).colorScheme.onSurface
+                                : gemi.mutedText,
+                          ),
+                        ),
+                        if (subtitle != null && subtitle!.isNotEmpty) ...[
+                          const SizedBox(height: 2),
+                          Text(
+                            subtitle!,
+                            style: text.bodySmall?.copyWith(
+                              fontSize: 12.5,
+                              color: gemi.mutedText,
+                            ),
+                          ),
+                        ],
+                      ],
+                    ),
+                  ),
+                  const SizedBox(width: 12),
+                  ExcludeFocus(
+                    child: IgnorePointer(
+                      ignoring: !enabled,
+                      child: FSwitch(
+                        style: calibratedStyle,
+                        value: value,
+                        enabled: enabled,
+                        onChange: onChanged,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
   }
 }

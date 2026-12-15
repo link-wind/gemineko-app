@@ -325,7 +325,9 @@ class _GlassPanelState extends State<GlassPanel> {
 
     if (opaque) {
       backdropFilter = ui.ImageFilter.blur(sigmaX: 0, sigmaY: 0);
-      veilColor = widget.forceDark
+      veilColor = gemi.isOled
+          ? const Color(0xFF000000)
+          : widget.forceDark
           ? const Color(0xFF1A1C24)
           : gemi.elevatedSurface;
       surfaceGlaze = null;

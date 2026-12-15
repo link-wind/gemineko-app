@@ -661,12 +661,90 @@ class GemiNekoTheme {
       border: gemi.glassBorder,
     );
 
-    return FThemeData(
+    final FThemeData baseForui = FThemeData(
       debugLabel:
           'GemiNeko ${resolvedMode.name} ${touch ? 'Touch' : 'Desktop'}',
       colors: colors,
       touch: touch,
       icons: const FIcons.lucide(),
+    );
+    return baseForui.copyWith(
+      switchStyle: buildSwitchStyle(
+        gemi,
+        isDark: isDark,
+        base: baseForui.switchStyle,
+      ),
+    );
+  }
+
+  /// 生成满足全矩阵 WCAG 对比度（含开启/关闭/禁用四态及暗色实底抽屉）的 Forui [FSwitchStyle]。
+  static FSwitchStyle buildSwitchStyle(
+    GemiNekoSemanticColors gemi, {
+    required bool isDark,
+    FSwitchStyle? base,
+  }) {
+    final Color onTrack = gemi.controlAccent;
+    final Color onThumb = contrastForeground(onTrack);
+    final Color offTrack = isDark
+        ? const Color(0xFF6D6D7A)
+        : const Color(0xFF8A8A94);
+    final Color offThumb = isDark
+        ? const Color(0xFFF4F4F6)
+        : const Color(0xFFFFFFFF);
+    final Color disabledOffTrack = isDark
+        ? const Color(0xFF696976)
+        : const Color(0xFF8C8C96);
+    final Color disabledOffThumb = isDark
+        ? const Color(0xFFDFDFE6)
+        : const Color(0xFFFFFFFF);
+    final List<Color> switchSurfaces = <Color>[
+      gemi.elevatedSurface,
+      if (isDark) const Color(0xFF1A1C24),
+    ];
+    final Color rawDisabledOn =
+        Color.lerp(
+          onTrack,
+          isDark ? const Color(0xFF9E9EAA) : const Color(0xFF52525B),
+          0.32,
+        ) ??
+        onTrack;
+    final Color disabledOnTrack = _resolveContrastColor(
+      preferred: rawDisabledOn,
+      fallback: onTrack,
+      passes: (Color c) => switchSurfaces.every(
+        (Color s) => contrastRatio(c, s) >= 3.0,
+      ),
+    );
+    final Color disabledOnThumb = contrastForeground(disabledOnTrack);
+    final FSwitchStyle fallbackSwitch =
+        base ??
+        (isDark
+            ? FTheme.neutral.dark.touch.switchStyle
+            : FTheme.neutral.light.touch.switchStyle);
+    return FSwitchStyle(
+      focusColor: onTrack,
+      trackColor: FVariants<FSwitchVariantConstraint, FSwitchVariant, Color, Delta>(
+        offTrack,
+        variants: <List<FSwitchVariantConstraint>, Color>{
+          <FSwitchVariantConstraint>[FSwitchVariant.disabled]: disabledOffTrack,
+          <FSwitchVariantConstraint>[FSwitchVariant.selected]: onTrack,
+          <FSwitchVariantConstraint>[
+            FSwitchVariant.selected.and(FSwitchVariant.disabled),
+          ]: disabledOnTrack,
+        },
+      ),
+      thumbColor: FVariants<FSwitchVariantConstraint, FSwitchVariant, Color, Delta>(
+        offThumb,
+        variants: <List<FSwitchVariantConstraint>, Color>{
+          <FSwitchVariantConstraint>[FSwitchVariant.disabled]: disabledOffThumb,
+          <FSwitchVariantConstraint>[FSwitchVariant.selected]: onThumb,
+          <FSwitchVariantConstraint>[
+            FSwitchVariant.selected.and(FSwitchVariant.disabled),
+          ]: disabledOnThumb,
+        },
+      ),
+      leadingLabelStyle: fallbackSwitch.leadingLabelStyle,
+      trailingLabelStyle: fallbackSwitch.trailingLabelStyle,
     );
   }
 

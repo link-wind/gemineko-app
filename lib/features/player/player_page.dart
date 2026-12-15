@@ -4,6 +4,7 @@ import 'dart:math' as math;
 import 'package:dio/dio.dart' show CancelToken;
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:forui/forui.dart';
 import 'package:go_router/go_router.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -923,30 +924,55 @@ class _PlayerPageState extends ConsumerState<PlayerPage>
                           340,
                           MediaQuery.sizeOf(context).width * .82,
                         ),
-                        child: Theme(
-                          data: Theme.of(context).brightness == Brightness.dark
-                              ? Theme.of(context)
-                              : GemiNekoTheme.build(
-                                  ref
-                                      .watch(themeConfigProvider)
-                                      .copyWith(
-                                        surfaceMode:
-                                            GemiNekoSurfaceMode.tintedDark,
-                                      ),
-                                  activeChannel: ref.watch(
-                                    activeChannelProvider,
+                        child: Builder(
+                          builder: (BuildContext drawerCtx) {
+                            final GemiNekoThemeConfig cfg = ref.watch(
+                              themeConfigProvider,
+                            );
+                            final GemiNekoChannel ch = ref.watch(
+                              activeChannelProvider,
+                            );
+                            final bool alreadyDark =
+                                Theme.of(drawerCtx).brightness ==
+                                Brightness.dark;
+                            final GemiNekoThemeConfig darkCfg = alreadyDark
+                                ? cfg
+                                : cfg.copyWith(
+                                    surfaceMode: GemiNekoSurfaceMode.tintedDark,
+                                  );
+                            final bool touch =
+                                MediaQuery.sizeOf(drawerCtx).width < 840;
+                            final ThemeData drawerMat = alreadyDark
+                                ? Theme.of(drawerCtx)
+                                : GemiNekoTheme.build(
+                                    darkCfg,
+                                    activeChannel: ch,
+                                  );
+                            final FThemeData drawerForui =
+                                GemiNekoTheme.buildForui(
+                                  darkCfg,
+                                  activeChannel: ch,
+                                  touch: touch,
+                                );
+                            return Theme(
+                              data: drawerMat,
+                              child: FTheme(
+                                data: drawerForui,
+                                child: GlassPanel(
+                                  forceDark: true,
+                                  radius: 16,
+                                  rimStrength: 0.85,
+                                  child: Material(
+                                    color: Colors.transparent,
+                                    child: Builder(
+                                      builder: (ctx) =>
+                                          panel(ctx, enabled, source, clean),
+                                    ),
                                   ),
                                 ),
-                          child: GlassPanel(
-                            forceDark: true,
-                            child: Material(
-                              color: Colors.transparent,
-                              child: Builder(
-                                builder: (ctx) =>
-                                    panel(ctx, enabled, source, clean),
                               ),
-                            ),
-                          ),
+                            );
+                          },
                         ),
                       ),
                     ),
@@ -1017,7 +1043,7 @@ class _PlayerPageState extends ConsumerState<PlayerPage>
     final episodes = args?.lines[line - 1].episodes;
     final info = stats;
     final TextStyle? heading = Theme.of(context).textTheme.titleMedium
-        ?.copyWith(fontWeight: FontWeight.bold);
+        ?.copyWith(fontWeight: FontWeight.w600);
     final count = episodes?.length ?? 12;
     return CustomScrollView(
       primary: false,
@@ -1033,7 +1059,7 @@ class _PlayerPageState extends ConsumerState<PlayerPage>
                     IconButton(
                       tooltip: '关闭选集',
                       onPressed: back,
-                      icon: const Icon(Icons.close_rounded),
+                      icon: const Icon(FLucideIcons.x, size: 18),
                     ),
                   ],
                 ),
@@ -1064,42 +1090,54 @@ class _PlayerPageState extends ConsumerState<PlayerPage>
                   ],
                 ],
               ),
-              const SizedBox(height: 8),
+              const SizedBox(height: 10),
               if (args != null) ...[
                 if (switching != null) const LinearProgressIndicator(),
-                if (sources.length > 1)
+                if (sources.length > 1) ...[
                   Wrap(
-                    spacing: 8,
+                    spacing: 6,
+                    runSpacing: 6,
                     children: [
                       for (final s in sources.values)
-                        ChoiceChip(
-                          label: Text(s.sourceName),
+                        GemiFilterPill(
+                          label: s.sourceName,
                           selected: s.sourceKey == args.detail.sourceKey,
-                          onSelected: (v) {
-                            if (v) switchSource(s);
+                          onTap: () {
+                            if (s.sourceKey != args.detail.sourceKey) {
+                              switchSource(s);
+                            }
                           },
                         ),
                     ],
                   ),
+                  const SizedBox(height: 8),
+                ],
                 Wrap(
-                  spacing: 8,
+                  spacing: 6,
+                  runSpacing: 6,
                   children: [
                     for (final (i, l) in args.lines.indexed)
-                      ChoiceChip(
-                        label: Text(l.name),
+                      GemiFilterPill(
+                        label: l.name,
                         selected: line == i + 1,
-                        onSelected: (_) => changeLine(i + 1),
+                        onTap: () => changeLine(i + 1),
                       ),
                   ],
                 ),
               ] else
-                SwitchListTile(
-                  contentPadding: EdgeInsets.zero,
-                  title: const Text('模拟流异常'),
+                GemiSwitchTile(
+                  icon: FLucideIcons.triangleAlert,
+                  title: '模拟流异常',
                   value: failed,
                   onChanged: simulate,
                 ),
-              const Divider(),
+              const SizedBox(height: 8),
+              Divider(
+                height: 1,
+                thickness: 0.55,
+                color: context.gemiColors.glassBorder,
+              ),
+              const SizedBox(height: 10),
               Text('选集', style: heading),
               const SizedBox(height: 10),
             ],
@@ -1116,35 +1154,54 @@ class _PlayerPageState extends ConsumerState<PlayerPage>
           count: count,
           episode: episode,
           demo: args == null,
-          itemBuilder: (context, i) => Semantics(
-            selected: episode == i,
-            button: true,
-            child: InkWell(
-              borderRadius: BorderRadius.circular(24),
-              onTap: () => selectEpisode(i),
-              child: AnimatedContainer(
-                duration: GemiNekoMotion.fast,
-                curve: GemiNekoMotion.springOvershoot,
-                alignment: Alignment.center,
-                decoration: BoxDecoration(
-                  color: episode == i
-                      ? context.gemiColors.accent
-                      : context.gemiColors.subtleSurface,
-                  borderRadius: BorderRadius.circular(episode == i ? 13 : 23),
+          itemBuilder: (context, i) {
+            final GemiNekoSemanticColors gemi = context.gemiColors;
+            final bool selectedCell = episode == i;
+            final Color cellBg = selectedCell
+                ? gemi.controlAccent
+                : gemi.subtleSurface;
+            final Color cellFg = selectedCell
+                ? GemiNekoTheme.contrastForeground(cellBg)
+                : Theme.of(context).colorScheme.onSurface;
+            return Semantics(
+              selected: selectedCell,
+              button: true,
+              child: Material(
+                color: cellBg,
+                surfaceTintColor: Colors.transparent,
+                shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(10),
+                  side: selectedCell
+                      ? BorderSide.none
+                      : BorderSide(color: gemi.glassBorder, width: 0.55),
                 ),
-                child: Text(
-                  episodes?[i - 1].title ?? i.toString().padLeft(2, '0'),
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: TextStyle(
-                    color: episode == i
-                        ? context.gemiColors.accentForeground
-                        : null,
+                clipBehavior: Clip.antiAlias,
+                child: InkWell(
+                  borderRadius: BorderRadius.circular(10),
+                  focusColor: cellFg.withValues(alpha: 0.06),
+                  hoverColor: cellFg.withValues(alpha: 0.06),
+                  onTap: () => selectEpisode(i),
+                  child: Center(
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(horizontal: 8),
+                      child: Text(
+                        episodes?[i - 1].title ?? i.toString().padLeft(2, '0'),
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          fontSize: 13,
+                          fontWeight: selectedCell
+                              ? FontWeight.w600
+                              : FontWeight.w500,
+                          color: cellFg,
+                        ),
+                      ),
+                    ),
                   ),
                 ),
               ),
-            ),
-          ),
+            );
+          },
         ),
         if (args == null)
           SliverPadding(
@@ -1152,18 +1209,18 @@ class _PlayerPageState extends ConsumerState<PlayerPage>
             sliver: SliverList.list(
               children: [
                 Text('切换片源', style: heading),
+                const SizedBox(height: 8),
                 if (enabled.isEmpty) const Text('暂无已启用的外部片源。'),
                 Wrap(
-                  spacing: 8,
+                  spacing: 6,
+                  runSpacing: 6,
+                  crossAxisAlignment: WrapCrossAlignment.center,
                   children: [
                     for (final ManagedSource s in enabled)
-                      ChoiceChip(
-                        label: Text(
-                          s.site.name,
-                          overflow: TextOverflow.ellipsis,
-                        ),
+                      GemiFilterPill(
+                        label: s.site.name,
                         selected: source == s.site.sourceKey,
-                        onSelected: (_) {
+                        onTap: () {
                           setState(() => selected = s.site.sourceKey);
                           if (failed) recover();
                         },
@@ -1173,12 +1230,16 @@ class _PlayerPageState extends ConsumerState<PlayerPage>
                         if (playing) play(false);
                         await showSourceImportSheet(context);
                       },
-                      icon: const Icon(Icons.add),
+                      icon: const Icon(FLucideIcons.plus, size: 15),
                       label: const Text('导入订阅'),
                     ),
                   ],
                 ),
-                const Text('仅模拟播放和清单清洗状态，不访问外部网络。'),
+                const SizedBox(height: 6),
+                Text(
+                  '仅模拟播放和清单清洗状态，不访问外部网络。',
+                  style: Theme.of(context).textTheme.bodySmall,
+                ),
               ],
             ),
           ),

@@ -66,7 +66,7 @@ class _PlayerStageState extends State<_PlayerStage> {
     );
     _flashGesture(
       _GestureFeedback(
-        icon: forward ? Icons.fast_forward_rounded : Icons.fast_rewind_rounded,
+        icon: forward ? FLucideIcons.fastForward : FLucideIcons.rewind,
         label: actual == 0
             ? (forward ? '已到片尾' : '已到片头')
             : '${forward ? "快进" : "快退"} ${_seconds.abs()}s',
@@ -161,7 +161,8 @@ class _PlayerStageState extends State<_PlayerStage> {
   Widget capsule(String label, {IconData? icon, double? progress}) =>
       GlassPanel(
         forceDark: true,
-        radius: 20,
+        radius: 14,
+        rimStrength: 0.78,
         child: Padding(
           padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
           child: Column(
@@ -295,8 +296,8 @@ class _PlayerStageState extends State<_PlayerStage> {
                         _seekPreview.value = next;
                         _gestureFeedback.value = _GestureFeedback(
                           icon: delta >= 0
-                              ? Icons.fast_forward_rounded
-                              : Icons.fast_rewind_rounded,
+                              ? FLucideIcons.fastForward
+                              : FLucideIcons.rewind,
                           label:
                               '${delta >= 0 ? "快进" : "快退"}  ${playbackTime(next)}',
                           progress: totalMs > 0
@@ -333,8 +334,8 @@ class _PlayerStageState extends State<_PlayerStage> {
                           final double vol = p.volume;
                           _gestureFeedback.value = _GestureFeedback(
                             icon: vol <= 0
-                                ? Icons.volume_off_rounded
-                                : Icons.volume_up_rounded,
+                                ? FLucideIcons.volumeX
+                                : FLucideIcons.volume2,
                             label: '音量 ${vol.round()}%',
                             progress: vol / 100.0,
                           );
@@ -343,7 +344,7 @@ class _PlayerStageState extends State<_PlayerStage> {
                               (_brightness.value + change).clamp(0.35, 1.0);
                           _brightness.value = nextBrightness;
                           _gestureFeedback.value = _GestureFeedback(
-                            icon: Icons.brightness_6_rounded,
+                            icon: FLucideIcons.sun,
                             label: '亮度 ${(nextBrightness * 100).round()}%',
                             progress: (nextBrightness - 0.35) / 0.65,
                           );
@@ -370,32 +371,52 @@ class _PlayerStageState extends State<_PlayerStage> {
                   playing: p.playing && !p.buffering,
                   rate: p.rate,
                 ),
-              IgnorePointer(
-                child: AnimatedOpacity(
-                  opacity: hud ? 1.0 : 0.0,
-                  duration: hudDuration,
-                  curve: GemiNekoMotion.smoothOut,
-                  child: const DecoratedBox(
-                    decoration: BoxDecoration(
-                      gradient: LinearGradient(
-                        begin: Alignment.topCenter,
-                        end: Alignment.bottomCenter,
-                        stops: [0, .28, .65, 1],
-                        colors: [
-                          Colors.black87,
-                          Colors.transparent,
-                          Colors.transparent,
-                          Colors.black87,
-                        ],
+              if (!context.gemiColors.isOled)
+                IgnorePointer(
+                  child: AnimatedOpacity(
+                    opacity: hud ? 1.0 : 0.0,
+                    duration: hudDuration,
+                    curve: GemiNekoMotion.smoothOut,
+                    child: const DecoratedBox(
+                      decoration: BoxDecoration(
+                        gradient: LinearGradient(
+                          begin: Alignment.topCenter,
+                          end: Alignment.bottomCenter,
+                          stops: [0, .28, .65, 1],
+                          colors: [
+                            Colors.black87,
+                            Colors.transparent,
+                            Colors.transparent,
+                            Colors.black87,
+                          ],
+                        ),
                       ),
                     ),
                   ),
                 ),
-              ),
               if (p.buffering && !p.failed)
-                const IgnorePointer(
+                IgnorePointer(
                   child: Center(
-                    child: CircularProgressIndicator(color: Colors.white),
+                    child: Container(
+                      key: const ValueKey<String>('player-buffering-badge'),
+                      width: 48,
+                      height: 48,
+                      padding: const EdgeInsets.all(12),
+                      decoration: BoxDecoration(
+                        shape: BoxShape.circle,
+                        color: context.gemiColors.isOled
+                            ? const Color(0xFF000000)
+                            : const Color(0xBF09090B),
+                        border: Border.all(
+                          color: Colors.white.withValues(alpha: 0.18),
+                          width: 0.6,
+                        ),
+                      ),
+                      child: const CircularProgressIndicator(
+                        strokeWidth: 2.6,
+                        color: Colors.white,
+                      ),
+                    ),
                   ),
                 ),
               Positioned(
@@ -447,6 +468,7 @@ class _PlayerStageState extends State<_PlayerStage> {
                     top: 12,
                     child: GlassPanel(
                       forceDark: true,
+                      radius: 14,
                       child: IconButton(
                         tooltip: '解锁',
                         onPressed: () {
@@ -454,7 +476,11 @@ class _PlayerStageState extends State<_PlayerStage> {
                           setState(() => visible = true);
                           scheduleHide();
                         },
-                        icon: const Icon(Icons.lock, color: Colors.white),
+                        icon: const Icon(
+                          FLucideIcons.lock,
+                          size: 18,
+                          color: Colors.white,
+                        ),
                       ),
                     ),
                   ),
@@ -535,7 +561,7 @@ class _PlayerStageState extends State<_PlayerStage> {
                               curve: GemiNekoMotion.springOvershoot,
                               child: capsule(
                                 '2.0x 涡轮倍速',
-                                icon: Icons.bolt_rounded,
+                                icon: FLucideIcons.zap,
                               ),
                             )
                           : const SizedBox.shrink(
@@ -592,14 +618,19 @@ class _PlayerStageState extends State<_PlayerStage> {
         : VisualDensity.standard;
     return GlassPanel(
       forceDark: true,
-      radius: compact ? 18 : 24,
+      radius: compact ? 14 : 16,
+      rimStrength: 0.82,
       child: Row(
         children: [
           IconButton(
             visualDensity: density,
             tooltip: '返回',
             onPressed: p.exit,
-            icon: const Icon(Icons.arrow_back_rounded, color: Colors.white),
+            icon: const Icon(
+              FLucideIcons.arrowLeft,
+              size: 19,
+              color: Colors.white,
+            ),
           ),
           Expanded(
             child: Text(
@@ -625,7 +656,8 @@ class _PlayerStageState extends State<_PlayerStage> {
                 }
               },
               icon: const Icon(
-                Icons.playlist_play_rounded,
+                FLucideIcons.listVideo,
+                size: 18,
                 color: Colors.white,
               ),
             ),
@@ -635,7 +667,10 @@ class _PlayerStageState extends State<_PlayerStage> {
               tooltip: widget.config.enabled ? '关闭弹幕' : '弹幕',
               onPressed: p.toggleDanmaku,
               icon: Icon(
-                widget.config.enabled ? Icons.subtitles : Icons.subtitles_off,
+                widget.config.enabled
+                    ? FLucideIcons.captions
+                    : FLucideIcons.captionsOff,
+                size: 18,
                 color: Colors.white,
               ),
             ),
@@ -643,7 +678,11 @@ class _PlayerStageState extends State<_PlayerStage> {
               visualDensity: density,
               tooltip: '弹幕设置',
               onPressed: p.editDanmaku,
-              icon: const Icon(Icons.tune, color: Colors.white),
+              icon: const Icon(
+                FLucideIcons.slidersHorizontal,
+                size: 17,
+                color: Colors.white,
+              ),
             ),
           ],
           if (!p.failed)
@@ -651,14 +690,19 @@ class _PlayerStageState extends State<_PlayerStage> {
               visualDensity: density,
               tooltip: '锁屏',
               onPressed: p.toggleLock,
-              icon: const Icon(Icons.lock_open, color: Colors.white),
+              icon: const Icon(
+                FLucideIcons.lockOpen,
+                size: 17,
+                color: Colors.white,
+              ),
             ),
           IconButton(
             visualDensity: density,
             tooltip: p.fullscreen ? '退出剧场全屏' : '剧场全屏',
             onPressed: p.toggleFullscreen,
             icon: Icon(
-              p.fullscreen ? Icons.fullscreen_exit : Icons.fullscreen,
+              p.fullscreen ? FLucideIcons.minimize2 : FLucideIcons.maximize2,
+              size: 17,
               color: Colors.white,
             ),
           ),
@@ -673,7 +717,8 @@ class _PlayerStageState extends State<_PlayerStage> {
         : VisualDensity.standard;
     return GlassPanel(
       forceDark: true,
-      radius: compact ? 18 : 24,
+      radius: compact ? 14 : 16,
+      rimStrength: 0.82,
       child: ValueListenableBuilder<Duration?>(
         valueListenable: _seekPreview,
         builder: (_, Duration? preview, _) => ValueListenableBuilder(
@@ -715,11 +760,9 @@ class _PlayerStageState extends State<_PlayerStage> {
                       tooltip: p.playing ? '暂停' : '播放',
                       onPressed: () => p.play(!p.playing),
                       icon: Icon(
-                        p.playing
-                            ? Icons.pause_rounded
-                            : Icons.play_arrow_rounded,
+                        p.playing ? FLucideIcons.pause : FLucideIcons.play,
                         color: Colors.white,
-                        size: compact ? 26 : 30,
+                        size: compact ? 20 : 22,
                       ),
                     ),
                     if (p.hasNext)
@@ -728,7 +771,8 @@ class _PlayerStageState extends State<_PlayerStage> {
                         tooltip: '下一集',
                         onPressed: p.nextEpisode,
                         icon: const Icon(
-                          Icons.skip_next_rounded,
+                          FLucideIcons.skipForward,
+                          size: 18,
                           color: Colors.white,
                         ),
                       ),
@@ -765,7 +809,7 @@ class _PlayerStageState extends State<_PlayerStage> {
                       child: Text(
                         '超清',
                         style: p.anime4kWarning != null
-                            ? const TextStyle(color: Color(0xFFFFB74D))
+                            ? const TextStyle(color: Color(0xFFFFE082))
                             : null,
                       ),
                     ),
@@ -774,7 +818,10 @@ class _PlayerStageState extends State<_PlayerStage> {
                       tooltip: p.volume == 0 ? '取消静音' : '静音',
                       onPressed: p.mute,
                       icon: Icon(
-                        p.volume == 0 ? Icons.volume_off : Icons.volume_up,
+                        p.volume == 0
+                            ? FLucideIcons.volumeX
+                            : FLucideIcons.volume2,
+                        size: 18,
                         color: Colors.white,
                       ),
                     ),
@@ -881,6 +928,36 @@ class _SeekRipple extends StatelessWidget {
   Widget build(BuildContext context) {
     final forward = feedback.forward!;
     final reduced = GemiNekoMotion.reduced(context);
+    final bool isOled = context.gemiColors.isOled;
+    final Widget badge = DecoratedBox(
+      key: const ValueKey<String>('player-seek-badge'),
+      decoration: BoxDecoration(
+        color: isOled ? const Color(0xFF000000) : const Color(0xB809090B),
+        borderRadius: BorderRadius.circular(14),
+        border: Border.all(
+          color: Colors.white.withValues(alpha: 0.16),
+          width: 0.6,
+        ),
+      ),
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 12),
+        child: Column(
+          mainAxisAlignment: MainAxisAlignment.center,
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(feedback.icon, size: 28, color: Colors.white),
+            const SizedBox(height: 4),
+            Text(
+              feedback.label,
+              style: const TextStyle(
+                color: Colors.white,
+                fontWeight: FontWeight.w600,
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
     return Align(
       alignment: forward ? Alignment.centerRight : Alignment.centerLeft,
       child: FractionallySizedBox(
@@ -891,28 +968,17 @@ class _SeekRipple extends StatelessWidget {
           duration: const Duration(milliseconds: 850),
           builder: (_, t, child) => Opacity(
             opacity: reduced ? 1 : ((1 - t) * 4).clamp(0, 1),
-            child: CustomPaint(
-              painter: _ArcLight(
-                forward,
-                reduced ? 1 : Curves.easeOut.transform(t),
-              ),
-              child: child,
-            ),
+            child: isOled
+                ? Center(child: child)
+                : CustomPaint(
+                    painter: _ArcLight(
+                      forward,
+                      reduced ? 1 : Curves.easeOut.transform(t),
+                    ),
+                    child: Center(child: child),
+                  ),
           ),
-          child: Column(
-            mainAxisAlignment: MainAxisAlignment.center,
-            children: [
-              Icon(feedback.icon, size: 32, color: Colors.white),
-              Text(
-                feedback.label,
-                style: const TextStyle(
-                  color: Colors.white,
-                  fontWeight: FontWeight.bold,
-                  shadows: [Shadow(blurRadius: 6, color: Colors.black87)],
-                ),
-              ),
-            ],
-          ),
+          child: badge,
         ),
       ),
     );

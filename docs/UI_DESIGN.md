@@ -1,105 +1,95 @@
 # GemiNeko App 前端视觉与交互设计规范
 
-> 本文档与 [docs/DESIGN.md](DESIGN.md) 配套，定义 **移动端优先（Mobile-First）**、兼顾 **macOS 宽屏自适应** 的前端视觉系统、多主题情绪色、特色动效与页面信息架构。
+> 本文档与 [docs/DESIGN.md](DESIGN.md) 配套，记录最终落地的 **Forui / shadcn 极简骨架 × NipaPlay-Reload 影院沉浸交互 × Apple Liquid Glass 严格双层分离** 双端（Android 移动端 + macOS 桌面端）视觉与交互规范。
 
 ---
 
-## 1. 设计原则
+## 1. 核心设计原则
 
-1. **原生 App 手感优先，告别网页模板感**
-   - 摒弃传统顶部实心导航条与重复套娃灰框；手机端采用全出血环境光画布、悬浮液态玻璃底岛与阻尼底部抽屉。
-2. **对称、单手拇指工学与滚动收拢**
-   - 窄屏（`< 840px`）底栏为 **4 等分完全对称悬浮液态玻璃岛**：`发现` / `片库` / `片架` / `设置`；
-   - 遵循 iOS 26 Liquid Glass 交互规范，窄屏列表向下滚动时底岛平滑收拢为紧凑玻璃胶囊（显示当前页图标与名称），向上滚动或轻点胶囊即时弹簧展开；
-   - 右上角搜索入口在窄屏为 `48×48` 玻璃球，宽屏为常驻 `244×44` 玻璃胶囊。点击或按 `⌘K` / `Ctrl+K` 原地向左展开，按 `Esc` 关闭。
-   - 详情页与播放/阅读页作为二级路由，播放/阅读全屏沉浸态自动隐藏系统栏与底栏。
-3. **Material 3 Expressive 物理动效与触感反馈**
-   - 使用真实 `SpringSimulation` 物理弹簧取代线性补间，配合轻量 `HapticFeedback` 与无障碍 `GemiNekoMotion.reduced(context)` 自动降级：
-     - **快速空间弹簧（`fastSpatial`，按钮按压回弹 / 微开关）**：`stiffness: 800, dampingRatio: 0.68`
-     - **标准空间弹簧（`defaultSpatial`，底栏滑块速度继承回弹 / 导入抽屉入场）**：`stiffness: 380, dampingRatio: 0.80`
-     - **紧凑止动弹簧（`expressiveDetent`，底岛收拢展开 / 面板切换）**：`stiffness: 520, dampingRatio: 0.76`
-4. **严格遵守零内置源与显式报错**
-   - 冷启动默认无任何内置片源，通过零源引导与弹簧底部抽屉引导用户粘贴或导入外部订阅配置；
-   - 所有网络/解析/播放异常均提供清晰原因与单步恢复操作（换线 / 换源 / 直连重试）。
+1. **纯净底布，海报唯一主角**
+   - 彻底取消整屏极光、光束、胶片颗粒等装饰性背景层，所有页面统一落于纯净中性画布（曜石深 `#09090B` / OLED 纯黑 `#000000` / 晨雾浅 `#F5F5F7`）；
+   - 仅在发现页顶部全出血 Hero 与详情页头图保留由真实封面主色驱动的 **封面动态氛围光**（可关闭，OLED 下强制熄灭）。
+2. **严格双层分离：内容层锐利实色，控制层光学玻璃**
+   - 列表卡片、海报网格、片库吸顶筛选栏、详情区与设置分组卡均为实色中性表面 + `0.55–0.7px` 发丝微边（`10–14px` 同心圆角），绝不滥用全屏模糊；
+   - 光学液态玻璃与 Specular Top Rim 顶部高光棱边严格限定于 **4 个悬浮导航与控制层**：移动端悬浮底岛与搜索球、桌面端原生毛玻璃侧栏与居中 `⌘K` 命令面板、播放器与漫画阅读器悬浮 HUD/全屏抽屉、设置页真实玻璃预览卡。
+3. **双端一等公民与对称人体工学**
+   - **窄屏（`< 840px`）**：精简 `60px` 顶栏（左侧下划线频道切换 + 右上 `48×48` 搜索球），底部为 4 等分完全对称悬浮液态玻璃底岛（`发现` / `片库` / `片架` / `设置`），列表下滑自动收拢为紧凑胶囊、上滑或轻点即时弹簧展开；
+   - **宽屏（`≥ 840px`）**：左侧原生半透明毛玻璃侧栏 `GemiDesktopSidebar`（`216px` 展开 / `72px` 折叠，含品牌标识、频道区、导航区、全局 `⌘K` 搜索触发器），居中 `cmdk` 命令面板支持 `⌘K` / `Ctrl+K` 唤醒与 `Esc` 恢复原焦点。
+4. **物理弹簧微交互、统一 Forui 体系与零内置源红线**
+   - 引入 `forui 0.28.1`（`FTheme` + `FToaster` + `FPopover` + `FSwitch` + `FLucideIcons`），全站清零旧 Material `ChoiceChip` / `FilterChip` / `SwitchListTile`；
+   - 使用真实 `SpringSimulation` 弹簧（`fastSpatial` / `defaultSpatial` / `expressiveDetent`）并完整遵循 `GemiNekoMotion.reduced(context)` 减弱动效；
+   - 严格保持零内置第三方源与显式可操作报错。
 
 ---
 
-## 2. 多主题情绪色彩体系
+## 2. 极简黑白默认主题、四档外观与三档玻璃材质
 
-色彩架构分为三层，由 `GemiNekoThemeConfig`（Riverpod 状态）统一驱动，并通过 `ThemeExtension<GemiNekoSemanticColors>` 实现平滑 `lerp` 过渡：
+由 `GemiNekoThemeConfig`（Riverpod 状态，Drift `schemaVersion == 1` 与 v1 JSON/WebDAV 双向兼容）统一驱动，同时生成 1:1 联动的 Material `ThemeData` 与 Forui `FThemeData`：
 
-### 2.1 三种画布基底（`GemiNekoSurfaceMode`）与纯代码氛围背景（`GemiNekoBackgroundStyle`）
-- **染色暗黑（默认）**：向深炭黑底布注入约 `4%` 当前主题色相微染，配合柔白主墨 `#F1F5F9` 与冷岩灰次级文字 `#9BA6B8` 消除刺眼炫光，切换不同主题色时整屏情绪氛围随之改变；
-- **OLED 纯黑**：画布严格 `#000000`，强制关闭全部背景光斑、光束、颗粒、玻璃模糊/折射滤镜、护盾外发光、换色全屏波纹与封面氛围光，面向 Android OLED 夜间观影省电与黑边融合（跨端同步时默认保留本机画布基底，可在同步设置中关闭）；
-- **杂志浅色**：低眩光微染纸感底布（如 `#EFF4F9` / `#F6F0F2`）+ 轻阴影纯白浮起卡片 + 高对比墨黑排版 `#111827` / `#4B5563`；
-- **三种纯代码氛围背景**（零外图、零常驻逐帧动画消耗，通过 `GemiAmbientBackground` 驱动，并自动为顶部/底部液态玻璃与桌面磨砂侧栏提供真实色彩折射）：
-  - **极光柔光（`aurora`，默认）**：三点大半径和谐双色 Mesh 光晕（主色 + 伴生色 + 衔接柔晕）叠加 R2 确定性抗色带微颗粒；
-  - **放映光束（`beam`）**：左上影院斜向柔和投影光带 + 放映机光源柔晕 + 轻暗角；
-  - **纯净（`minimal`）**：零装饰纯粹底布，极简省电。
+### 2.1 四档外观模式（`GemiNekoSurfaceMode`）
+- **跟随系统（`system`）**：首帧随平台亮暗同步切换 Material 与 Forui 主题及封面氛围光透明度（深 `0.44` / 浅 `0.14`）；v1 对外序列化通过 `followSystemAppearance: true` 扩展字段保持对旧版客户端的完全兼容；
+- **曜石深色（`tintedDark`，默认）**：纯净中性画布 `#09090B`、抬升卡片 `#121216`、次级控件 `#1C1C22`、柔白主字 `#F4F4F6` 与次级文字 `#A1A1AA`；
+- **OLED 纯黑（`oledBlack`）**：画布、玻璃 HUD 与阅读纯黑基底严格 `#000000`（抬升分组卡与次级控件分别采用 `#0D0D10` / `#16161B` 配合发丝边线以保持层级辨识），强制关闭全部 `BackdropFilter` / `ImageFiltered` 模糊、装饰性渐变（含 Hero 溶入、详情头图、骨架扫光 `ShaderMask`、播放器暗角与双击弧光、漫画中缝阴影）、护盾外发光、换色波纹与 `NoSplash.splashFactory`，跨亮暗或进出 OLED 立即应用零插值帧，彻底杜绝首帧滤镜残留；
+- **晨雾浅色（`magazineLight`）**：中性画布 `#F5F5F7`、纯白抬升卡片 `#FFFFFF`（极轻弥散阴影）、次级表面 `#EAECEF` 与深墨排版 `#111318` / `#52525B`。
 
-### 2.2 八套双色情绪主题预设 + 自定义色
-| ID | 名称 | 主色 Hex | 伴生氛围光 | 染色暗黑底 | 杂志浅色底 |
-| --- | --- | --- | --- | --- | --- |
-| `cyan` | 海盐青（默认） | `#38BDF8` | `#6366F1` | `#0B0F17` | `#EFF4F9` |
-| `crimson` | 银幕红 | `#F0526E` | `#A855F7` | `#130B0F` | `#F6F0F2` |
-| `violet` | 极光紫 | `#A78BFA` | `#38BDF8` | `#0E0C18` | `#F2F0F8` |
-| `emerald` | 森雾绿 | `#34D399` | `#22D3EE` | `#091310` | `#EEF5F2` |
-| `amber` | 胶片琥 | `#F2AA3A` | `#FB7185` | `#140F09` | `#F6F1EA` |
-| `sakura` | 樱桃粉 | `#F472B6` | `#A78BFA` | `#150D12` | `#F7EFF4` |
-| `lime` | 赛博柠 | `#A3E635` | `#2DD4BF` | `#0D120A` | `#F1F5EB` |
-| `mono` | 极简银 | `#CBD5E1` | `#64748B` | `#0C0D11` | `#EFF1F5` |
+### 2.2 八套单色克制预设（默认极简黑白）+ 自定义色
+| ID | 名称 | 主色 Hex | 定位 |
+| --- | --- | --- | --- |
+| `mono` | **极简黑白（默认）** | 深 `#F4F4F6` / 浅 `#18181B` | 类似 Apple TV / Linear 的无色偏高对比单色基底 |
+| `cyan` | 冰川蓝 | `#38BDF8` | 清透冷静 |
+| `crimson` | 银幕红 | `#F43F5E` | 影院重点强调 |
+| `violet` | 鸢尾紫 | `#8B5CF6` | 轻奢夜间 |
+| `emerald` | 松柏绿 | `#10B981` | 自然护眼 |
+| `amber` | 胶片琥 | `#F59E0B` | 暖色胶片（兼漫画随动色） |
+| `sakura` | 樱绯粉 | `#EC4899` | 柔和明快 |
+| `lime` | 青柠 | `#84CC16` | 高亮活力 |
 
-- 支持 **自定义任意 Hex 主题色**（HSL 色相偏移 `+38°` 自动推导伴生光色；并通过 `ColorScheme.fromSeed` 与 WCAG 二分对比度保底算法保证按钮文字、开关滑块、聚焦描边与护盾图标在明暗三基底下均 ≥ 4.5:1）；
-- 支持可选 **按频道自动切换强调色**（影视银幕红 `#F0526E` / 番剧海盐青 `#38BDF8` / 漫画胶片琥 `#F2AA3A`）与 **封面动态氛围光**；
-- 切换主题色时从点击坐标 `(dx, dy)` 向外扩散 **全屏圆形色波（径向波纹过渡）**。
+- 支持 **自定义任意 Hex 主题色**（HSL 三轨滑杆与 6 位 Hex 双向同步；v1 备份中即使携带透明/半透明色值也强制归一化为不透明，并经二分对比度保底算法确保 `readableAccent`、`controlAccent`、`FSwitch` 轨道/滑块、按钮与玻璃透镜在全部表面均满足 WCAG 2.1 **≥ 4.5:1** 普通文本 / **≥ 3.0:1** 非文字控件）；
+- 支持可选 **按频道自动切换强调色**（影视银幕红 / 番剧冰川蓝 / 漫画胶片琥）与 **封面动态氛围光**。
+
+### 2.3 三档校准控制层材质（`GemiNekoGlassStyle`）
+取消 0–100% 连续滑杆与冗余降透明开关，收敛为三档经过对比度校准的材质（向下映射旧 v1 `(reducedTransparency, glassIntensity)` 字段）：
+- **液态通透（`liquid`）**：边缘凸面光学色散着色器 + 8 采样 Vogel 微模糊 + 7 点裁剪自适应对比度 + Specular Top Rim 顶光棱边；
+- **轻柔磨砂（`frosted`）**：低饱和度 `BackdropFilter` 磨砂面层 + 轻顶光棱边；
+- **实色高对比（`solid`）**：完全禁用滤镜，采用实色高对比抬升表面与发丝边线（OLED 下始终自动生效）。
 
 ---
 
-## 3. 核心特色组件与交互规范
+## 3. 核心组件与交互规范
 
-| 组件 | 文件路径 | 核心交互细节 |
+| 组件 | 文件路径 | 核心细节 |
 | --- | --- | --- |
-| **纯代码氛围画布** | `lib/shared/widgets/ambient_canvas.dart` | `GemiAmbientBackground` 提供极光柔光 / 放映光束 / 纯净三种纯代码氛围底布与 R2 抗色带微颗粒；切换背景风格时保持页面 Element 与 State，保留滚动位置与输入状态；OLED 纯黑模式下立即卸载渐变与颗粒严格输出纯 `#000000` |
-| **语义表面与统一骨架** | `lib/shared/widgets/gemi_surfaces.dart`<br>`lib/shared/widgets/shimmer_skeleton.dart` | `GemiSectionCard` 透光分组圆角表面（浅色含轻阴影浮起）、`GemiInteractiveSurface` 按压微缩与桌面悬停、`GemiMediaBadge` 统一角标；单控制器 Shimmer 骨架屏覆盖海报网格、详情、周历与搜索列表 |
-| **真封面主色氛围光** | `lib/shared/theme/cover_palette.dart` | 零依赖 `ResizeImage(24×24)` + RGBA 主色采样，偏向高饱和影视/漫画主色并忽略黑边；OLED 纯黑模式下严格不绘制渐变 |
-| **圆形波纹换肤容器** | `lib/shared/widgets/theme_wave_overlay.dart` | 监听主题变更触发点坐标，播放全屏径向色波扩散与渐隐动画 |
-| **对称悬浮液态底岛** | `lib/shared/widgets/floating_glass_dock.dart` | 4 Tab 等分光学液态玻璃胶囊（边缘凸面 RGB 色散 + 8 采样 Vogel 模糊 + 7 点裁剪自适应对比度 + 双层矢量镜面高光棱边），内嵌透明水晶透镜支持速度继承 `SpringSimulation` 拖拽；窄屏下滑自动收拢为紧凑胶囊 |
-| **顶部统一形变搜索栏** | `lib/shared/widgets/morphing_top_search.dart` | 已导入片源时，空输入显示本次会话最近 10 条去重搜索，支持重搜、单删和清空。输入后按名称或标识匹配本地源，已启用源点按直达片库对应源或发现页漫画频道，已停用源仅提示前往设置不跳转 |
-| **果冻形变主按钮** | `lib/shared/widgets/expressive_buttons.dart` | `SquishPlayButton` 压缩形变后由 `fastSpatial` 物理弹簧回弹；`MorphIconButton` 收藏态圆→方圆弹跳 |
-| **沉浸详情共享组件** | `lib/shared/widgets/detail_components.dart` | 固定返回 `SliverAppBar` + 全出血 Backdrop 头图、超过 3 行自动可折叠简介、50 集/话区间分段虚拟网格 |
-| **M3E 呼吸波浪进度条** | `lib/shared/widgets/wavy_progress_bar.dart` | `CustomPainter` 绘制正弦波形已播轨迹与半透明缓冲轨，支持矮屏紧凑模式、`H:mm:ss` 等宽计时与拖动时间气泡 |
-| **HLS 去广告护盾微开关** | `lib/shared/widgets/ad_shield_switch.dart` | 物理旋钮式胶囊开关，直观展示本地 `127.0.0.1` 清单清洗状态与一键回退直连 |
-| **零源导入弹簧抽屉** | `lib/shared/widgets/source_import_sheet.dart` | 居中限宽 `620px`，支持剪贴板粘贴。手动输入小于 2048 字节（UTF-8）时即时解析，更长文本停输 160ms 后解析，等待期间显示解析提示并禁用提交 |
+| **纯净画布与氛围光** | `lib/shared/widgets/ambient_canvas.dart`<br>`lib/shared/theme/cover_palette.dart` | `GemiAmbientBackground` 输出纯净中性画布并保持子节点树稳定；`CoverAmbientBackdrop` 通过 `ResizeImage(24×24)` 零依赖采样真封面主色，OLED 下严禁绘制渐变 |
+| **Forui 底座与设置行** | `lib/shared/widgets/gemi_surfaces.dart` | `GemiSectionCard`（支持文本对齐缩进分隔线）、`GemiFilterPill`（实色背板抗氛围光穿透 + 反色高对比选中态 + 键盘焦点环）、`GemiActionButton`（42px 等高次级操作键含禁用态与无障碍去重语义）、`GemiIconBadge`（28×28 圆角徽章）、`GemiSettingsTile`、`GemiSwitchTile`（集成校准对比度的 Forui `FSwitch`） |
+| **Sonner 悬浮轻通知** | `lib/shared/widgets/gemi_toast.dart` | 基于 `FToaster` / `showFToast`，移动端顶部居中避让底岛，桌面端右下角堆叠，无 `FToaster` 独立子树自动回退 |
+| **对称底岛与原生侧栏** | `lib/shared/widgets/floating_glass_dock.dart`<br>`lib/app/app_shell.dart` | 窄屏 4 等分光学液态底岛 + 滚动自动收拢胶囊；宽屏原生毛玻璃 `GemiDesktopSidebar` 支持展开/折叠与键盘焦点可达 |
+| **形变搜索与 `⌘K` 命令面板** | `lib/shared/widgets/morphing_top_search.dart` | 窄屏右上玻璃球原地展开；桌面端居中 `cmdk` 命令面板，支持 `⌘K`/`Ctrl+K`、最近 10 条历史、本地源直达与 `Esc` 恢复原焦点 |
+| **影院海报与续看体系** | `lib/shared/widgets/catalog.dart` | `MediaPosterCard` 统一 `10px` 圆角、`0.6px` 内镜面边框、仅缩放海报画面（标题固定）、高对比评分丸子；`ContinueWatchingCard` 16:9 宽幅续看卡 + 亮图高对比进度条 |
+| **沉浸详情共享组件** | `lib/shared/widgets/detail_components.dart` | `DetailBackdropSliverAppBar` 5 段溶入画布、折叠前 65% 即铺满实色 canvas 保障标题全程 ≥ 15:1、`DetailPoster` 10px 圆角、`DetailRangeChunkBar` 50 集/话虚拟分段与字号缩放自适应 |
+| **NipaPlay 沉浸播放与阅读** | `lib/features/player/*`<br>`lib/features/manga/manga_reader_page.dart` | `16px` 扁平磨砂顶/底 HUD 与 Specular Rim、全屏右侧玻璃选集/换源抽屉、10px 剧集网格、Lucide 图标、波浪进度条、双击累加反馈（OLED 改实色胶囊）、Canvas 弹幕与 Anime4K 超清抽屉；漫画支持四阅读模式、双页中缝（OLED 实色黑线）、三档阅读底色与高对比章末过渡卡 |
 
 ---
 
-## 4. 路由与双端自适应结构
+## 4. 页面与双端自适应结构
 
 使用 `GoRouter` 的 `StatefulShellRoute.indexedStack` 保活 4 个一级页面状态：
 
 | 路由 | 一级 Tab / 路由 | 移动端（`< 840px`） | 桌面端（`≥ 840px`） |
 | --- | --- | --- | --- |
-| `/discover` | 发现 | 影视 Hero 轮播只选有横图的作品，换页联动氛围光并从下方网格去重。番剧横滑周历，漫画精选横条与热门墙 | 左侧圆角 `NavigationRail`，悬停画报显示轮播切换按钮 |
-| `/browse` | 片库 | 片源与分类筛选吸顶，多源抽屉支持搜索与延迟排序，海报网格自动分页、下拉刷新 | 同左，列数随窗口宽度自适应 |
-| `/shelf` | 片架 | 在看 / 已看 / 历史 / 离线四段切换，收藏三列海报墙显示追更进度，支持按媒体类型筛选 | 收藏海报墙按内容宽度自适应为 4 至 6 列 |
-| `/settings` | 设置 | 单列卡片，底部预留底岛空间。阅读模式和跳过片头时长使用圆角单选抽屉 | 内容区不足 `1040px` 时单列限宽 `760px`，其余双栏限宽 `1180px`，共用一条滚动轴 |
-| `/detail/:sourceKey/:vodId`<br>`/manga/detail/:sourceKey/:mangaId` | 详情页 | `Hero` 封面飞入 + `SliverAppBar` 吸顶返回与全出血头图 + 真封面氛围光 + 50 集/话虚拟网格 | 边缘到边缘全宽头图 + `940px` 居中排版 |
-| `/player` | 视频播放 | 平滑进退 HUD、矮屏瘦身、左右双击 ±10s、自适应横滑/亮音可视化胶囊、剧场真全屏隐藏系统栏 | 8:4 影院双栏，全屏玻璃抽屉支持选集、切线、换源。播放中控制栏隐去时隐藏鼠标指针，移动后唤醒 |
-| `/manga/read` | 漫画阅读 | 沉浸系统栏 + 底角微状态角标、双击 2.2x 缩放、日漫 RTL 镜像翻页与章末过渡卡 | 滚轮与方向键翻页，双页拼接带中缝阴影。两端均可切换纯黑、深夜灰、暖纸色 |
+| `/discover` | 发现 | 影视全出血 Hero 顶置 `y = 0`（无横图项自动过滤、切换榜单保高占位防跳动）、16:9 宽幅续看、`FPopover` 题材筛选浮层（`rootOverlay` + `Esc` 恢复焦点）；番剧无框周历；漫画精选横条与热门墙 | 左侧 `GemiDesktopSidebar` + 宽屏沉浸 Hero 悬停翻页控制 + 自适应多列海报墙 |
+| `/browse` | 片库 | 实色 `gemi.canvas` 吸顶筛选栏（保障白图滚动对比度与 4 层玻璃纪律）、shadcn 风格选源按钮、无框 `GemiFilterPill` 分类、源抽屉按延迟排序搜索、自动分页与空页熔断 | 同左，网格列数随窗口宽度自适应 |
+| `/shelf` | 片架 | 在看 / 已看 / 历史 / 离线四段切换，收藏三列 `10px` 海报墙带高对比追更进度条与更多菜单，历史支持左滑删除，离线缓存页为 `12px` 发丝表面 | 收藏海报墙按内容宽度自适应 4–6 列，历史与离线支持双列 |
+| `/settings` | 设置 | 单列 `GemiSectionCard` 分组、`28×28` Lucide 图标徽章、`GemiSettingsTile` 与 `FSwitch` 开关行、真实顶光玻璃预览与 HSL 取色器 | 内容区 `≥ 1040px` 启用 1180px 居中双栏（共用单条 `Scrollable` 轴，零嵌套滚动），窄于 `1040px` 自动单列 760px |
+| `/detail/:sourceKey/:vodId`<br>`/manga/detail/:sourceKey/:mangaId` | 详情页 | `Hero` 封面飞入 + 全出血头图 + 统一 `SquishPlayButton` / `42px` `GemiActionButton` 动作栏 + `10px` 选集/章节网格与 `2.5px` 底部实绘进度丝线 + 异步离屉仍可达的离线缓存吐司 | 边缘到边缘全宽头图 + `940px` 居中排版 |
+| `/player` | 视频播放 | `14–16px` NipaPlay 风格悬浮磨砂 HUD、矮屏紧凑进度条、左右双击 ±10s 累加、左亮右音与长按 2x 涡轮倍速、锁屏防误触、真全屏沉浸 | 8:4 影院双栏、全屏右侧玻璃选集/切线/换源抽屉、播放隐针与移动唤醒、完整键盘快捷键 |
+| `/manga/read` | 漫画阅读 | 沉浸系统栏与底角微状态角标、条漫 2.0x / 翻页 2.2x 双击缩放、日漫 RTL 镜像翻页、高对比章末过渡卡与无框 `GemiFilterPill` 模式抽屉 | 滚轮与方向键翻页、双页拼接中缝阴影、三档阅读底色与 `Ctrl`/`⌘` 缩放快捷键 |
 
 ---
 
-### 设置页分组与预览
-
-- 双栏左侧依次为外观、元数据、备份与同步，右侧为片源、播放与网络、实验室与演示。播放器交互预览位于实验室。
-- 微缩画布直接复用 `GemiAmbientBackground` 渲染当前所选背景风格（极光柔光 / 放映光束 / 纯净），其上嵌套真实 `GlassPanel` 和取色按钮，实时显示通透度和降透明状态；OLED 纯黑模式严格保持纯黑画布不绘光斑与颗粒。取色器的彩虹色相、饱和度、明度渐变滑轨与六位 Hex 双向同步。
-- 至多 5 个源时逐行显示。超过 5 个时显示总数、启用数、漫画源数和最近测活结果，平均延迟只计有耗时记录的成功样本。可直接全量测活，或打开全部片源抽屉搜索和管理。
-
 ## 5. 开源参考吸收记录
 
-- **Fladder**：详情与发现页氛围光取色、去框化画报质感与宽屏呼吸感；
-- **Kazumi**：`media_kit` 播放工具栏结构、弹幕与超清扩展位；
-- **Animeko**：无感换源保进度与延迟徽标设计；
-- **PiliPlus**：移动端播放手势（左亮右音、长按倍速、锁屏防误触）；
-- **Material 3 Expressive**：弹簧物理动效、形状形变按钮与波浪播放进度条；
-- **Glasswork（MIT，Copyright (c) 2026 Kubai087）与 MarcoMovie / iOS 26 Liquid Glass 光学设计原则**：`shaders/liquid_glass.frag` 采用区域化边缘色散（仅在凸面倒角 `curve > 0.015` 启用 RGB 三通道色散，平坦中心合并单采）、8 采样 Vogel 螺旋微模糊与 7 点梅花裁剪自适应对比度采样，配合矢量双层发丝镜面高光棱边（`SpecularRimPainter`）、中性双层物理投影、色彩鲜活模糊回退（`ImageFilter.compose`）及恒定子节点 `Element` 树层级（避免异步着色器加载或透明切换时丢失输入状态）。
+- **Forui（MIT）与 shadcn/ui**：极简中性四阶表面阶梯、发丝微边、无框反色高对比筛选胶囊、原生 `FTheme` / `FPopover` / `FSwitch` / `FToaster` / `FLucideIcons`；
+- **AimesSoft/NipaPlay-Reload**：扁平磨砂播放器顶/底 HUD、右侧全屏毛玻璃选集与换源抽屉、沉浸视频舞台层次；
+- **Apple TV / Infuse / Fladder**：发现页 `y = 0` 全出血 Hero、10px 内高光海报卡片（仅缩放画面）、封面主色动态氛围光；
+- **Kazumi / Animeko / PiliPlus**：`media_kit` 弹幕/Anime4K 工具栏、无感换源与延迟排序、移动端亮音/倍速/锁屏手势；
+- **Glasswork（MIT，Copyright (c) 2026 Kubai087）与 Apple Liquid Glass 光学规范**：`shaders/liquid_glass.frag` 区域化边缘色散、8 采样 Vogel 螺旋模糊、7 点梅花裁剪自适应对比度、Specular Top Rim 矢量高光棱边及恒定 Element 树层级。

@@ -157,7 +157,10 @@ class _WavyProgressBarState extends State<WavyProgressBar>
                           amplitude,
                           value,
                           widget.bufferedValue.clamp(0.0, 1.0),
-                          context.gemiColors.accent,
+                          GemiNekoTheme.glassActiveAccent(
+                            context.gemiColors.accent,
+                            isDark: true,
+                          ),
                         ),
                       ),
                     ),
@@ -173,8 +176,16 @@ class _WavyProgressBarState extends State<WavyProgressBar>
                       opacity: bubble,
                       child: DecoratedBox(
                         decoration: BoxDecoration(
-                          color: Colors.black87,
+                          color: context.gemiColors.isOled
+                              ? const Color(0xFF000000)
+                              : Colors.black87,
                           borderRadius: BorderRadius.circular(12),
+                          border: context.gemiColors.isOled
+                              ? Border.all(
+                                  color: Colors.white.withValues(alpha: 0.16),
+                                  width: 0.6,
+                                )
+                              : null,
                         ),
                         child: Padding(
                           padding: const EdgeInsets.symmetric(
@@ -230,7 +241,7 @@ class _WavePainter extends CustomPainter {
       ..strokeWidth = 4
       ..strokeCap = StrokeCap.round
       ..style = PaintingStyle.stroke
-      ..color = Colors.white30;
+      ..color = const Color(0x7AFFFFFF);
     if (end + 10 < size.width) {
       canvas.drawLine(
         Offset(end + 10, middle),
@@ -241,7 +252,7 @@ class _WavePainter extends CustomPainter {
         canvas.drawLine(
           Offset(end + 10, middle),
           Offset(math.min(bufferedEnd, size.width), middle),
-          brush..color = Colors.white54,
+          brush..color = const Color(0xB3FFFFFF),
         );
       }
     }

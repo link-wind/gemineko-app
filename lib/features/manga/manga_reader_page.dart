@@ -9,17 +9,20 @@ import 'package:dio/dio.dart';
 import 'package:flutter/gestures.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:forui/forui.dart';
 import 'package:go_router/go_router.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../app/app_state.dart';
 import '../../app/motion.dart';
+import '../../app/theme.dart';
 import '../../core/manga_reading_mode.dart';
 import '../../data/db/app_database.dart';
 import '../../protocols/maccms/maccms_client.dart';
 import '../../protocols/manga/manga_client.dart';
 import '../../protocols/manga/manga_rule.dart';
 import '../../shared/widgets/floating_glass_dock.dart';
+import '../../shared/widgets/gemi_surfaces.dart';
 import '../../shared/widgets/proxied_image.dart';
 
 class MangaReaderLaunchArgs {
@@ -92,7 +95,7 @@ class _MangaScrollBehavior extends MaterialScrollBehavior {
 }
 
 enum _Paper {
-  black('纯黑', Color(0xFF0B0D12)),
+  black('纯黑', Color(0xFF000000)),
   night('深夜灰', Color(0xFF1A1D24)),
   warm('暖纸色', Color(0xFFF3ECD8));
 
@@ -600,7 +603,8 @@ class _MangaReaderPageState extends ConsumerState<_ReadingSession> {
       tooltip: '上一话',
       onPressed: hasPrevChapter ? () => _loadChapter(_chapterIndex - 1) : null,
       icon: Icon(
-        mode.isRtl ? Icons.skip_next_rounded : Icons.skip_previous_rounded,
+        mode.isRtl ? FLucideIcons.skipForward : FLucideIcons.skipBack,
+        size: 18,
         color: hasPrevChapter ? Colors.white : Colors.white38,
       ),
     );
@@ -608,7 +612,8 @@ class _MangaReaderPageState extends ConsumerState<_ReadingSession> {
       tooltip: '下一话',
       onPressed: hasNextChapter ? () => _loadChapter(_chapterIndex + 1) : null,
       icon: Icon(
-        mode.isRtl ? Icons.skip_previous_rounded : Icons.skip_next_rounded,
+        mode.isRtl ? FLucideIcons.skipBack : FLucideIcons.skipForward,
+        size: 18,
         color: hasNextChapter ? Colors.white : Colors.white38,
       ),
     );
@@ -725,7 +730,9 @@ class _MangaReaderPageState extends ConsumerState<_ReadingSession> {
                             builder: (_, int page, _) => DecoratedBox(
                               key: const Key('manga-corner-status'),
                               decoration: BoxDecoration(
-                                color: const Color(0xDB0B0D12),
+                                color: context.gemiColors.isOled
+                                    ? const Color(0xFF000000)
+                                    : const Color(0xDB0B0D12),
                                 borderRadius: BorderRadius.circular(10),
                                 border: Border.all(
                                   color: Colors.white.withValues(alpha: 0.16),
@@ -771,9 +778,12 @@ class _MangaReaderPageState extends ConsumerState<_ReadingSession> {
                       child: GlassPanel(
                         key: const Key('manga-chapter-end-card'),
                         forceDark: true,
-                        radius: 22,
+                        radius: 16,
+                        rimStrength: 0.80,
                         child: ColoredBox(
-                          color: const Color(0xCC0B0D12),
+                          color: context.gemiColors.isOled
+                              ? const Color(0xFF000000)
+                              : const Color(0xCC0B0D12),
                           child: Padding(
                             padding: const EdgeInsets.symmetric(
                               horizontal: 16,
@@ -799,7 +809,7 @@ class _MangaReaderPageState extends ConsumerState<_ReadingSession> {
                                   overflow: TextOverflow.ellipsis,
                                   style: const TextStyle(
                                     color: Colors.white,
-                                    fontWeight: FontWeight.w800,
+                                    fontWeight: FontWeight.w700,
                                     fontSize: 15,
                                   ),
                                 ),
@@ -820,6 +830,12 @@ class _MangaReaderPageState extends ConsumerState<_ReadingSession> {
                                     ),
                                     const SizedBox(width: 8),
                                     FilledButton(
+                                      style: FilledButton.styleFrom(
+                                        backgroundColor: Colors.white,
+                                        foregroundColor: const Color(
+                                          0xFF09090B,
+                                        ),
+                                      ),
                                       onPressed: () =>
                                           _loadChapter(_chapterIndex + 1),
                                       child: const Text('进入下一话'),
@@ -896,7 +912,8 @@ class _MangaReaderPageState extends ConsumerState<_ReadingSession> {
                             padding: const EdgeInsets.fromLTRB(12, 10, 12, 0),
                             child: GlassPanel(
                               forceDark: true,
-                              radius: 24,
+                              radius: 16,
+                              rimStrength: 0.82,
                               child: Row(
                                 children: [
                                   IconButton(
@@ -905,7 +922,8 @@ class _MangaReaderPageState extends ConsumerState<_ReadingSession> {
                                         : VisualDensity.standard,
                                     tooltip: '返回',
                                     icon: const Icon(
-                                      Icons.arrow_back,
+                                      FLucideIcons.arrowLeft,
+                                      size: 19,
                                       color: Colors.white,
                                     ),
                                     onPressed: () => context.canPop()
@@ -925,7 +943,7 @@ class _MangaReaderPageState extends ConsumerState<_ReadingSession> {
                                           style: TextStyle(
                                             color: Colors.white,
                                             fontSize: narrow ? 13 : 14,
-                                            fontWeight: FontWeight.w700,
+                                            fontWeight: FontWeight.w600,
                                           ),
                                         ),
                                         Text(
@@ -933,7 +951,7 @@ class _MangaReaderPageState extends ConsumerState<_ReadingSession> {
                                           maxLines: 1,
                                           overflow: TextOverflow.ellipsis,
                                           style: const TextStyle(
-                                            color: Colors.white70,
+                                            color: Color(0xEBFFFFFF),
                                             fontSize: 11,
                                           ),
                                         ),
@@ -981,7 +999,8 @@ class _MangaReaderPageState extends ConsumerState<_ReadingSession> {
                                           : VisualDensity.standard,
                                       tooltip: '章节目录',
                                       icon: const Icon(
-                                        Icons.list_rounded,
+                                        FLucideIcons.list,
+                                        size: 18,
                                         color: Colors.white,
                                       ),
                                       onPressed: () =>
@@ -1027,7 +1046,8 @@ class _MangaReaderPageState extends ConsumerState<_ReadingSession> {
                             padding: const EdgeInsets.fromLTRB(12, 0, 12, 12),
                             child: GlassPanel(
                               forceDark: true,
-                              radius: 24,
+                              radius: 16,
+                              rimStrength: 0.82,
                               child: Padding(
                                 padding: const EdgeInsets.symmetric(
                                   horizontal: 10,
@@ -1258,23 +1278,27 @@ class _MangaReaderPageState extends ConsumerState<_ReadingSession> {
                               Positioned(
                                 top: _isDemo ? 16 : 0,
                                 bottom: _isDemo ? 16 : 0,
-                                width: 22,
-                                child: const IgnorePointer(
-                                  key: Key('manga-book-spine'),
-                                  child: DecoratedBox(
-                                    decoration: BoxDecoration(
-                                      gradient: LinearGradient(
-                                        colors: [
-                                          Colors.transparent,
-                                          Color(0x18000000),
-                                          Color(0x5C000000),
-                                          Color(0x18000000),
-                                          Colors.transparent,
-                                        ],
-                                        stops: [0, .32, .5, .68, 1],
-                                      ),
-                                    ),
-                                  ),
+                                width: context.gemiColors.isOled ? 1.5 : 22,
+                                child: IgnorePointer(
+                                  key: const Key('manga-book-spine'),
+                                  child: context.gemiColors.isOled
+                                      ? const ColoredBox(
+                                          color: Color(0xFF000000),
+                                        )
+                                      : const DecoratedBox(
+                                          decoration: BoxDecoration(
+                                            gradient: LinearGradient(
+                                              colors: [
+                                                Colors.transparent,
+                                                Color(0x18000000),
+                                                Color(0x5C000000),
+                                                Color(0x18000000),
+                                                Colors.transparent,
+                                              ],
+                                              stops: [0, .32, .5, .68, 1],
+                                            ),
+                                          ),
+                                        ),
                                 ),
                               ),
                             ],
@@ -1300,9 +1324,12 @@ class _MangaReaderPageState extends ConsumerState<_ReadingSession> {
           child: GlassPanel(
             key: const Key('manga-chapter-end-card'),
             forceDark: true,
-            radius: 22,
+            radius: 16,
+            rimStrength: 0.80,
             child: ColoredBox(
-              color: const Color(0xCC0B0D12),
+              color: context.gemiColors.isOled
+                  ? const Color(0xFF000000)
+                  : const Color(0xCC0B0D12),
               child: Padding(
                 padding: const EdgeInsets.all(20),
                 child: Column(
@@ -1323,15 +1350,19 @@ class _MangaReaderPageState extends ConsumerState<_ReadingSession> {
                       textAlign: TextAlign.center,
                       style: const TextStyle(
                         color: Colors.white,
-                        fontWeight: FontWeight.w800,
+                        fontWeight: FontWeight.w700,
                         fontSize: 16,
                       ),
                     ),
                     if (nextTitle != null) ...[
                       const SizedBox(height: 14),
                       FilledButton.icon(
+                        style: FilledButton.styleFrom(
+                          backgroundColor: Colors.white,
+                          foregroundColor: const Color(0xFF09090B),
+                        ),
                         onPressed: () => _loadChapter(_chapterIndex + 1),
-                        icon: const Icon(Icons.navigate_next_rounded),
+                        icon: const Icon(FLucideIcons.chevronRight, size: 16),
                         label: const Text('进入下一话'),
                       ),
                     ],
@@ -1451,6 +1482,7 @@ class _MangaReaderPageState extends ConsumerState<_ReadingSession> {
       context: context,
       useSafeArea: true,
       isScrollControlled: true,
+      constraints: const BoxConstraints(maxWidth: 540),
       showDragHandle: true,
       builder: (BuildContext sheetContext) => StatefulBuilder(
         builder: (BuildContext sheetContext, StateSetter setSheetState) {
@@ -1491,30 +1523,26 @@ class _MangaReaderPageState extends ConsumerState<_ReadingSession> {
                   ),
                   const SizedBox(height: 8),
                   Wrap(
-                    spacing: 8,
-                    runSpacing: 8,
+                    spacing: 6,
+                    runSpacing: 6,
                     children: [
-                      ChoiceChip(
-                        label: const Text('右到左（日漫）'),
+                      GemiFilterPill(
+                        label: '右到左（日漫）',
                         selected: !active.isWebtoon && active.isRtl,
-                        onSelected: (_) {
-                          pick(
-                            active.isWebtoon
-                                ? MangaReadingMode.singleRtl
-                                : active.withRtl(true),
-                          );
-                        },
+                        onTap: () => pick(
+                          active.isWebtoon
+                              ? MangaReadingMode.singleRtl
+                              : active.withRtl(true),
+                        ),
                       ),
-                      ChoiceChip(
-                        label: const Text('左到右（国漫/美漫）'),
+                      GemiFilterPill(
+                        label: '左到右（国漫/美漫）',
                         selected: !active.isWebtoon && !active.isRtl,
-                        onSelected: (_) {
-                          pick(
-                            active.isWebtoon
-                                ? MangaReadingMode.single
-                                : active.withRtl(false),
-                          );
-                        },
+                        onTap: () => pick(
+                          active.isWebtoon
+                              ? MangaReadingMode.single
+                              : active.withRtl(false),
+                        ),
                       ),
                     ],
                   ),
@@ -1525,40 +1553,40 @@ class _MangaReaderPageState extends ConsumerState<_ReadingSession> {
                   ),
                   const SizedBox(height: 8),
                   Wrap(
-                    spacing: 8,
-                    runSpacing: 8,
+                    spacing: 6,
+                    runSpacing: 6,
                     children: [
-                      ChoiceChip(
-                        label: const Text('单页翻页'),
+                      GemiFilterPill(
+                        label: '单页翻页',
                         selected: active.isSingle,
-                        onSelected: (_) => pick(
+                        onTap: () => pick(
                           rtl
                               ? MangaReadingMode.singleRtl
                               : MangaReadingMode.single,
                         ),
                       ),
-                      ChoiceChip(
-                        label: const Text('双页对开'),
+                      GemiFilterPill(
+                        label: '双页对开',
                         selected: active.isDouble && !active.hasSingleCover,
-                        onSelected: (_) => pick(
+                        onTap: () => pick(
                           rtl
                               ? MangaReadingMode.doubleRtl
                               : MangaReadingMode.doubleLtr,
                         ),
                       ),
-                      ChoiceChip(
-                        label: const Text('双页 · 首页单排'),
+                      GemiFilterPill(
+                        label: '双页 · 首页单排',
                         selected: active.hasSingleCover,
-                        onSelected: (_) => pick(
+                        onTap: () => pick(
                           rtl
                               ? MangaReadingMode.doubleCoverRtl
                               : MangaReadingMode.doubleCoverLtr,
                         ),
                       ),
-                      ChoiceChip(
-                        label: const Text('条漫长滑'),
+                      GemiFilterPill(
+                        label: '条漫长滑',
                         selected: active.isWebtoon,
-                        onSelected: (_) => pick(MangaReadingMode.webtoon),
+                        onTap: () => pick(MangaReadingMode.webtoon),
                       ),
                     ],
                   ),
@@ -1569,22 +1597,61 @@ class _MangaReaderPageState extends ConsumerState<_ReadingSession> {
                   ),
                   const SizedBox(height: 8),
                   Wrap(
-                    spacing: 8,
+                    spacing: 6,
+                    runSpacing: 6,
                     children: [
                       for (final paper in _Paper.values)
-                        ChoiceChip(
-                          label: Text(paper.label),
-                          selected: paper == _paper,
-                          showCheckmark: false,
-                          avatar: CircleAvatar(
-                            backgroundColor: paper.color,
-                            child: paper == _paper
-                                ? Icon(Icons.check, size: 14, color: _ink)
-                                : null,
-                          ),
-                          onSelected: (_) {
-                            setState(() => _paper = paper);
-                            setSheetState(() {});
+                        Builder(
+                          builder: (BuildContext pillCtx) {
+                            final GemiNekoSemanticColors pillGemi =
+                                pillCtx.gemiColors;
+                            final bool selectedPaper = paper == _paper;
+                            final Color pillBg = selectedPaper
+                                ? pillGemi.controlAccent
+                                : pillGemi.elevatedSurface;
+                            final bool needsContrastRing =
+                                GemiNekoTheme.contrastRatio(
+                                  paper.color,
+                                  pillBg,
+                                ) <
+                                3.0;
+                            final Color swatchBorder = needsContrastRing
+                                ? GemiNekoTheme.contrastForeground(pillBg)
+                                : pillGemi.glassBorder;
+                            return GemiFilterPill(
+                              label: paper.label,
+                              selected: selectedPaper,
+                              leading: Padding(
+                                padding: const EdgeInsets.only(right: 6),
+                                child: Container(
+                                  width: 16,
+                                  height: 16,
+                                  decoration: BoxDecoration(
+                                    shape: BoxShape.circle,
+                                    color: paper.color,
+                                    border: Border.all(
+                                      color: swatchBorder,
+                                      width: needsContrastRing ? 1.1 : 0.8,
+                                    ),
+                                  ),
+                                  alignment: Alignment.center,
+                                  child: selectedPaper
+                                      ? Icon(
+                                          FLucideIcons.check,
+                                          size: 10,
+                                          color:
+                                              GemiNekoTheme.contrastForeground(
+                                                paper.color,
+                                              ),
+                                        )
+                                      : null,
+                                ),
+                              ),
+                              onTap: () {
+                                setState(() => _paper = paper);
+                                setSheetState(() {});
+                              },
+                            );
                           },
                         ),
                     ],
@@ -1615,6 +1682,7 @@ class _MangaReaderPageState extends ConsumerState<_ReadingSession> {
       context: context,
       useSafeArea: true,
       isScrollControlled: true,
+      constraints: const BoxConstraints(maxWidth: 520),
       showDragHandle: true,
       builder: (context) => SafeArea(
         child: ConstrainedBox(
@@ -1622,11 +1690,19 @@ class _MangaReaderPageState extends ConsumerState<_ReadingSession> {
             maxHeight: MediaQuery.sizeOf(context).height * 0.65,
           ),
           child: ListView.builder(
+            padding: const EdgeInsets.fromLTRB(12, 0, 12, 12),
             itemCount: chapters.length,
             itemBuilder: (context, i) => ListTile(
+              shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(10),
+              ),
               selected: i == _chapterIndex,
+              selectedTileColor: context.gemiColors.subtleSurface,
+              selectedColor: context.gemiColors.readableAccent,
               title: Text(chapters[i].title),
-              trailing: i == _chapterIndex ? const Icon(Icons.check) : null,
+              trailing: i == _chapterIndex
+                  ? const Icon(FLucideIcons.check, size: 16)
+                  : null,
               onTap: () {
                 Navigator.pop(context);
                 _loadChapter(i);

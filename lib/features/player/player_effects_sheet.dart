@@ -1,12 +1,15 @@
 import 'dart:math';
 
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:forui/forui.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../app/app_state.dart';
+import '../../app/theme.dart';
 import '../../core/anime4k_preset.dart';
 import '../../core/danmaku/danmaku_model.dart';
 import '../../core/danmaku/danmaku_parser.dart';
+import '../../shared/widgets/gemi_surfaces.dart';
 
 Future<void> showAnime4kSheet(
   BuildContext context, {
@@ -17,6 +20,7 @@ Future<void> showAnime4kSheet(
   context: context,
   useSafeArea: true,
   isScrollControlled: true,
+  constraints: const BoxConstraints(maxWidth: 560),
   showDragHandle: true,
   builder: (context) => Consumer(
     builder: (context, ref, _) {
@@ -81,9 +85,16 @@ Future<void> showAnime4kSheet(
               ],
               for (final preset in Anime4kPreset.values)
                 ListTile(
+                  shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(10),
+                  ),
                   selected: preset == current,
+                  selectedTileColor: context.gemiColors.subtleSurface,
+                  selectedColor: context.gemiColors.readableAccent,
                   title: Text(preset.label),
-                  trailing: preset == current ? const Icon(Icons.check) : null,
+                  trailing: preset == current
+                      ? const Icon(FLucideIcons.check, size: 16)
+                      : null,
                   onTap: () {
                     ref
                         .read(playerPrefsProvider.notifier)
@@ -109,6 +120,7 @@ Future<void> showDanmakuSheet(
   context: context,
   useSafeArea: true,
   isScrollControlled: true,
+  constraints: const BoxConstraints(maxWidth: 560),
   showDragHandle: true,
   builder: (context) => _DanmakuSheet(position, preview, onLoad),
 );
@@ -203,13 +215,13 @@ class _SheetState extends ConsumerState<_DanmakuSheet> {
                 IconButton(
                   tooltip: '完成',
                   onPressed: () => Navigator.pop(context),
-                  icon: const Icon(Icons.close),
+                  icon: const Icon(FLucideIcons.x, size: 18),
                 ),
               ],
             ),
-            SwitchListTile(
-              contentPadding: EdgeInsets.zero,
-              title: const Text('显示弹幕'),
+            GemiSwitchTile(
+              icon: FLucideIcons.captions,
+              title: '显示弹幕',
               value: c.enabled,
               onChanged: (v) => save(c.copyWith(enabled: v)),
             ),
@@ -285,14 +297,14 @@ class _SheetState extends ConsumerState<_DanmakuSheet> {
             ),
             const SizedBox(height: 8),
             Wrap(
-              spacing: 8,
-              runSpacing: 8,
+              spacing: 6,
+              runSpacing: 6,
               children: [
                 for (final ratio in [.25, .5, .75, 1.0])
-                  ChoiceChip(
-                    label: Text('${(ratio * 100).round()}%'),
+                  GemiFilterPill(
+                    label: '${(ratio * 100).round()}%',
                     selected: c.areaRatio == ratio,
-                    onSelected: (_) => save(c.copyWith(areaRatio: ratio)),
+                    onTap: () => save(c.copyWith(areaRatio: ratio)),
                   ),
               ],
             ),
@@ -300,18 +312,18 @@ class _SheetState extends ConsumerState<_DanmakuSheet> {
             Text('滚动速度', style: Theme.of(context).textTheme.titleSmall),
             const SizedBox(height: 8),
             Wrap(
-              spacing: 8,
-              runSpacing: 8,
+              spacing: 6,
+              runSpacing: 6,
               children: [
                 for (final (name, seconds) in const [
                   ('慢', 12.0),
                   ('中', 8.0),
                   ('快', 5.0),
                 ])
-                  ChoiceChip(
-                    label: Text(name),
+                  GemiFilterPill(
+                    label: name,
                     selected: c.speedSec == seconds,
-                    onSelected: (_) => save(c.copyWith(speedSec: seconds)),
+                    onTap: () => save(c.copyWith(speedSec: seconds)),
                   ),
               ],
             ),
@@ -319,23 +331,23 @@ class _SheetState extends ConsumerState<_DanmakuSheet> {
             Text('可见弹幕类型', style: Theme.of(context).textTheme.titleSmall),
             const SizedBox(height: 8),
             Wrap(
-              spacing: 8,
-              runSpacing: 8,
+              spacing: 6,
+              runSpacing: 6,
               children: [
-                FilterChip(
-                  label: const Text('滚动'),
+                GemiFilterPill(
+                  label: '滚动',
                   selected: c.showScroll,
-                  onSelected: (v) => save(c.copyWith(showScroll: v)),
+                  onTap: () => save(c.copyWith(showScroll: !c.showScroll)),
                 ),
-                FilterChip(
-                  label: const Text('顶部'),
+                GemiFilterPill(
+                  label: '顶部',
                   selected: c.showTop,
-                  onSelected: (v) => save(c.copyWith(showTop: v)),
+                  onTap: () => save(c.copyWith(showTop: !c.showTop)),
                 ),
-                FilterChip(
-                  label: const Text('底部'),
+                GemiFilterPill(
+                  label: '底部',
                   selected: c.showBottom,
-                  onSelected: (v) => save(c.copyWith(showBottom: v)),
+                  onTap: () => save(c.copyWith(showBottom: !c.showBottom)),
                 ),
               ],
             ),
@@ -350,7 +362,7 @@ class _SheetState extends ConsumerState<_DanmakuSheet> {
                 suffixIcon: IconButton(
                   tooltip: '添加屏蔽词',
                   onPressed: add,
-                  icon: const Icon(Icons.add),
+                  icon: const Icon(FLucideIcons.plus, size: 17),
                 ),
               ),
             ),

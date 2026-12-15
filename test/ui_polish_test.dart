@@ -7,15 +7,18 @@ import 'package:flutter/semantics.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:forui/forui.dart';
 import 'package:gemineko_app/app/app_shell.dart';
 import 'package:gemineko_app/app/app_state.dart';
 import 'package:gemineko_app/app/theme.dart';
+import 'package:gemineko_app/core/anime4k_preset.dart';
 import 'package:gemineko_app/core/manga_reading_mode.dart';
 import 'package:gemineko_app/data/db/app_database.dart';
 import 'package:gemineko_app/data/sync/webdav_sync.dart';
 import 'package:gemineko_app/features/detail/detail_page.dart';
 import 'package:gemineko_app/features/manga/manga_reader_page.dart';
 import 'package:gemineko_app/features/player/player_page.dart';
+import 'package:gemineko_app/features/settings/settings_page.dart';
 import 'package:gemineko_app/main.dart';
 import 'package:gemineko_app/protocols/maccms/maccms_client.dart';
 import 'package:gemineko_app/protocols/maccms/subscription_parser.dart';
@@ -536,9 +539,12 @@ void main() {
       final fromA = engines.single.url!.host == 'a.example.test';
       await tap(tester, find.byTooltip('剧场全屏'));
       await tap(tester, find.byTooltip('选集与换源'));
-      await tap(tester, find.widgetWithText(ChoiceChip, '备用'));
+      await tap(tester, find.widgetWithText(GemiFilterPill, '备用'));
       expect(engines.last.url!.path, '/backup.mp4');
-      await tap(tester, find.widgetWithText(ChoiceChip, fromA ? '乙站' : '甲站'));
+      await tap(
+        tester,
+        find.widgetWithText(GemiFilterPill, fromA ? '乙站' : '甲站'),
+      );
       expect(
         engines.last.url!.host,
         fromA ? 'b.example.test' : 'a.example.test',
@@ -556,9 +562,9 @@ void main() {
       for (final (label, color) in [
         ('深夜灰', 0xFF1A1D24),
         ('暖纸色', 0xFFF3ECD8),
-        ('纯黑', 0xFF0B0D12),
+        ('纯黑', 0xFF000000),
       ]) {
-        await tap(tester, find.widgetWithText(ChoiceChip, label));
+        await tap(tester, find.widgetWithText(GemiFilterPill, label));
         expect(
           tester.widget<Scaffold>(find.byType(Scaffold)).backgroundColor,
           Color(color),
@@ -2930,6 +2936,402 @@ void main() {
           ),
         );
         expect(idlePillMat.color, darkGemi.elevatedSurface);
+      },
+    );
+
+    testWidgets(
+      '第四批控件单测：GemiSwitchTile 单语义单焦点、点击拖动单次回调、禁用语义及无 FTheme 独立校准',
+      (tester) async {
+        int toggles = 0;
+        bool current = false;
+        final FocusNode nextBtnFocus = FocusNode();
+        addTearDown(nextBtnFocus.dispose);
+        final ThemeData darkTheme = GemiNekoTheme.build(
+          const GemiNekoThemeConfig(),
+        );
+        // 故意不包裹 FTheme，验证独立子树下仍注入校准后的 FSwitchStyle 而非浅色低对比回退
+        await tester.pumpWidget(
+          MaterialApp(
+            theme: darkTheme,
+            home: Scaffold(
+              body: StatefulBuilder(
+                builder: (BuildContext context, StateSetter setLocal) => Column(
+                  children: [
+                    GemiSwitchTile(
+                      icon: FLucideIcons.sparkles,
+                      title: '可切开关',
+                      subtitle: '单节点测试',
+                      value: current,
+                      onChanged: (bool next) {
+                        toggles++;
+                        setLocal(() => current = next);
+                      },
+                    ),
+                    const GemiSwitchTile(
+                      title: '禁用开关',
+                      value: true,
+                      onChanged: null,
+                    ),
+                    const GemiSettingsTile(
+                      title: '禁用设置行',
+                      enabled: false,
+                      onTap: null,
+                    ),
+                    TextButton(
+                      focusNode: nextBtnFocus,
+                      onPressed: () {},
+                      child: const Text('下一焦点'),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        );
+        final SemanticsHandle sem = tester.ensureSemantics();
+        try {
+          // 1. 整行仅产生一个 toggled 语义节点，禁用态准确标记 isEnabled: false
+          expect(
+            tester.getSemantics(find.byType(GemiSwitchTile).first),
+            matchesSemantics(
+              hasToggledState: true,
+              isToggled: false,
+              hasEnabledState: true,
+              isEnabled: true,
+              isFocusable: true,
+              hasFocusAction: true,
+              hasTapAction: true,
+              label: '可切开关',
+              hint: '单节点测试',
+            ),
+          );
+          expect(
+            tester.getSemantics(find.byType(GemiSwitchTile).last),
+            matchesSemantics(
+              hasToggledState: true,
+              isToggled: true,
+              hasEnabledState: true,
+              isEnabled: false,
+              label: '禁用开关',
+            ),
+          );
+          expect(
+            tester.getSemantics(find.byType(GemiSettingsTile)),
+            matchesSemantics(
+              isButton: true,
+              hasEnabledState: true,
+              isEnabled: false,
+              label: '禁用设置行',
+            ),
+          );
+        } finally {
+          sem.dispose();
+        }
+
+        // 2. 点击标题区域、直接点击 FSwitch 与横向拖动 FSwitch 各仅触发一次回调
+        await tester.tap(find.text('可切开关'));
+        await tester.pumpAndSettle();
+        expect((toggles, current), (1, true));
+        await tester.tap(find.byType(FSwitch).first);
+        await tester.pumpAndSettle();
+        expect((toggles, current), (2, false));
+        final Rect switchRect = tester.getRect(find.byType(FSwitch).first);
+        await tester.timedDragFrom(
+          Offset(switchRect.left + 12, switchRect.center.dy),
+          const Offset(42, 0),
+          const Duration(milliseconds: 200),
+        );
+        await tester.pumpAndSettle();
+        expect((toggles, current), (3, true));
+
+        // 3. 禁用开关忽略点击（IgnorePointer 阻断指针，预期命中失败）
+        await tester.tap(find.byType(FSwitch).last, warnIfMissed: false);
+        await tester.pump();
+        expect(toggles, 3);
+
+        // 4. 键盘 Tab 仅在可切开关停留一次，按 Space 切换一次，再按 Tab 直接跳至「下一焦点」
+        await tester.sendKeyEvent(LogicalKeyboardKey.tab);
+        await tester.pump();
+        expect(nextBtnFocus.hasFocus, isFalse);
+        await tester.sendKeyEvent(LogicalKeyboardKey.space);
+        await tester.pumpAndSettle();
+        expect((toggles, current), (4, false));
+        await tester.sendKeyEvent(LogicalKeyboardKey.tab);
+        await tester.pump();
+        expect(nextBtnFocus.hasFocus, isTrue);
+
+        // 5. 无 FTheme 时底层 CupertinoSwitch 仍具备校准后的高对比颜色（非白底白圆点）
+        final FSwitch activeSwitch = tester.widget<FSwitch>(
+          find.byType(FSwitch).last,
+        );
+        final FSwitchStyle resolvedStyle = activeSwitch.style(
+          FTheme.neutral.light.touch.switchStyle,
+        );
+        expect(
+          GemiNekoTheme.contrastRatio(
+            resolvedStyle.thumbColor.resolve(<FVariant>{
+              FSwitchVariant.selected,
+              FSwitchVariant.disabled,
+            }),
+            resolvedStyle.trackColor.resolve(<FVariant>{
+              FSwitchVariant.selected,
+              FSwitchVariant.disabled,
+            }),
+          ),
+          greaterThanOrEqualTo(4.5),
+        );
+      },
+    );
+
+    testWidgets(
+      '第四批回归：双端与矮屏零溢出、软键盘片源抽屉、浅色全屏暗抽屉 FTheme、OLED 纯黑实际色值',
+      (tester) async {
+        tester.platformDispatcher.textScaleFactorTestValue = 1.3;
+        addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+
+        // 1. 窄屏 360x640 + 1.3x + 浅色自定义纯白：设置页、弹幕/超清抽屉（限定 BottomSheet 作用域）与软键盘片源抽屉
+        final container = await launchPage(tester, size: const Size(360, 640));
+        container.read(importedSourcesProvider.notifier).importSites([
+          for (int i = 0; i < 6; i++)
+            ParsedSourceSite(
+              sourceKey: 's$i',
+              name: '片源站$i',
+              apiUrl: 'https://s$i.example.test/vod',
+            ),
+        ]);
+        container.read(themeConfigProvider.notifier)
+          ..setSurfaceMode(GemiNekoSurfaceMode.magazineLight)
+          ..selectCustomColor(const Color(0xFFFFFFFF));
+        await tester.pumpAndSettle();
+        await tap(tester, find.text('设置'));
+        expect(find.byType(SwitchListTile), findsNothing);
+        expect(find.byType(GemiSettingsTile), findsWidgets);
+        expect(find.byType(GemiSwitchTile), findsWidgets);
+
+        final GemiNekoSemanticColors lightGemi = Theme.of(
+          tester.element(find.byType(GemiSettingsTile).first),
+        ).extension<GemiNekoSemanticColors>()!;
+        final Finder settingsScroll = find.byType(Scrollable).first;
+
+        // 软键盘弹出时「全部片源」抽屉可滚动且末项可见可点
+        await tester.scrollUntilVisible(
+          find.text('管理全部 6 个片源'),
+          160,
+          scrollable: settingsScroll,
+        );
+        await tester.pumpAndSettle();
+        await tap(tester, find.text('管理全部 6 个片源'));
+        tester.view.viewInsets = const FakeViewPadding(bottom: 240);
+        await tester.pumpAndSettle();
+        final Finder sheetList = find
+            .descendant(
+              of: find.byType(BottomSheet),
+              matching: find.byType(Scrollable),
+            )
+            .last;
+        await tester.scrollUntilVisible(
+          find.text('片源站5'),
+          120,
+          scrollable: sheetList,
+        );
+        await tester.pumpAndSettle();
+        expect(find.text('片源站5'), findsOneWidget);
+        expect(tester.takeException(), isNull);
+        tester.view.viewInsets = FakeViewPadding.zero;
+        await tap(tester, find.text('完成'));
+
+        // Anime4K 与弹幕抽屉在 BottomSheet 内校验（避免底层设置页干扰）
+        await tester.scrollUntilVisible(
+          find.text('Anime4K 超清'),
+          180,
+          scrollable: settingsScroll,
+        );
+        await tester.pumpAndSettle();
+        await tap(tester, find.text('Anime4K 超清'));
+        final ListTile selectedA4k = tester.widget<ListTile>(
+          find.descendant(
+            of: find.byType(BottomSheet),
+            matching: find.byWidgetPredicate(
+              (Widget w) => w is ListTile && w.selected,
+            ),
+          ),
+        );
+        expect(
+          GemiNekoTheme.contrastRatio(
+            selectedA4k.selectedColor!,
+            lightGemi.subtleSurface,
+          ),
+          greaterThanOrEqualTo(4.5),
+        );
+        await tap(
+          tester,
+          find.descendant(
+            of: find.byType(BottomSheet),
+            matching: find.widgetWithText(ListTile, Anime4kPreset.off.label),
+          ),
+        );
+
+        await tap(tester, find.text('弹幕默认偏好'));
+        final Finder sheetScope = find.byType(BottomSheet);
+        expect(
+          find.descendant(of: sheetScope, matching: find.byType(ChoiceChip)),
+          findsNothing,
+        );
+        expect(
+          find.descendant(of: sheetScope, matching: find.byType(FilterChip)),
+          findsNothing,
+        );
+        expect(
+          find.descendant(
+            of: sheetScope,
+            matching: find.byType(SwitchListTile),
+          ),
+          findsNothing,
+        );
+        expect(
+          find.descendant(of: sheetScope, matching: find.byType(GemiFilterPill)),
+          findsWidgets,
+        );
+        expect(
+          find.descendant(of: sheetScope, matching: find.byType(FSwitch)),
+          findsOneWidget,
+        );
+        await tap(tester, find.byTooltip('完成'));
+
+        // 2. 浅色默认黑白下切至桌面 1280x800：验证双栏单 Scrollable 与播放器全屏暗抽屉内 FTheme 均为深色高对比
+        container.read(themeConfigProvider.notifier).selectPreset('mono');
+        tester.view.physicalSize = const Size(1280, 800);
+        await tester.pumpAndSettle();
+        expect(
+          find.descendant(
+            of: find.byType(SettingsPage),
+            matching: find.byType(Scrollable),
+          ),
+          findsWidgets,
+        );
+        await tester.scrollUntilVisible(
+          find.text('播放器交互预览'),
+          200,
+          scrollable: find.byType(Scrollable).first,
+        );
+        await tester.pumpAndSettle();
+        await tap(tester, find.text('播放器交互预览'));
+        await tap(tester, find.byTooltip('剧场全屏'));
+        await tap(tester, find.byTooltip('选集与换源'));
+        final Element drawerSwitchEl = tester.element(
+          find.descendant(
+            of: find.byType(GemiSwitchTile),
+            matching: find.byType(FSwitch),
+          ),
+        );
+        expect(FTheme.of(drawerSwitchEl).colors.brightness, Brightness.dark);
+        await tap(tester, find.byTooltip('关闭选集'));
+        await tap(tester, find.byTooltip('退出剧场全屏'));
+
+        // 3. 矮屏横屏 640x360 + 1.3x 播放器无溢出，且切 OLED 纯黑后验证全部实际色值（纯黑、零阴影、零滤镜）
+        tester.view.physicalSize = const Size(640, 360);
+        container
+            .read(themeConfigProvider.notifier)
+            .setSurfaceMode(GemiNekoSurfaceMode.oledBlack);
+        await tester.pumpAndSettle();
+        expect(find.byType(ChoiceChip), findsNothing);
+        expect(find.byType(SwitchListTile), findsNothing);
+        expect(
+          find.descendant(
+            of: find.byType(PlayerPage),
+            matching: find.byWidgetPredicate(
+              (Widget w) => w is BackdropFilter && w.enabled,
+            ),
+          ),
+          findsNothing,
+        );
+        expect(
+          find.descendant(
+            of: find.byType(PlayerPage),
+            matching: find.byWidgetPredicate(
+              (Widget w) =>
+                  w is DecoratedBox &&
+                  w.decoration is BoxDecoration &&
+                  (w.decoration as BoxDecoration).gradient != null,
+            ),
+          ),
+          findsNothing,
+        );
+        // GlassPanel(forceDark: true) 在 OLED 下使用严格纯黑 #000000 而非 #1A1C24
+        expect(
+          find.descendant(
+            of: find.byType(GlassPanel).first,
+            matching: find.byWidgetPredicate(
+              (Widget w) => w is ColoredBox && w.color == const Color(0xFF000000),
+            ),
+          ),
+          findsOneWidget,
+        );
+        final Offset rightZone =
+            tester.getTopLeft(find.byKey(const Key('player-screen'))) +
+            const Offset(520, 140);
+        await tester.tapAt(rightZone);
+        await tester.pump(const Duration(milliseconds: 50));
+        await tester.tapAt(rightZone);
+        await tester.pump(const Duration(milliseconds: 120));
+        final DecoratedBox seekBadge = tester.widget<DecoratedBox>(
+          find.byKey(const ValueKey<String>('player-seek-badge')),
+        );
+        expect(
+          (seekBadge.decoration as BoxDecoration).color,
+          const Color(0xFF000000),
+        );
+        final Text seekText = tester.widget<Text>(find.textContaining('快进'));
+        expect(seekText.style?.shadows, isNull);
+        await tester.pump(const Duration(seconds: 2));
+        await tester.pumpAndSettle();
+
+        // 4. OLED 漫画阅读器（390x844）：纯黑底为 #000000，微角标为不透明 #000000，中缝为 1.5px 纯黑实线
+        tester.view.physicalSize = const Size(390, 844);
+        final GoRouter router = GoRouter.of(
+          tester.element(find.byType(PlayerPage)),
+        );
+        router.pop();
+        await tester.pumpAndSettle();
+        router.push('/manga/read');
+        await tester.pumpAndSettle();
+        expect(
+          tester.widget<Scaffold>(find.byType(Scaffold).last).backgroundColor,
+          const Color(0xFF000000),
+        );
+        await tap(tester, find.text('模式'));
+        expect(
+          find.descendant(
+            of: find.byType(BottomSheet),
+            matching: find.byType(ChoiceChip),
+          ),
+          findsNothing,
+        );
+        await tap(tester, find.text('双页对开'));
+        await tap(tester, find.text('完成'));
+        final Finder spine = find.byKey(const Key('manga-book-spine'));
+        expect(tester.getSize(spine).width, closeTo(1.5, 0.1));
+        expect(
+          find.descendant(
+            of: spine,
+            matching: find.byWidgetPredicate(
+              (Widget w) => w is ColoredBox && w.color == const Color(0xFF000000),
+            ),
+          ),
+          findsOneWidget,
+        );
+        // 轻点中央隐藏 HUD（等待双击识别器超时结算单击）后验证 OLED 微角标使用严格不透明 #000000
+        await tester.tapAt(const Offset(195, 422));
+        await tester.pump(const Duration(milliseconds: 400));
+        await tester.pumpAndSettle();
+        final DecoratedBox cornerBadge = tester.widget<DecoratedBox>(
+          find.byKey(const Key('manga-corner-status')),
+        );
+        expect(
+          (cornerBadge.decoration as BoxDecoration).color,
+          const Color(0xFF000000),
+        );
+        expect(tester.takeException(), isNull);
       },
     );
   });

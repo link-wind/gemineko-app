@@ -14,6 +14,7 @@ import 'package:dio/dio.dart'
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:forui/forui.dart';
 import 'package:gemineko_app/app/app_shell.dart';
 import 'package:gemineko_app/app/app_state.dart';
 import 'package:gemineko_app/app/offline_state.dart';
@@ -375,7 +376,7 @@ void main() {
     expect(backup.prefs.anime4kPreset, Anime4kPreset.modeC);
     expect(backup.favorites.single.itemKey, backup.history.single.itemKey);
     dynamicPage = true;
-    await tap(tester, find.widgetWithText(ChoiceChip, '线路1'));
+    await tap(tester, find.widgetWithText(GemiFilterPill, '线路1'));
     expect(find.textContaining('需要浏览器动态嗅探'), findsOneWidget);
     expect(find.text('切换其他片源'), findsOneWidget);
     await tap(tester, find.text('切换下一线路'));
@@ -474,7 +475,7 @@ void main() {
     expect(first.openedHeaders, isEmpty);
 
     // 切源至规则甲：自动跳过动态线路 1，直接选中直链 MP4 线路 2 播放成功
-    await tap(tester, find.widgetWithText(ChoiceChip, '规则甲'));
+    await tap(tester, find.widgetWithText(GemiFilterPill, '规则甲'));
     final switched = engines.last;
     expect(switched.url?.path, '/direct.mp4');
     expect(switched.openedHeaders?['Referer'], 'https://rules.example.test/');
@@ -1343,11 +1344,11 @@ void main() {
     engines.single.bufferEvents.add(false);
     engines.single.positions.add(const Duration(seconds: 33));
     await tester.pump();
-    await tap(tester, find.widgetWithText(ChoiceChip, '乙站'));
+    await tap(tester, find.widgetWithText(GemiFilterPill, '乙站'));
     expect(find.textContaining('切源失败'), findsOneWidget);
     expect(engines.single.calls, ['open', 'play']);
     fail = false;
-    await tap(tester, find.widgetWithText(ChoiceChip, '乙站'));
+    await tap(tester, find.widgetWithText(GemiFilterPill, '乙站'));
     expect(engines.last.url!.path, '/film.mp4');
     expect(find.text('MP4 直连'), findsOneWidget);
     expect(engines.last.start, const Duration(seconds: 33));
@@ -1356,7 +1357,7 @@ void main() {
     engines.last.positions.add(const Duration(seconds: 34));
     await tester.pump();
     expect(c.read(watchHistoryProvider).first.sourceKey, 'b');
-    await tap(tester, find.widgetWithText(ChoiceChip, '甲站'));
+    await tap(tester, find.widgetWithText(GemiFilterPill, '甲站'));
     expect(engines.last.start, const Duration(seconds: 34));
     // 确认播放后发送 completed 才会进入下一集
     engines.last.emitFirstFrame();
@@ -1391,7 +1392,7 @@ void main() {
     engines.single.bufferEvents.add(false);
     engines.single.positions.add(const Duration(seconds: 35));
     await tester.pump();
-    await tap(tester, find.widgetWithText(ChoiceChip, '乙站'));
+    await tap(tester, find.widgetWithText(GemiFilterPill, '乙站'));
     // 仅收到首帧通知但仍在缓冲时，后续解码失败仍能回滚到原片源
     engines.last.emitFirstFrame();
     engines.last.bufferEvents.add(true);
@@ -1436,7 +1437,7 @@ void main() {
     engines.single.bufferEvents.add(false);
     engines.single.positions.add(const Duration(seconds: 25));
     await tester.pump();
-    await tap(tester, find.widgetWithText(ChoiceChip, '乙站'));
+    await tap(tester, find.widgetWithText(GemiFilterPill, '乙站'));
     // 乙站尚未确认播放便异常提前结束
     engines.last.endings.add(true);
     await tester.pumpAndSettle();
@@ -1541,7 +1542,7 @@ void main() {
     );
     engines.single.positions.add(const Duration(seconds: 14));
     await tester.pump();
-    await tap(tester, find.widgetWithText(ChoiceChip, '网页'));
+    await tap(tester, find.widgetWithText(GemiFilterPill, '网页'));
     expect(find.textContaining('网页线路无法直接播放'), findsOneWidget);
     await tap(tester, find.text('直连原流重试'));
     expect(engines, hasLength(1));
@@ -1550,7 +1551,7 @@ void main() {
     await tap(tester, find.text('二'));
     engines.last.positions.add(const Duration(seconds: 22));
     await tester.pump();
-    await tap(tester, find.widgetWithText(ChoiceChip, '备用'));
+    await tap(tester, find.widgetWithText(GemiFilterPill, '备用'));
     expect(engines.last.start, Duration.zero);
     expect(engines.last.url!.path, '/one.mp4');
   });
@@ -2389,7 +2390,7 @@ void main() {
       tester,
       find.descendant(
         of: find.widgetWithText(ListTile, '测试站'),
-        matching: find.byType(Switch),
+        matching: find.byType(FSwitch),
       ),
     );
     if (find.byKey(const Key('dock-minimized-pill')).evaluate().isNotEmpty) {
@@ -2464,7 +2465,9 @@ void main() {
     await tester.tap(find.text('切换其他片源'));
     await tester.pump();
     expect(
-      tester.widget<ChoiceChip>(find.widgetWithText(ChoiceChip, '乙站')).selected,
+      tester
+          .widget<GemiFilterPill>(find.widgetWithText(GemiFilterPill, '乙站'))
+          .selected,
       isTrue,
     );
     expect(
