@@ -818,33 +818,32 @@ class ResumeTile extends ConsumerWidget {
 
     return Material(
       color: gemi.elevatedSurface,
+      surfaceTintColor: Colors.transparent,
       clipBehavior: Clip.antiAlias,
       shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.circular(16),
+        borderRadius: BorderRadius.circular(12),
         side: BorderSide(
-          color: gemi.glassBorder.withValues(alpha: 0.65),
-          width: 0.8,
+          color: gemi.glassBorder,
+          width: 0.55,
         ),
       ),
-      child: GemiInteractiveSurface(
-        borderRadius: 16,
-        enableHoverLift: false,
+      child: InkWell(
         onTap: () => row._resume(context, isManga),
         child: Padding(
           padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
           child: Row(
             children: [
               SizedBox(
-                width: 46,
+                width: 44,
                 child: Cover(
                   row.coverUrl,
-                  radius: 10,
+                  radius: 8,
                   dio: coverNet.dio,
                   proxyKey: coverNet.proxyKey,
                   headers: coverNet.headers,
                   placeholderIcon: isManga
-                      ? Icons.menu_book_outlined
-                      : Icons.movie_filter_outlined,
+                      ? FLucideIcons.bookOpen
+                      : FLucideIcons.film,
                 ),
               ),
               const SizedBox(width: 12),
@@ -857,7 +856,9 @@ class ResumeTile extends ConsumerWidget {
                       row.title,
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
-                      style: Theme.of(context).textTheme.titleSmall,
+                      style: Theme.of(context).textTheme.titleSmall?.copyWith(
+                        fontWeight: FontWeight.w600,
+                      ),
                     ),
                     const SizedBox(height: 3),
                     Text(
@@ -870,12 +871,12 @@ class ResumeTile extends ConsumerWidget {
                         ],
                       ),
                     ),
-                    const SizedBox(height: 7),
+                    const SizedBox(height: 6),
                     ClipRRect(
-                      borderRadius: BorderRadius.circular(4),
+                      borderRadius: BorderRadius.circular(3),
                       child: LinearProgressIndicator(
                         value: ratio,
-                        minHeight: 3.5,
+                        minHeight: 3,
                         backgroundColor: gemi.subtleSurface,
                         color: gemi.readableAccent,
                       ),
@@ -888,7 +889,11 @@ class ResumeTile extends ConsumerWidget {
                 IconButton(
                   tooltip: '删除记录',
                   onPressed: onDelete,
-                  icon: const Icon(Icons.delete_outline, size: 20),
+                  icon: Icon(
+                    FLucideIcons.trash2,
+                    size: 16,
+                    color: gemi.mutedText,
+                  ),
                 ),
               ],
             ],

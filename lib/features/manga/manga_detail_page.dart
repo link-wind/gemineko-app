@@ -3,12 +3,12 @@ library;
 
 import 'package:dio/dio.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:forui/forui.dart';
 import 'package:go_router/go_router.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../app/app_shell.dart';
 import '../../app/app_state.dart';
-import '../../app/motion.dart';
 import '../../app/theme.dart';
 import '../../data/db/app_database.dart';
 import '../../protocols/maccms/maccms_client.dart';
@@ -224,7 +224,7 @@ class _MangaDetailPageState extends ConsumerState<MangaDetailPage> {
     final Widget cover = DetailPoster(
       child: Cover(
         detail.coverUrl,
-        placeholderIcon: Icons.menu_book_outlined,
+        placeholderIcon: FLucideIcons.bookOpen,
         dio: coverDio,
         proxyKey: proxyTag,
         headers: detail.headers,
@@ -258,7 +258,7 @@ class _MangaDetailPageState extends ConsumerState<MangaDetailPage> {
                         Text(
                           detail.title,
                           style: Theme.of(context).textTheme.headlineSmall
-                              ?.copyWith(fontWeight: FontWeight.w800),
+                              ?.copyWith(fontWeight: FontWeight.w700),
                         ),
                         const SizedBox(height: 8),
                         if (detail.author.isNotEmpty)
@@ -283,13 +283,13 @@ class _MangaDetailPageState extends ConsumerState<MangaDetailPage> {
               ),
               const SizedBox(height: 18),
               Wrap(
-                spacing: 12,
+                spacing: 10,
                 runSpacing: 10,
                 crossAxisAlignment: WrapCrossAlignment.center,
                 children: [
                   SquishPlayButton(
                     prev != null ? '继续阅读' : '开始阅读',
-                    icon: Icons.auto_stories_rounded,
+                    icon: FLucideIcons.bookOpen,
                     onPressed: detail.chapters.isEmpty
                         ? null
                         : () => _openReader(
@@ -299,23 +299,24 @@ class _MangaDetailPageState extends ConsumerState<MangaDetailPage> {
                             initialPage: prev != null ? resumePage : 0,
                           ),
                   ),
-                  MorphIconButton(
+                  GemiActionButton(
                     active: saved,
-                    icon: saved ? Icons.bookmark : Icons.bookmark_border,
+                    icon: FLucideIcons.bookmark,
+                    label: saved ? '已收藏' : '收藏',
                     tooltip: saved ? '取消收藏' : '收藏',
                     onPressed: () => ref
                         .read(favoritesProvider.notifier)
                         .toggleManga(detail),
                   ),
-                  TextButton.icon(
+                  GemiActionButton(
+                    icon: FLucideIcons.search,
+                    label: '全源搜同漫',
                     onPressed: () => GemiNekoShell.searchTitle(
                       context,
                       ref,
                       detail.title,
                       manga: true,
                     ),
-                    icon: const Icon(Icons.search_rounded, size: 18),
-                    label: const Text('全源搜同漫'),
                   ),
                 ],
               ),
@@ -329,7 +330,9 @@ class _MangaDetailPageState extends ConsumerState<MangaDetailPage> {
                   Expanded(
                     child: Text(
                       '章节列表',
-                      style: Theme.of(context).textTheme.titleLarge,
+                      style: Theme.of(context).textTheme.titleMedium?.copyWith(
+                        fontWeight: FontWeight.w600,
+                      ),
                     ),
                   ),
                   TextButton.icon(
@@ -338,8 +341,8 @@ class _MangaDetailPageState extends ConsumerState<MangaDetailPage> {
                       _chunk = 0;
                     }),
                     icon: Icon(
-                      _reversed ? Icons.arrow_upward : Icons.arrow_downward,
-                      size: 16,
+                      _reversed ? FLucideIcons.arrowUp : FLucideIcons.arrowDown,
+                      size: 15,
                     ),
                     label: Text(_reversed ? '倒序' : '正序'),
                   ),
@@ -378,39 +381,72 @@ class _MangaDetailPageState extends ConsumerState<MangaDetailPage> {
                 itemBuilder: (BuildContext context, int i) {
                   final MangaChapter ch = visibleChapters[i];
                   final bool isCurrent = prev?.episodeOrdinal == ch.ordinal;
-                  return GemiInteractiveSurface(
-                    borderRadius: isCurrent ? 12 : 16,
-                    enableHoverLift: false,
-                    onTap: () => _openReader(detail, rule, ch.ordinal - 1),
-                    child: AnimatedContainer(
-                      duration: GemiNekoMotion.resolve(
-                        context,
-                        GemiNekoMotion.fast,
+                  final double readFraction =
+                      isCurrent && prev != null && prev.fraction > 0
+                      ? prev.fraction.clamp(0.08, 1.0)
+                      : 0.0;
+                  return Material(
+                    color: isCurrent
+                        ? gemi.elevatedSurface
+                        : gemi.subtleSurface,
+                    surfaceTintColor: Colors.transparent,
+                    clipBehavior: Clip.antiAlias,
+                    shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(10),
+                      side: BorderSide(
+                        color: isCurrent
+                            ? gemi.readableAccent.withValues(alpha: 0.55)
+                            : gemi.glassBorder,
+                        width: isCurrent ? 0.9 : 0.55,
                       ),
-                      padding: const EdgeInsets.symmetric(horizontal: 12),
-                      alignment: Alignment.center,
-                      decoration: BoxDecoration(
-                        color: isCurrent ? gemi.accentSoft : gemi.subtleSurface,
-                        borderRadius: BorderRadius.circular(
-                          isCurrent ? 12 : 16,
-                        ),
-                        border: Border.all(
-                          color: isCurrent
-                              ? gemi.readableAccent.withValues(alpha: 0.65)
-                              : gemi.glassBorder.withValues(alpha: 0.45),
-                          width: isCurrent ? 1.2 : 0.7,
-                        ),
-                      ),
-                      child: Text(
-                        ch.title,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: TextStyle(
-                          fontWeight: isCurrent
-                              ? FontWeight.w700
-                              : FontWeight.w500,
-                          color: isCurrent ? gemi.readableAccent : null,
-                        ),
+                    ),
+                    child: InkWell(
+                      onTap: () => _openReader(detail, rule, ch.ordinal - 1),
+                      child: Stack(
+                        fit: StackFit.expand,
+                        children: [
+                          Center(
+                            child: Padding(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 12,
+                              ),
+                              child: Text(
+                                ch.title,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: TextStyle(
+                                  fontSize: 13,
+                                  fontWeight: isCurrent
+                                      ? FontWeight.w600
+                                      : FontWeight.w500,
+                                  color: isCurrent
+                                      ? gemi.readableAccent
+                                      : Theme.of(context).colorScheme.onSurface,
+                                ),
+                              ),
+                            ),
+                          ),
+                          if (readFraction > 0)
+                            Positioned(
+                              left: 0,
+                              right: 0,
+                              bottom: 0,
+                              height: 2.5,
+                              child: Align(
+                                alignment: Alignment.centerLeft,
+                                child: FractionallySizedBox(
+                                  widthFactor: readFraction,
+                                  heightFactor: 1.0,
+                                  child: ColoredBox(
+                                    key: const ValueKey<String>(
+                                      'chapter-progress-hairline',
+                                    ),
+                                    color: gemi.readableAccent,
+                                  ),
+                                ),
+                              ),
+                            ),
+                        ],
                       ),
                     ),
                   );

@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:forui/forui.dart';
 import 'package:go_router/go_router.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -116,22 +117,21 @@ class _ShelfPageState extends ConsumerState<ShelfPage> {
                         }),
                       ),
                     ),
-                    if (mixed)
+                    if (mixed) ...[
+                      const SizedBox(height: 10),
                       Wrap(
-                        spacing: 8,
+                        spacing: 6,
+                        runSpacing: 6,
                         children: [
                           for (final entry in const ['全部', '影视', '漫画'].indexed)
-                            ChoiceChip(
-                              showCheckmark: false,
-                              shape: const StadiumBorder(),
-                              visualDensity: VisualDensity.compact,
-                              label: Text(entry.$2),
+                            GemiFilterPill(
+                              label: entry.$2,
                               selected: filter == entry.$1,
-                              onSelected: (_) =>
-                                  setState(() => filter = entry.$1),
+                              onTap: () => setState(() => filter = entry.$1),
                             ),
                         ],
                       ),
+                    ],
                   ],
                 ),
               ),
@@ -144,7 +144,9 @@ class _ShelfPageState extends ConsumerState<ShelfPage> {
                   ? _history(wide, visibleHistory)
                   : visibleFavorites.isEmpty
                   ? _empty(
-                      index == 0 ? Icons.bookmark_border : Icons.task_alt,
+                      index == 0
+                          ? FLucideIcons.bookmark
+                          : FLucideIcons.circleCheck,
                       index == 0 ? '还没有在看的影片' : '还没有已看完的影片',
                       '在作品详情页点击收藏按钮即可加入片架追踪。',
                     )
@@ -217,7 +219,11 @@ class _ShelfPageState extends ConsumerState<ShelfPage> {
 
   Widget _history(bool wide, List<WatchProgressData> history) {
     if (history.isEmpty) {
-      return _empty(Icons.history, '还没有观看记录', '观看影视或阅读漫画后，进度会自动保存在本机便于续看。');
+      return _empty(
+        FLucideIcons.history,
+        '还没有观看记录',
+        '观看影视或阅读漫画后，进度会自动保存在本机便于续看。',
+      );
     }
     return _rows(wide, history.length, (context, i) {
       final h = history[i];
@@ -233,9 +239,9 @@ class _ShelfPageState extends ConsumerState<ShelfPage> {
           padding: const EdgeInsets.only(right: 20),
           decoration: BoxDecoration(
             color: Colors.red.shade700,
-            borderRadius: BorderRadius.circular(16),
+            borderRadius: BorderRadius.circular(12),
           ),
-          child: const Icon(Icons.delete_outline, color: Colors.white),
+          child: const Icon(FLucideIcons.trash2, size: 18, color: Colors.white),
         ),
         onDismissed: (_) {
           HapticFeedback.mediumImpact();
@@ -251,7 +257,7 @@ class _ShelfPageState extends ConsumerState<ShelfPage> {
     final offlineController = ref.read(offlineDownloadsProvider.notifier);
     if (offlineTasks.isEmpty) {
       return _empty(
-        Icons.download_for_offline_outlined,
+        FLucideIcons.download,
         '还没有离线缓存的剧集',
         '进入影片详情页点击「离线缓存」，下载完成后断网也可本地播放。',
       );
@@ -263,44 +269,63 @@ class _ShelfPageState extends ConsumerState<ShelfPage> {
     final completedOfflineCount = offlineTasks
         .where((t) => t.isCompleted)
         .length;
+    final GemiNekoSemanticColors gemi = context.gemiColors;
     return SliverMainAxisGroup(
       slivers: [
         SliverToBoxAdapter(
-          child: Row(
-            children: [
-              Expanded(
-                child: Text(
-                  '已缓存 $completedOfflineCount / ${offlineTasks.length} 集 · ${OfflineEpisodeTask.formatBytes(totalOfflineBytes)}',
-                  style: Theme.of(context).textTheme.titleSmall?.copyWith(
-                    fontFeatures: const <FontFeature>[
-                      FontFeature.tabularFigures(),
-                    ],
+          child: Padding(
+            padding: const EdgeInsets.only(bottom: 8),
+            child: Row(
+              children: [
+                Expanded(
+                  child: Text(
+                    '已缓存 $completedOfflineCount / ${offlineTasks.length} 集 · ${OfflineEpisodeTask.formatBytes(totalOfflineBytes)}',
+                    style: Theme.of(context).textTheme.titleSmall?.copyWith(
+                      fontFeatures: const <FontFeature>[
+                        FontFeature.tabularFigures(),
+                      ],
+                    ),
                   ),
                 ),
-              ),
-              TextButton(
-                onPressed: () => _confirmClearOffline(
-                  context,
-                  offlineController,
-                  offlineTasks.length,
+                TextButton(
+                  onPressed: () => _confirmClearOffline(
+                    context,
+                    offlineController,
+                    offlineTasks.length,
+                  ),
+                  child: const Text('清空缓存'),
                 ),
-                child: const Text('清空缓存'),
-              ),
-            ],
+              ],
+            ),
           ),
         ),
         _rows(wide, offlineTasks.length, (context, i) {
           final task = offlineTasks[i];
-          return Card(
+          return Material(
+            color: gemi.elevatedSurface,
+            surfaceTintColor: Colors.transparent,
+            clipBehavior: Clip.antiAlias,
+            shape: RoundedRectangleBorder(
+              borderRadius: BorderRadius.circular(12),
+              side: BorderSide(color: gemi.glassBorder, width: 0.55),
+            ),
             child: ListTile(
+              dense: true,
+              contentPadding: const EdgeInsets.symmetric(
+                horizontal: 10,
+                vertical: 2,
+              ),
               leading: SizedBox(
                 width: 42,
-                child: Cover(task.coverUrl, radius: 10),
+                child: Cover(task.coverUrl, radius: 8),
               ),
               title: Text(
                 '${task.title} · ${task.episodeLabel}',
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
+                style: Theme.of(
+                  context,
+                ).textTheme.titleSmall?.copyWith(fontWeight: FontWeight.w600),
               ),
               subtitle: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
@@ -310,11 +335,20 @@ class _ShelfPageState extends ConsumerState<ShelfPage> {
                     _offlineSubtitle(task),
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
+                    style: Theme.of(context).textTheme.bodySmall,
                   ),
                   if (task.status == OfflineDownloadStatus.downloading ||
                       task.status == OfflineDownloadStatus.paused) ...[
                     const SizedBox(height: 6),
-                    LinearProgressIndicator(value: task.progress),
+                    ClipRRect(
+                      borderRadius: BorderRadius.circular(3),
+                      child: LinearProgressIndicator(
+                        value: task.progress,
+                        minHeight: 3,
+                        backgroundColor: gemi.subtleSurface,
+                        color: gemi.readableAccent,
+                      ),
+                    ),
                   ],
                 ],
               ),
@@ -330,7 +364,7 @@ class _ShelfPageState extends ConsumerState<ShelfPage> {
                   if (task.isCompleted)
                     IconButton(
                       tooltip: '离线播放',
-                      icon: const Icon(Icons.play_arrow_rounded),
+                      icon: const Icon(FLucideIcons.play, size: 16),
                       onPressed: () => context.push(
                         '/player',
                         extra: PlayerLaunchArgs.fromOfflineTask(task),
@@ -339,18 +373,22 @@ class _ShelfPageState extends ConsumerState<ShelfPage> {
                   else if (task.isActive)
                     IconButton(
                       tooltip: '暂停缓存',
-                      icon: const Icon(Icons.pause_rounded),
+                      icon: const Icon(FLucideIcons.pause, size: 16),
                       onPressed: () => offlineController.pause(task.taskId),
                     )
                   else
                     IconButton(
                       tooltip: '继续缓存',
-                      icon: const Icon(Icons.refresh_rounded),
+                      icon: const Icon(FLucideIcons.refreshCw, size: 15),
                       onPressed: () => offlineController.resume(task.taskId),
                     ),
                   IconButton(
                     tooltip: '删除缓存',
-                    icon: const Icon(Icons.delete_outline),
+                    icon: Icon(
+                      FLucideIcons.trash2,
+                      size: 16,
+                      color: gemi.mutedText,
+                    ),
                     onPressed: () =>
                         unawaited(offlineController.remove(task.taskId)),
                   ),
@@ -435,6 +473,16 @@ class _FavoritePoster extends ConsumerWidget {
         ? resolveMangaCoverTransport(ref, f.sourceKey)
         : (dio: null, proxyKey: null, headers: const <String, String>{});
 
+    final GemiNekoSemanticColors gemi = context.gemiColors;
+    final Color trackBg = gemi.isOled
+        ? const Color(0xFF000000)
+        : const Color(0xE609090B);
+    final Color worstTrack = GemiNekoTheme.alphaComposite(trackBg, Colors.white);
+    final Color barFill =
+        GemiNekoTheme.contrastRatio(gemi.accent, worstTrack) >= 3.5
+        ? gemi.accent
+        : Colors.white;
+
     return GestureDetector(
       onLongPress: showActions,
       child: MediaPosterCard(
@@ -444,11 +492,9 @@ class _FavoritePoster extends ConsumerWidget {
         dio: coverNet.dio,
         proxyKey: coverNet.proxyKey,
         headers: coverNet.headers,
-        placeholderIcon: manga
-            ? Icons.menu_book_outlined
-            : Icons.movie_filter_outlined,
+        placeholderIcon: manga ? FLucideIcons.bookOpen : FLucideIcons.film,
         coverOverlay: ClipRRect(
-          borderRadius: BorderRadius.circular(18),
+          borderRadius: BorderRadius.circular(10),
           child: Stack(
             children: [
               Positioned(
@@ -462,12 +508,22 @@ class _FavoritePoster extends ConsumerWidget {
                     for (final entry in actions.entries)
                       PopupMenuItem(value: entry.key, child: Text(entry.value)),
                   ],
-                  icon: const CircleAvatar(
-                    radius: 15,
-                    backgroundColor: Colors.black54,
-                    child: Icon(
-                      Icons.more_horiz_rounded,
-                      size: 20,
+                  icon: Container(
+                    width: 28,
+                    height: 28,
+                    decoration: BoxDecoration(
+                      shape: BoxShape.circle,
+                      color: gemi.isOled
+                          ? const Color(0xEB000000)
+                          : const Color(0xA809090B),
+                      border: Border.all(
+                        color: Colors.white.withValues(alpha: 0.16),
+                        width: 0.5,
+                      ),
+                    ),
+                    child: const Icon(
+                      FLucideIcons.ellipsis,
+                      size: 15,
                       color: Colors.white,
                     ),
                   ),
@@ -475,9 +531,9 @@ class _FavoritePoster extends ConsumerWidget {
               ),
               if (h != null || manga)
                 Positioned(
-                  left: 7,
-                  right: 7,
-                  bottom: 9,
+                  left: 6,
+                  right: 6,
+                  bottom: 8,
                   child: Align(
                     alignment: Alignment.bottomLeft,
                     child: GemiMediaBadge(h?.episode(manga) ?? '漫画'),
@@ -490,9 +546,9 @@ class _FavoritePoster extends ConsumerWidget {
                   right: 0,
                   child: LinearProgressIndicator(
                     value: h.fraction,
-                    minHeight: 3.5,
-                    backgroundColor: Colors.black54,
-                    color: context.gemiColors.accent,
+                    minHeight: 3,
+                    backgroundColor: trackBg,
+                    color: barFill,
                   ),
                 ),
             ],

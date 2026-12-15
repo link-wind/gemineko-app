@@ -1,11 +1,11 @@
 import 'package:dio/dio.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:forui/forui.dart';
 import 'package:go_router/go_router.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../app/app_shell.dart';
 import '../../app/app_state.dart';
-import '../../app/motion.dart';
 import '../../app/offline_state.dart';
 import '../../app/theme.dart';
 import '../../core/network/bounded_http.dart';
@@ -18,6 +18,7 @@ import '../../shared/widgets/catalog.dart';
 import '../../shared/widgets/detail_components.dart';
 import '../../shared/widgets/expressive_buttons.dart';
 import '../../shared/widgets/gemi_surfaces.dart';
+import '../../shared/widgets/gemi_toast.dart';
 import '../../shared/widgets/shimmer_skeleton.dart';
 import '../player/player_launch_args.dart';
 
@@ -166,14 +167,14 @@ class _DetailPageState extends ConsumerState<DetailPage> {
                     children: [
                       if (alternatives.length > 1) ...[
                         Wrap(
-                          spacing: 8,
+                          spacing: 6,
                           runSpacing: 6,
                           children: [
                             for (final VodSummary s in alternatives.values)
-                              ChoiceChip(
-                                label: Text(s.sourceName),
+                              GemiFilterPill(
+                                label: s.sourceName,
                                 selected: s.sourceKey == key,
-                                onSelected: (_) => select(s),
+                                onTap: () => select(s),
                               ),
                           ],
                         ),
@@ -202,14 +203,14 @@ class _DetailPageState extends ConsumerState<DetailPage> {
                         children: [
                           if (alternatives.length > 1) ...[
                             Wrap(
-                              spacing: 8,
+                              spacing: 6,
                               runSpacing: 6,
                               children: [
                                 for (final VodSummary s in alternatives.values)
-                                  ChoiceChip(
-                                    label: Text(s.sourceName),
+                                  GemiFilterPill(
+                                    label: s.sourceName,
                                     selected: s.sourceKey == key,
-                                    onSelected: (_) => select(s),
+                                    onTap: () => select(s),
                                   ),
                               ],
                             ),
@@ -380,7 +381,7 @@ class _DetailPageState extends ConsumerState<DetailPage> {
                         Text(
                           d.title,
                           style: theme.headlineSmall?.copyWith(
-                            fontWeight: FontWeight.w800,
+                            fontWeight: FontWeight.w700,
                           ),
                         ),
                         if (extra != null &&
@@ -417,14 +418,37 @@ class _DetailPageState extends ConsumerState<DetailPage> {
                             crossAxisAlignment: WrapCrossAlignment.center,
                             children: [
                               if (extra.voteAverage > 0)
-                                Chip(
-                                  visualDensity: VisualDensity.compact,
-                                  avatar: const Icon(
-                                    Icons.star_rounded,
-                                    size: 16,
+                                Container(
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 8,
+                                    vertical: 4,
                                   ),
-                                  label: Text(
-                                    'TMDB ${extra.voteAverage.toStringAsFixed(1)}',
+                                  decoration: BoxDecoration(
+                                    color: gemi.subtleSurface,
+                                    borderRadius: BorderRadius.circular(8),
+                                    border: Border.all(
+                                      color: gemi.glassBorder,
+                                      width: 0.6,
+                                    ),
+                                  ),
+                                  child: Row(
+                                    mainAxisSize: MainAxisSize.min,
+                                    children: [
+                                      Icon(
+                                        FLucideIcons.star,
+                                        size: 13,
+                                        color: gemi.readableAccent,
+                                      ),
+                                      const SizedBox(width: 5),
+                                      Text(
+                                        'TMDB ${extra.voteAverage.toStringAsFixed(1)}',
+                                        style: theme.labelMedium?.copyWith(
+                                          fontFeatures: const <FontFeature>[
+                                            FontFeature.tabularFigures(),
+                                          ],
+                                        ),
+                                      ),
+                                    ],
                                   ),
                                 ),
                               if (extra.releaseDate.isNotEmpty)
@@ -436,13 +460,18 @@ class _DetailPageState extends ConsumerState<DetailPage> {
                           ),
                         ] else if (tmdbAuthFailed) ...[
                           const SizedBox(height: 8),
-                          ActionChip(
-                            avatar: const Icon(
-                              Icons.key_off_outlined,
-                              size: 16,
+                          GemiFilterPill(
+                            label: 'TMDB 凭据无效，前往设置检查',
+                            selected: false,
+                            leading: Padding(
+                              padding: const EdgeInsets.only(right: 6),
+                              child: Icon(
+                                FLucideIcons.keyRound,
+                                size: 13.5,
+                                color: Theme.of(context).colorScheme.error,
+                              ),
                             ),
-                            label: const Text('TMDB 凭据无效，前往设置检查'),
-                            onPressed: () => context.go('/settings'),
+                            onTap: () => context.go('/settings'),
                           ),
                         ],
                         if (creditParts.isNotEmpty) ...[
@@ -461,33 +490,35 @@ class _DetailPageState extends ConsumerState<DetailPage> {
               ),
               const SizedBox(height: 18),
               Wrap(
-                spacing: 12,
+                spacing: 10,
                 runSpacing: 10,
                 crossAxisAlignment: WrapCrossAlignment.center,
                 children: [
                   SquishPlayButton(
                     canResume ? '续播' : '播放',
+                    icon: FLucideIcons.play,
                     onPressed: rawEpisodes.isEmpty ? null : start,
                   ),
-                  MorphIconButton(
+                  GemiActionButton(
                     active: saved,
-                    icon: saved ? Icons.bookmark : Icons.bookmark_border,
+                    icon: FLucideIcons.bookmark,
+                    label: saved ? '已收藏' : '收藏',
                     tooltip: saved ? '取消收藏' : '收藏',
                     onPressed: () =>
                         ref.read(favoritesProvider.notifier).toggle(d),
                   ),
                   if (rawEpisodes.isNotEmpty)
-                    OutlinedButton.icon(
+                    GemiActionButton(
+                      icon: FLucideIcons.download,
+                      label: '离线缓存',
                       onPressed: () =>
                           _showOfflineCacheSheet(context, d, index, activeSite),
-                      icon: const Icon(Icons.download_for_offline_outlined),
-                      label: const Text('离线缓存'),
                     ),
-                  TextButton.icon(
+                  GemiActionButton(
+                    icon: FLucideIcons.search,
+                    label: '全源搜同片',
                     onPressed: () =>
                         GemiNekoShell.searchTitle(context, ref, d.title),
-                    icon: const Icon(Icons.search_rounded, size: 18),
-                    label: const Text('全源搜同片'),
                   ),
                 ],
               ),
@@ -514,14 +545,14 @@ class _DetailPageState extends ConsumerState<DetailPage> {
               if (sources.length > 1) ...[
                 const SizedBox(height: 16),
                 Wrap(
-                  spacing: 8,
+                  spacing: 6,
                   runSpacing: 6,
                   children: [
                     for (final s in sources)
-                      ChoiceChip(
-                        label: Text(s.sourceName),
+                      GemiFilterPill(
+                        label: s.sourceName,
                         selected: s.sourceKey == key,
-                        onSelected: (_) => select(s),
+                        onTap: () => select(s),
                       ),
                   ],
                 ),
@@ -530,17 +561,17 @@ class _DetailPageState extends ConsumerState<DetailPage> {
                 const SizedBox(height: 12),
                 recovery('该片源没有可用的 HTTP 播放线路'),
               ] else ...[
-                const SizedBox(height: 18),
+                const SizedBox(height: 16),
                 if (lines.length <= 5)
                   Wrap(
-                    spacing: 8,
+                    spacing: 6,
                     runSpacing: 6,
                     children: [
                       for (final (i, l) in lines.indexed)
-                        ChoiceChip(
-                          label: Text(l.name),
+                        GemiFilterPill(
+                          label: l.name,
                           selected: index == i,
-                          onSelected: (_) => setState(() {
+                          onTap: () => setState(() {
                             line = i;
                             _chunk = null;
                           }),
@@ -549,19 +580,23 @@ class _DetailPageState extends ConsumerState<DetailPage> {
                   )
                 else
                   SizedBox(
-                    height: 40,
+                    height:
+                        36 +
+                        (MediaQuery.textScalerOf(context).scale(13) - 13)
+                            .clamp(0.0, 20.0),
                     child: ListView.separated(
                       scrollDirection: Axis.horizontal,
                       itemCount: lines.length,
-                      separatorBuilder: (_, _) => const SizedBox(width: 8),
-                      itemBuilder: (BuildContext context, int i) => ChoiceChip(
-                        label: Text(lines[i].name),
-                        selected: index == i,
-                        onSelected: (_) => setState(() {
-                          line = i;
-                          _chunk = null;
-                        }),
-                      ),
+                      separatorBuilder: (_, _) => const SizedBox(width: 6),
+                      itemBuilder: (BuildContext context, int i) =>
+                          GemiFilterPill(
+                            label: lines[i].name,
+                            selected: index == i,
+                            onTap: () => setState(() {
+                              line = i;
+                              _chunk = null;
+                            }),
+                          ),
                     ),
                   ),
                 const SizedBox(height: 14),
@@ -571,7 +606,7 @@ class _DetailPageState extends ConsumerState<DetailPage> {
                       child: Text(
                         '选集 · 共 ${rawEpisodes.length} 集',
                         style: theme.titleMedium?.copyWith(
-                          fontWeight: FontWeight.w800,
+                          fontWeight: FontWeight.w600,
                         ),
                       ),
                     ),
@@ -583,9 +618,9 @@ class _DetailPageState extends ConsumerState<DetailPage> {
                         }),
                         icon: Icon(
                           _reversed
-                              ? Icons.arrow_upward_rounded
-                              : Icons.arrow_downward_rounded,
-                          size: 16,
+                              ? FLucideIcons.arrowUp
+                              : FLucideIcons.arrowDown,
+                          size: 15,
                         ),
                         label: Text(_reversed ? '倒序' : '正序'),
                       ),
@@ -635,6 +670,7 @@ class _DetailPageState extends ConsumerState<DetailPage> {
                   return _EpisodeGridCell(
                     label: ep.title,
                     selected: isResumed,
+                    watchedFraction: isResumed ? previous.fraction : 0,
                     cached: cached != null && cached.isCompleted,
                     onTap: () =>
                         play(d, index, ep.ordinal, alternatives: alternatives),
@@ -648,17 +684,17 @@ class _DetailPageState extends ConsumerState<DetailPage> {
   }
 
   Future<void> _showOfflineCacheSheet(
-    BuildContext context,
+    BuildContext pageContext,
     VodDetail detail,
     int lineIndex,
     ParsedSourceSite? site,
   ) => showModalBottomSheet<void>(
-    context: context,
+    context: pageContext,
     useSafeArea: true,
     isScrollControlled: true,
     showDragHandle: true,
-    builder: (context) => Consumer(
-      builder: (context, ref, _) {
+    builder: (BuildContext sheetContext) => Consumer(
+      builder: (BuildContext consumerContext, WidgetRef ref, _) {
         final PlayLine line = detail.playLines[lineIndex];
         final List<OfflineEpisodeTask> tasks = ref.watch(
           offlineDownloadsProvider,
@@ -670,10 +706,11 @@ class _DetailPageState extends ConsumerState<DetailPage> {
         final OfflineDownloadsController controller = ref.read(
           offlineDownloadsProvider.notifier,
         );
+        final String sheetTitle = '离线缓存 · ${line.name}';
         return SafeArea(
           child: ConstrainedBox(
             constraints: BoxConstraints(
-              maxHeight: MediaQuery.sizeOf(context).height * 0.72,
+              maxHeight: MediaQuery.sizeOf(consumerContext).height * 0.72,
             ),
             child: Column(
               mainAxisSize: MainAxisSize.min,
@@ -683,13 +720,20 @@ class _DetailPageState extends ConsumerState<DetailPage> {
                   child: Row(
                     children: [
                       Expanded(
-                        child: Text(
-                          '离线缓存 · ${line.name}',
-                          style: Theme.of(context).textTheme.titleLarge,
+                        child: Tooltip(
+                          message: sheetTitle,
+                          child: Text(
+                            sheetTitle,
+                            maxLines: 2,
+                            overflow: TextOverflow.ellipsis,
+                            style: Theme.of(
+                              consumerContext,
+                            ).textTheme.titleLarge,
+                          ),
                         ),
                       ),
                       TextButton(
-                        onPressed: () => Navigator.pop(context),
+                        onPressed: () => Navigator.pop(sheetContext),
                         child: const Text('完成'),
                       ),
                     ],
@@ -699,7 +743,7 @@ class _DetailPageState extends ConsumerState<DetailPage> {
                   child: ListView.builder(
                     shrinkWrap: true,
                     itemCount: line.episodes.length,
-                    itemBuilder: (context, i) {
+                    itemBuilder: (BuildContext itemContext, int i) {
                       final PlayEpisode ep = line.episodes[i];
                       final String id = OfflineEpisodeTask.buildTaskId(
                         sourceKey: detail.sourceKey,
@@ -730,7 +774,10 @@ class _DetailPageState extends ConsumerState<DetailPage> {
                         trailing: task == null
                             ? IconButton(
                                 tooltip: '缓存本集',
-                                icon: const Icon(Icons.download_rounded),
+                                icon: const Icon(
+                                  FLucideIcons.download,
+                                  size: 17,
+                                ),
                                 onPressed: () async {
                                   final String msg = await controller
                                       .enqueueEpisode(
@@ -739,28 +786,25 @@ class _DetailPageState extends ConsumerState<DetailPage> {
                                         episode: ep,
                                         site: site,
                                       );
-                                  if (!context.mounted) return;
-                                  ScaffoldMessenger.of(context)
-                                    ..hideCurrentSnackBar()
-                                    ..showSnackBar(
-                                      SnackBar(content: Text(msg)),
-                                    );
+                                  if (!mounted || !pageContext.mounted) return;
+                                  showGemiToast(pageContext, msg);
                                 },
                               )
                             : task.isCompleted
                             ? Icon(
-                                Icons.download_done_rounded,
-                                color: context.gemiColors.readableAccent,
+                                FLucideIcons.check,
+                                size: 17,
+                                color: itemContext.gemiColors.readableAccent,
                               )
                             : task.isActive
                             ? IconButton(
                                 tooltip: '暂停缓存',
-                                icon: const Icon(Icons.pause_rounded),
+                                icon: const Icon(FLucideIcons.pause, size: 16),
                                 onPressed: () => controller.pause(task.taskId),
                               )
                             : IconButton(
                                 tooltip: '继续缓存',
-                                icon: const Icon(Icons.play_arrow_rounded),
+                                icon: const Icon(FLucideIcons.play, size: 16),
                                 onPressed: () => controller.resume(task.taskId),
                               ),
                       );
@@ -782,58 +826,92 @@ class _EpisodeGridCell extends StatelessWidget {
     required this.selected,
     required this.cached,
     required this.onTap,
+    this.watchedFraction = 0,
   });
 
   final String label;
   final bool selected;
   final bool cached;
+  final double watchedFraction;
   final VoidCallback onTap;
 
   @override
   Widget build(BuildContext context) {
     final GemiNekoSemanticColors gemi = context.gemiColors;
-    return GemiInteractiveSurface(
-      borderRadius: selected ? 12 : 16,
-      enableHoverLift: false,
-      onTap: onTap,
-      child: AnimatedContainer(
-        duration: GemiNekoMotion.resolve(context, GemiNekoMotion.fast),
-        curve: GemiNekoMotion.springOvershoot,
-        padding: const EdgeInsets.symmetric(horizontal: 10),
-        alignment: Alignment.center,
-        decoration: BoxDecoration(
-          color: selected ? gemi.accentSoft : gemi.subtleSurface,
-          borderRadius: BorderRadius.circular(selected ? 12 : 16),
-          border: Border.all(
-            color: selected
-                ? gemi.readableAccent.withValues(alpha: 0.65)
-                : gemi.glassBorder.withValues(alpha: 0.45),
-            width: selected ? 1.2 : 0.7,
-          ),
+    final double barFraction = watchedFraction > 0
+        ? watchedFraction.clamp(0.08, 1.0)
+        : 0.0;
+    return Material(
+      color: selected ? gemi.elevatedSurface : gemi.subtleSurface,
+      surfaceTintColor: Colors.transparent,
+      clipBehavior: Clip.antiAlias,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(10),
+        side: BorderSide(
+          color: selected
+              ? gemi.readableAccent.withValues(alpha: 0.55)
+              : gemi.glassBorder,
+          width: selected ? 0.9 : 0.55,
         ),
-        child: Row(
-          mainAxisAlignment: MainAxisAlignment.center,
-          mainAxisSize: MainAxisSize.min,
+      ),
+      child: InkWell(
+        onTap: onTap,
+        child: Stack(
+          fit: StackFit.expand,
           children: [
-            Flexible(
-              child: Text(
-                label,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: TextStyle(
-                  fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
-                  color: selected ? gemi.readableAccent : null,
+            Center(
+              child: Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 10),
+                child: Row(
+                  mainAxisAlignment: MainAxisAlignment.center,
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Flexible(
+                      child: Text(
+                        label,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          fontSize: 13,
+                          fontWeight: selected
+                              ? FontWeight.w600
+                              : FontWeight.w500,
+                          color: selected
+                              ? gemi.readableAccent
+                              : Theme.of(context).colorScheme.onSurface,
+                        ),
+                      ),
+                    ),
+                    if (cached) ...[
+                      const SizedBox(width: 4),
+                      Icon(
+                        FLucideIcons.check,
+                        size: 13,
+                        color: gemi.readableAccent,
+                      ),
+                    ],
+                  ],
                 ),
               ),
             ),
-            if (cached) ...[
-              const SizedBox(width: 4),
-              Icon(
-                Icons.download_done_rounded,
-                size: 15,
-                color: gemi.readableAccent,
+            if (barFraction > 0)
+              Positioned(
+                left: 0,
+                right: 0,
+                bottom: 0,
+                height: 2.5,
+                child: Align(
+                  alignment: Alignment.centerLeft,
+                  child: FractionallySizedBox(
+                    widthFactor: barFraction,
+                    heightFactor: 1.0,
+                    child: ColoredBox(
+                      key: const ValueKey<String>('episode-progress-hairline'),
+                      color: gemi.readableAccent,
+                    ),
+                  ),
+                ),
               ),
-            ],
           ],
         ),
       ),

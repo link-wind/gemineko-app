@@ -4,6 +4,7 @@ library;
 import 'dart:ui' as ui;
 
 import 'package:dio/dio.dart';
+import 'package:forui/forui.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../app/motion.dart';
@@ -11,6 +12,7 @@ import '../../app/theme.dart';
 import '../../protocols/maccms/maccms_client.dart';
 import '../theme/cover_palette.dart';
 import 'catalog.dart';
+import 'gemi_surfaces.dart';
 
 /// 每段默认展示的剧集/章节数。
 const int kDetailRangeChunkSize = 50;
@@ -43,10 +45,12 @@ class DetailPoster extends StatelessWidget {
   final Widget child;
   @override
   Widget build(BuildContext context) {
-    final ambient = CoverAmbientScope.colorOf(context);
+    final Color? ambient = context.gemiColors.isOled
+        ? null
+        : CoverAmbientScope.colorOf(context);
     return DecoratedBox(
       decoration: BoxDecoration(
-        borderRadius: BorderRadius.circular(18),
+        borderRadius: BorderRadius.circular(10),
         boxShadow: [
           if (ambient != null)
             BoxShadow(
@@ -99,19 +103,31 @@ class DetailBackdropSliverAppBar extends StatelessWidget {
       padding: const EdgeInsets.all(8),
       child: Material(
         color: hasBackdrop
-            ? (isDark
-                  ? const Color(0x9910141E)
-                  : Colors.white.withValues(alpha: 0.82))
+            ? (gemi.isOled
+                  ? const Color(0xE0000000)
+                  : isDark
+                  ? const Color(0xB809090B)
+                  : Colors.white.withValues(alpha: 0.90))
             : Colors.transparent,
-        shape: const CircleBorder(),
+        shape: CircleBorder(
+          side: hasBackdrop
+              ? BorderSide(
+                  color: isDark
+                      ? Colors.white.withValues(alpha: 0.16)
+                      : const Color(0xFF09090B).withValues(alpha: 0.10),
+                  width: 0.6,
+                )
+              : BorderSide.none,
+        ),
         clipBehavior: Clip.antiAlias,
         child: IconButton(
           tooltip: '返回',
           onPressed: onBack,
           icon: Icon(
-            Icons.arrow_back,
+            FLucideIcons.arrowLeft,
+            size: 18,
             color: hasBackdrop
-                ? (isDark ? Colors.white : const Color(0xFF141821))
+                ? (isDark ? Colors.white : const Color(0xFF09090B))
                 : null,
           ),
         ),
@@ -124,19 +140,19 @@ class DetailBackdropSliverAppBar extends StatelessWidget {
         floating: false,
         elevation: 0,
         scrolledUnderElevation: 0,
-        backgroundColor: gemi.canvas.withValues(alpha: 0.92),
+        backgroundColor: gemi.canvas,
         leading: backButton,
       );
     }
 
-    final double expandedHeight = wide ? 240 : 176;
+    final double expandedHeight = wide ? 300 : 220;
     return SliverAppBar(
       pinned: true,
       stretch: true,
       elevation: 0,
       scrolledUnderElevation: 0,
       expandedHeight: expandedHeight,
-      backgroundColor: gemi.canvas.withValues(alpha: 0.94),
+      backgroundColor: gemi.canvas,
       leading: backButton,
       flexibleSpace: LayoutBuilder(
         builder: (BuildContext context, BoxConstraints constraints) {
@@ -151,7 +167,8 @@ class DetailBackdropSliverAppBar extends StatelessWidget {
                   1.0,
                 )
               : 1.0;
-          final double titleOpacity = ((collapseT - 0.55) / 0.45).clamp(
+          // 在标题开始淡入（0.65）前已将实色 canvas 遮罩铺满至 100%，保证折叠全过程对比度 ≥ 15:1。
+          final double titleOpacity = ((collapseT - 0.65) / 0.35).clamp(
             0.0,
             1.0,
           );
@@ -164,7 +181,7 @@ class DetailBackdropSliverAppBar extends StatelessWidget {
             proxyKey: proxyKey,
             headers: headers,
           );
-          if (!isLandscapeBackdrop) {
+          if (!isLandscapeBackdrop && !gemi.isOled) {
             backdropImage = ImageFiltered(
               imageFilter: ui.ImageFilter.blur(sigmaX: 16, sigmaY: 16),
               child: Transform.scale(scale: 1.12, child: backdropImage),
@@ -180,6 +197,11 @@ class DetailBackdropSliverAppBar extends StatelessWidget {
           final offset = reduced
               ? 0.0
               : (maxExtent - minExtent) * collapseT * .35;
+          // 收起阶段提前于 0.65 铺满实色 canvas，保证亮色横图折叠后标题栏全程纯底高对比且 OLED 零滤镜残留。
+          final double collapsedVeil = ((collapseT - 0.25) / 0.40).clamp(
+            0.0,
+            1.0,
+          );
           return Stack(
             fit: StackFit.expand,
             clipBehavior: Clip.hardEdge,
@@ -191,7 +213,7 @@ class DetailBackdropSliverAppBar extends StatelessWidget {
                 height: maxExtent + stretch,
                 child: ClipRect(
                   child: Opacity(
-                    opacity: (1.0 - collapseT * 0.72).clamp(0.0, 1.0),
+                    opacity: (1.0 - collapseT).clamp(0.0, 1.0),
                     child: Transform.scale(
                       scale: reduced
                           ? 1
@@ -201,22 +223,43 @@ class DetailBackdropSliverAppBar extends StatelessWidget {
                   ),
                 ),
               ),
-              Positioned.fill(
-                child: DecoratedBox(
-                  decoration: BoxDecoration(
-                    gradient: LinearGradient(
-                      begin: Alignment.topCenter,
-                      end: Alignment.bottomCenter,
-                      colors: <Color>[
-                        gemi.canvas.withValues(alpha: isDark ? 0.24 : 0.16),
-                        gemi.canvas.withValues(alpha: isDark ? 0.58 : 0.62),
-                        gemi.canvas,
-                      ],
-                      stops: const <double>[0.0, 0.64, 1.0],
+              if (!gemi.isOled)
+                Positioned.fill(
+                  child: DecoratedBox(
+                    decoration: BoxDecoration(
+                      gradient: LinearGradient(
+                        begin: Alignment.topCenter,
+                        end: Alignment.bottomCenter,
+                        colors: <Color>[
+                          gemi.canvas.withValues(alpha: isDark ? 0.16 : 0.10),
+                          gemi.canvas.withValues(alpha: isDark ? 0.28 : 0.24),
+                          gemi.canvas.withValues(alpha: isDark ? 0.64 : 0.68),
+                          gemi.canvas.withValues(alpha: 0.92),
+                          gemi.canvas,
+                        ],
+                        stops: const <double>[0.0, 0.28, 0.62, 0.86, 1.0],
+                      ),
                     ),
                   ),
+                )
+              else ...[
+                const Positioned.fill(
+                  child: ColoredBox(color: Color(0x88000000)),
                 ),
-              ),
+                const Positioned(
+                  left: 0,
+                  right: 0,
+                  bottom: 0,
+                  height: 8,
+                  child: ColoredBox(color: Color(0xFF000000)),
+                ),
+              ],
+              if (collapsedVeil > 0.01)
+                Positioned.fill(
+                  child: ColoredBox(
+                    color: gemi.canvas.withValues(alpha: collapsedVeil),
+                  ),
+                ),
               if (title.isNotEmpty && titleOpacity > 0.02)
                 Positioned(
                   left: 56,
@@ -230,7 +273,7 @@ class DetailBackdropSliverAppBar extends StatelessWidget {
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
                         style: Theme.of(context).textTheme.titleMedium
-                            ?.copyWith(fontWeight: FontWeight.w800),
+                            ?.copyWith(fontWeight: FontWeight.w600),
                       ),
                     ),
                   ),
@@ -313,9 +356,9 @@ class _ExpandableSummaryTextState extends State<ExpandableSummaryText> {
               onPressed: () => setState(() => _expanded = !_expanded),
               icon: Icon(
                 _expanded
-                    ? Icons.keyboard_arrow_up_rounded
-                    : Icons.keyboard_arrow_down_rounded,
-                size: 18,
+                    ? FLucideIcons.chevronUp
+                    : FLucideIcons.chevronDown,
+                size: 16,
               ),
               label: Text(_expanded ? '收起' : '展开全部'),
             ),
@@ -325,7 +368,7 @@ class _ExpandableSummaryTextState extends State<ExpandableSummaryText> {
   }
 }
 
-/// 50 集/话区间分段选择器（总数不超过每段大小时不渲染）。
+/// 50 集/话区间分段选择器（无框 Forui 胶囊，总数不超过每段大小时不渲染）。
 class DetailRangeChunkBar extends StatelessWidget {
   const DetailRangeChunkBar({
     super.key,
@@ -349,11 +392,13 @@ class DetailRangeChunkBar extends StatelessWidget {
     final int safeChunk = selectedChunk.clamp(0, chunkCount - 1);
 
     return SizedBox(
-      height: 40,
+      height:
+          36 +
+          (MediaQuery.textScalerOf(context).scale(13) - 13).clamp(0.0, 20.0),
       child: ListView.separated(
         scrollDirection: Axis.horizontal,
         itemCount: chunkCount,
-        separatorBuilder: (_, _) => const SizedBox(width: 8),
+        separatorBuilder: (_, _) => const SizedBox(width: 6),
         itemBuilder: (BuildContext context, int i) {
           final (int start, int end) = detailRangeBounds(
             i,
@@ -363,10 +408,10 @@ class DetailRangeChunkBar extends StatelessWidget {
           final String label = reversed
               ? '${totalCount - start}-${totalCount - end + 1}'
               : '${start + 1}-$end';
-          return ChoiceChip(
-            label: Text(label),
+          return GemiFilterPill(
+            label: label,
             selected: i == safeChunk,
-            onSelected: (_) => onSelected(i),
+            onTap: () => onSelected(i),
           );
         },
       ),

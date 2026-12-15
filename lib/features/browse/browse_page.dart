@@ -1,16 +1,18 @@
 import 'package:dio/dio.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:forui/forui.dart';
 import 'package:go_router/go_router.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../app/app_shell.dart';
 import '../../app/app_state.dart';
 import '../../app/motion.dart';
+import '../../app/theme.dart';
 import '../../protocols/maccms/maccms_client.dart';
 import '../../protocols/maccms/subscription_parser.dart';
 import '../../shared/widgets/catalog.dart';
 import '../../shared/widgets/expressive_buttons.dart';
-import '../../shared/widgets/floating_glass_dock.dart';
+import '../../shared/widgets/gemi_surfaces.dart';
 import '../../shared/widgets/shimmer_skeleton.dart';
 import '../../shared/widgets/source_import_sheet.dart';
 
@@ -82,7 +84,9 @@ class _BrowsePageState extends ConsumerState<BrowsePage> {
                       alignment: Alignment.centerLeft,
                       child: SquishPlayButton(
                         sites.isEmpty ? '导入外部片源' : '管理片源',
-                        icon: sites.isEmpty ? Icons.add : Icons.tune,
+                        icon: sites.isEmpty
+                            ? FLucideIcons.plus
+                            : FLucideIcons.slidersHorizontal,
                         onPressed: () => sites.isEmpty
                             ? showSourceImportSheet(context)
                             : context.go('/settings'),
@@ -97,62 +101,100 @@ class _BrowsePageState extends ConsumerState<BrowsePage> {
                       ? pick
                       : () => context.go('/settings'),
                   sourceRow: LayoutBuilder(
-                    builder: (context, box) => Row(
-                      children: [
-                        ConstrainedBox(
-                          constraints: BoxConstraints(
-                            maxWidth: box.maxWidth * (shortcuts ? .64 : 1),
-                          ),
-                          child: FilledButton.tonal(
-                            onPressed: pick,
-                            style: FilledButton.styleFrom(
-                              padding: const EdgeInsets.symmetric(
-                                horizontal: 12,
-                              ),
+                    builder: (context, box) {
+                      final GemiNekoSemanticColors gemi = context.gemiColors;
+                      return Row(
+                        children: [
+                          ConstrainedBox(
+                            constraints: BoxConstraints(
+                              maxWidth: box.maxWidth * (shortcuts ? .64 : 1),
                             ),
-                            child: Row(
-                              mainAxisSize: MainAxisSize.min,
-                              children: [
-                                _HealthDot(current),
-                                const SizedBox(width: 7),
-                                Flexible(
-                                  child: Text(
-                                    current.site.name,
-                                    maxLines: 1,
-                                    overflow: TextOverflow.ellipsis,
+                            child: Semantics(
+                              button: true,
+                              label: '切换片源，当前 ${current.site.name}',
+                              child: Material(
+                                color: gemi.elevatedSurface,
+                                surfaceTintColor: Colors.transparent,
+                                shape: RoundedRectangleBorder(
+                                  borderRadius: BorderRadius.circular(10),
+                                  side: BorderSide(
+                                    color: gemi.glassBorder,
+                                    width: 0.7,
                                   ),
                                 ),
-                                if (current.lastLatencyMs != null)
-                                  _Latency(current.lastLatencyMs!),
-                                const Icon(Icons.expand_more_rounded, size: 18),
-                              ],
-                            ),
-                          ),
-                        ),
-                        if (shortcuts)
-                          Expanded(
-                            child: SingleChildScrollView(
-                              scrollDirection: Axis.horizontal,
-                              child: Row(
-                                children: [
-                                  for (final source in enabled)
-                                    Padding(
-                                      padding: const EdgeInsets.only(left: 8),
-                                      child: FilterChip(
-                                        showCheckmark: false,
-                                        visualDensity: VisualDensity.compact,
-                                        label: Text(source.site.name),
-                                        selected: source == current,
-                                        onSelected: (_) =>
-                                            select(source.site.sourceKey),
+                                clipBehavior: Clip.antiAlias,
+                                child: InkWell(
+                                  key: const Key('browse-source-trigger'),
+                                  onTap: pick,
+                                  child: ExcludeSemantics(
+                                    child: ConstrainedBox(
+                                      constraints: const BoxConstraints(
+                                        minHeight: 36,
+                                      ),
+                                      child: Padding(
+                                        padding: const EdgeInsets.symmetric(
+                                          horizontal: 11,
+                                          vertical: 6,
+                                        ),
+                                        child: Row(
+                                          mainAxisSize: MainAxisSize.min,
+                                          children: [
+                                            _HealthDot(current),
+                                            const SizedBox(width: 7),
+                                            Flexible(
+                                              child: Text(
+                                                current.site.name,
+                                                maxLines: 1,
+                                                overflow: TextOverflow.ellipsis,
+                                                style: TextStyle(
+                                                  fontSize: 13,
+                                                  fontWeight: FontWeight.w600,
+                                                  color: Theme.of(
+                                                    context,
+                                                  ).colorScheme.onSurface,
+                                                ),
+                                              ),
+                                            ),
+                                            if (current.lastLatencyMs != null)
+                                              _Latency(current.lastLatencyMs!),
+                                            const SizedBox(width: 4),
+                                            Icon(
+                                              FLucideIcons.chevronsUpDown,
+                                              size: 13.5,
+                                              color: gemi.mutedText,
+                                            ),
+                                          ],
+                                        ),
                                       ),
                                     ),
-                                ],
+                                  ),
+                                ),
                               ),
                             ),
                           ),
-                      ],
-                    ),
+                          if (shortcuts)
+                            Expanded(
+                              child: SingleChildScrollView(
+                                scrollDirection: Axis.horizontal,
+                                child: Row(
+                                  children: [
+                                    for (final source in enabled)
+                                      Padding(
+                                        padding: const EdgeInsets.only(left: 6),
+                                        child: GemiFilterPill(
+                                          label: source.site.name,
+                                          selected: source == current,
+                                          onTap: () =>
+                                              select(source.site.sourceKey),
+                                        ),
+                                      ),
+                                  ],
+                                ),
+                              ),
+                            ),
+                        ],
+                      );
+                    },
                   ),
                 ),
         ),
@@ -166,12 +208,20 @@ class _HealthDot extends StatelessWidget {
   final ManagedSource source;
   @override
   Widget build(BuildContext context) {
+    final GemiNekoSemanticColors gemi = context.gemiColors;
     final (color, label) = switch (source.lastStatus) {
-      'OK' => (Colors.green, '可用'),
+      'OK' => (gemi.adShieldSuccess, '可用'),
       'FAILED' => (Theme.of(context).colorScheme.error, '测活失败'),
-      _ => (Theme.of(context).colorScheme.outline, '未测活'),
+      _ => (gemi.mutedText, '未测活'),
     };
-    return Icon(Icons.circle, size: 9, color: color, semanticLabel: label);
+    return Semantics(
+      label: label,
+      child: Container(
+        width: 7,
+        height: 7,
+        decoration: BoxDecoration(shape: BoxShape.circle, color: color),
+      ),
+    );
   }
 }
 
@@ -183,12 +233,17 @@ class _Latency extends StatelessWidget {
     margin: const EdgeInsets.only(left: 6),
     padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 2),
     decoration: BoxDecoration(
-      color: Theme.of(context).colorScheme.onSurface.withValues(alpha: .08),
-      borderRadius: BorderRadius.circular(6),
+      color: context.gemiColors.subtleSurface,
+      borderRadius: BorderRadius.circular(5),
     ),
     child: Text(
       '${ms}ms',
-      style: const TextStyle(fontFamily: 'monospace', fontSize: 11),
+      style: TextStyle(
+        fontSize: 10.5,
+        fontWeight: FontWeight.w500,
+        color: context.gemiColors.mutedText,
+        fontFeatures: const <FontFeature>[FontFeature.tabularFigures()],
+      ),
     ),
   );
 }
@@ -240,11 +295,12 @@ class _BrowseSourcePickerSheetState extends State<_BrowseSourcePickerSheet> {
               TextField(
                 decoration: const InputDecoration(
                   hintText: '搜索片源',
-                  prefixIcon: Icon(Icons.search_rounded),
+                  prefixIcon: Icon(FLucideIcons.search, size: 16),
                 ),
                 onChanged: (value) =>
                     setState(() => query = value.trim().toLowerCase()),
               ),
+              const SizedBox(height: 6),
               Flexible(
                 child: ListView.builder(
                   shrinkWrap: true,
@@ -256,7 +312,11 @@ class _BrowseSourcePickerSheetState extends State<_BrowseSourcePickerSheet> {
                     final source = matches[i].$2;
                     final active = source.site.sourceKey == widget.current;
                     return ListTile(
+                      shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(10),
+                      ),
                       selected: active,
+                      selectedColor: context.gemiColors.readableAccent,
                       leading: _HealthDot(source),
                       title: Text(
                         source.site.name,
@@ -268,7 +328,10 @@ class _BrowseSourcePickerSheetState extends State<_BrowseSourcePickerSheet> {
                         children: [
                           if (source.lastLatencyMs != null)
                             _Latency(source.lastLatencyMs!),
-                          if (active) const Icon(Icons.check_rounded),
+                          if (active) ...[
+                            const SizedBox(width: 6),
+                            const Icon(FLucideIcons.check, size: 16),
+                          ],
                         ],
                       ),
                       onTap: () =>
@@ -432,14 +495,14 @@ class _SiteCatalogState extends ConsumerState<_SiteCatalog> {
                                 ...categories,
                               ])
                                 Padding(
-                                  padding: const EdgeInsets.only(right: 8),
-                                  child: ChoiceChip(
-                                    showCheckmark: false,
-                                    visualDensity: VisualDensity.compact,
-                                    label: Text(c?.name ?? '全部分类'),
+                                  padding: const EdgeInsets.only(right: 6),
+                                  child: GemiFilterPill(
+                                    label: c?.name ?? '全部分类',
                                     selected: _type == c?.typeId,
-                                    onSelected: (active) {
-                                      if (active) _reload(type: c?.typeId);
+                                    onTap: () {
+                                      if (_type != c?.typeId) {
+                                        _reload(type: c?.typeId);
+                                      }
                                     },
                                   ),
                                 ),
@@ -498,7 +561,7 @@ class _SiteCatalogState extends ConsumerState<_SiteCatalog> {
                     ? Center(
                         child: TextButton.icon(
                           onPressed: () => _fetchNext(manual: true),
-                          icon: const Icon(Icons.expand_more_rounded),
+                          icon: const Icon(FLucideIcons.chevronDown, size: 15),
                           label: Text(_autoPaused ? '尝试加载下一页' : '继续浏览'),
                         ),
                       )
@@ -530,12 +593,22 @@ class _FilterHeader extends SliverPersistentHeaderDelegate {
     BuildContext context,
     double shrinkOffset,
     bool overlapsContent,
-  ) => GlassPanel(
-    radius: 18,
-    blurSigma: 18,
-    child: Padding(
-      padding: const EdgeInsets.symmetric(horizontal: 14),
-      child: child,
-    ),
-  );
+  ) {
+    final GemiNekoSemanticColors gemi = context.gemiColors;
+    return DecoratedBox(
+      decoration: BoxDecoration(
+        color: gemi.canvas,
+        border: Border(
+          bottom: BorderSide(
+            color: overlapsContent ? gemi.glassBorder : Colors.transparent,
+            width: 0.6,
+          ),
+        ),
+      ),
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 16),
+        child: child,
+      ),
+    );
+  }
 }

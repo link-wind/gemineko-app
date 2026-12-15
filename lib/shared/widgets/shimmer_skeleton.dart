@@ -25,7 +25,11 @@ class _GemiShimmerState extends State<GemiShimmer>
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
-    if (MediaQuery.disableAnimationsOf(context)) {
+    final bool disable =
+        MediaQuery.disableAnimationsOf(context) ||
+        (Theme.of(context).extension<GemiNekoSemanticColors>()?.isOled ??
+            false);
+    if (disable) {
       _controller.stop();
     } else if (!_controller.isAnimating) {
       _controller.repeat();
@@ -41,7 +45,9 @@ class _GemiShimmerState extends State<GemiShimmer>
   @override
   Widget build(BuildContext context) {
     final bool reduced = MediaQuery.disableAnimationsOf(context);
-    if (reduced) return widget.child;
+    final bool isOled =
+        Theme.of(context).extension<GemiNekoSemanticColors>()?.isOled ?? false;
+    if (reduced || isOled) return widget.child;
     final bool isDark = Theme.of(context).brightness == Brightness.dark;
     final Color base = isDark
         ? Colors.white.withValues(alpha: 0.06)

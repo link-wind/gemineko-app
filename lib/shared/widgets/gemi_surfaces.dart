@@ -249,3 +249,205 @@ class GemiMediaBadge extends StatelessWidget {
     );
   }
 }
+
+/// 轻盈高对比 Forui / shadcn 筛选胶囊（实色背板抗氛围光穿透，选中态反色醒目且保留键盘焦点环）。
+class GemiFilterPill extends StatefulWidget {
+  const GemiFilterPill({
+    super.key,
+    required this.label,
+    required this.selected,
+    required this.onTap,
+    this.leading,
+    this.trailing,
+  });
+
+  final String label;
+  final bool selected;
+  final VoidCallback onTap;
+  final Widget? leading;
+  final Widget? trailing;
+
+  @override
+  State<GemiFilterPill> createState() => _GemiFilterPillState();
+}
+
+class _GemiFilterPillState extends State<GemiFilterPill> {
+  bool _focused = false;
+
+  @override
+  Widget build(BuildContext context) {
+    final GemiNekoSemanticColors gemi = context.gemiColors;
+    final Color bg = widget.selected
+        ? gemi.controlAccent
+        : gemi.elevatedSurface;
+    final Color fg = widget.selected
+        ? GemiNekoTheme.contrastForeground(bg)
+        : gemi.mutedText;
+    final BorderRadius radius = BorderRadius.circular(9);
+    final BorderSide border = _focused
+        ? BorderSide(color: gemi.readableAccent, width: 1.8)
+        : widget.selected
+        ? BorderSide.none
+        : BorderSide(color: gemi.glassBorder, width: 0.65);
+    return Semantics(
+      button: true,
+      selected: widget.selected,
+      child: Material(
+        color: bg,
+        surfaceTintColor: Colors.transparent,
+        shape: RoundedRectangleBorder(borderRadius: radius, side: border),
+        clipBehavior: Clip.antiAlias,
+        child: InkWell(
+          borderRadius: radius,
+          focusColor: fg.withValues(alpha: 0.16),
+          hoverColor: fg.withValues(alpha: 0.08),
+          onFocusChange: (bool value) {
+            if (value != _focused) setState(() => _focused = value);
+          },
+          onTap: () {
+            HapticFeedback.selectionClick();
+            widget.onTap();
+          },
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(minHeight: 34),
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 7),
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: <Widget>[
+                  ?widget.leading,
+                  Flexible(
+                    child: Text(
+                      widget.label,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        fontSize: 13,
+                        height: 1.2,
+                        fontWeight: widget.selected
+                            ? FontWeight.w600
+                            : FontWeight.w500,
+                        color: fg,
+                      ),
+                    ),
+                  ),
+                  ?widget.trailing,
+                ],
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// 详情页统一等高次级操作键（42px 高度、10px 圆角、发丝微边，含禁用样式、键盘焦点环与去重语义）。
+class GemiActionButton extends StatefulWidget {
+  const GemiActionButton({
+    super.key,
+    required this.icon,
+    required this.label,
+    required this.onPressed,
+    this.active = false,
+    this.tooltip,
+  });
+
+  final IconData icon;
+  final String label;
+  final VoidCallback? onPressed;
+  final bool active;
+  final String? tooltip;
+
+  @override
+  State<GemiActionButton> createState() => _GemiActionButtonState();
+}
+
+class _GemiActionButtonState extends State<GemiActionButton> {
+  bool _focused = false;
+
+  @override
+  Widget build(BuildContext context) {
+    final GemiNekoSemanticColors gemi = context.gemiColors;
+    final bool enabled = widget.onPressed != null;
+    final Color fg = !enabled
+        ? gemi.mutedText.withValues(alpha: 0.55)
+        : widget.active
+        ? gemi.readableAccent
+        : Theme.of(context).colorScheme.onSurface;
+    final Color bg = enabled
+        ? gemi.subtleSurface
+        : gemi.subtleSurface.withValues(alpha: 0.55);
+    final BorderRadius radius = BorderRadius.circular(10);
+    final BorderSide side = _focused && enabled
+        ? BorderSide(color: gemi.readableAccent, width: 1.8)
+        : BorderSide(
+            color: !enabled
+                ? gemi.glassBorder.withValues(alpha: 0.40)
+                : widget.active
+                ? gemi.readableAccent.withValues(alpha: 0.45)
+                : gemi.glassBorder,
+            width: 0.7,
+          );
+    final Widget button = Semantics(
+      button: true,
+      enabled: enabled,
+      selected: widget.active,
+      label: widget.tooltip ?? widget.label,
+      child: Material(
+        color: bg,
+        surfaceTintColor: Colors.transparent,
+        shape: RoundedRectangleBorder(borderRadius: radius, side: side),
+        clipBehavior: Clip.antiAlias,
+        child: InkWell(
+          borderRadius: radius,
+          focusColor: fg.withValues(alpha: 0.16),
+          hoverColor: fg.withValues(alpha: 0.08),
+          onFocusChange: (bool value) {
+            if (value != _focused) setState(() => _focused = value);
+          },
+          onTap: !enabled
+              ? null
+              : () {
+                  HapticFeedback.selectionClick();
+                  widget.onPressed!();
+                },
+          child: ExcludeSemantics(
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(minHeight: 42),
+              child: Padding(
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 13,
+                  vertical: 10,
+                ),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: <Widget>[
+                    Icon(widget.icon, size: 16, color: fg),
+                    const SizedBox(width: 7),
+                    Flexible(
+                      child: Text(
+                        widget.label,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          fontSize: 13,
+                          height: 1.2,
+                          fontWeight: FontWeight.w500,
+                          color: fg,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+    return widget.tooltip == null
+        ? button
+        : Tooltip(message: widget.tooltip!, child: button);
+  }
+}

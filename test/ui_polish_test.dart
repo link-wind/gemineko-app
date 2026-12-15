@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'dart:ui' show PointerDeviceKind;
 
 import 'package:dio/dio.dart';
+import 'package:flutter/semantics.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -26,12 +27,14 @@ import 'package:gemineko_app/shared/widgets/catalog.dart';
 import 'package:gemineko_app/shared/widgets/detail_components.dart';
 import 'package:gemineko_app/shared/widgets/expressive_buttons.dart';
 import 'package:gemineko_app/shared/widgets/floating_glass_dock.dart';
+import 'package:gemineko_app/shared/widgets/gemi_surfaces.dart';
 import 'package:gemineko_app/shared/widgets/theme_wave_overlay.dart';
 import 'package:gemineko_app/shared/widgets/wavy_progress_bar.dart';
 import 'package:go_router/go_router.dart';
 import 'package:material_ui/material_ui.dart';
 
 import 'app_database_test.dart' show site, fav, row;
+import 'kazumi_fixture.dart' show sampleRule, detailPage;
 import 'widget_test.dart' show offlineApp, tap, launchCatalog, catalogResponse;
 import 'fake_playback_engine.dart';
 import 'mock_adapter.dart';
@@ -921,6 +924,7 @@ void main() {
       await tester.pumpAndSettle();
       await tap(tester, find.text('片库'));
       expect(find.byType(FilterChip), findsNothing);
+      expect(find.byType(ChoiceChip), findsNothing);
       expect(find.text('70ms'), findsOneWidget);
       expect(
         tester
@@ -928,7 +932,7 @@ void main() {
             .pinned,
         isTrue,
       );
-      await tap(tester, find.widgetWithText(FilledButton, '片源0'));
+      await tap(tester, find.byKey(const Key('browse-source-trigger')));
       expect(
         tester.widget<ListTile>(find.byType(ListTile).first).title,
         isA<Text>().having((t) => t.data, '最快可用源', '片源5'),
@@ -1014,13 +1018,14 @@ void main() {
       c.invalidate(localDataProvider);
       await tester.pumpAndSettle();
       await tap(tester, find.text('片架'));
+      expect(find.byType(ChoiceChip), findsNothing);
       expect(find.byType(MediaPosterCard), findsNWidgets(2));
-      await tap(tester, find.widgetWithText(ChoiceChip, '漫画'));
+      await tap(tester, find.widgetWithText(GemiFilterPill, '漫画'));
       expect(find.text('第12话'), findsOneWidget);
       expect(find.text('星河'), findsNothing);
       await tap(tester, find.text('历史'));
       expect(find.textContaining('第 21 / 100 页'), findsOneWidget);
-      await tap(tester, find.widgetWithText(ChoiceChip, '影视'));
+      await tap(tester, find.widgetWithText(GemiFilterPill, '影视'));
       expect(find.text('星河'), findsOneWidget);
       expect(find.text('分镜1'), findsNothing);
     });
@@ -1781,8 +1786,8 @@ void main() {
       );
       await tester.pumpAndSettle();
       // 源 A 失败后仍可看到全部 3 个候选源并直选 C
-      expect(find.widgetWithText(ChoiceChip, '正常源C'), findsOneWidget);
-      await tester.tap(find.widgetWithText(ChoiceChip, '正常源C'));
+      expect(find.widgetWithText(GemiFilterPill, '正常源C'), findsOneWidget);
+      await tester.tap(find.widgetWithText(GemiFilterPill, '正常源C'));
       await tester.pumpAndSettle();
       expect(find.text('三源恢复测试'), findsOneWidget);
       expect(find.text('播放'), findsOneWidget);
@@ -1952,7 +1957,7 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.text('来自a.example.test'), findsOneWidget);
 
-      await tester.tap(find.widgetWithText(FilterChip, '二号备源'));
+      await tester.tap(find.widgetWithText(GemiFilterPill, '二号备源'));
       await tester.pumpAndSettle();
       expect(find.text('来自b.example.test'), findsOneWidget);
 
@@ -2442,6 +2447,489 @@ void main() {
         holdReload.complete();
         await tester.pumpAndSettle();
         expect(tester.takeException(), isNull);
+      },
+    );
+
+    testWidgets(
+      '第三批回归：真实进度丝线尺寸、片库选源对比度与实色吸顶、OLED 零模糊零渐变及离线抽屉异步吐司',
+      (tester) async {
+        tester.platformDispatcher.textScaleFactorTestValue = 1.3;
+        addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+
+        final String overlongLineName = '超长线路名称测试' * 48;
+        final Completer<void> holdDetail = Completer<void>();
+        bool delayDetailOnce = false;
+        final container = await launchPage(
+          tester,
+          size: const Size(360, 640),
+          catalog: (RequestOptions r) async {
+            if (r.uri.host == 'comic.example.test') {
+              if (r.uri.path.endsWith('/chapters')) {
+                return jsonBody({
+                  'list': [
+                    {'id': 'c1', 'name': '第一话'},
+                    {'id': 'c2', 'name': '第二话'},
+                  ],
+                });
+              }
+              if (r.uri.path.startsWith('/comic/')) {
+                return jsonBody({
+                  'name': '分镜1',
+                  'author': '作者1',
+                  'summary': '漫画简介',
+                });
+              }
+              return jsonBody({
+                'list': [
+                  {'id': 'book1', 'name': '分镜1', 'author': '作者1'},
+                ],
+              });
+            }
+            if (r.uri.queryParameters['ac'] == 'detail' &&
+                r.uri.queryParameters['ids'] == '1') {
+              if (delayDetailOnce) {
+                delayDetailOnce = false;
+                await holdDetail.future;
+              }
+              return jsonBody({
+                'list': [
+                  {
+                    'vod_id': 1,
+                    'vod_name': '星河',
+                    'vod_pic': 'https://img.example.test/cover.png',
+                    'vod_remarks': '更新至12集',
+                    'vod_year': '2025',
+                    'vod_area': '日本',
+                    'vod_content': '一段用于校验第三批详情页与 OLED 纪律的简介文本。',
+                    'vod_play_from': '$overlongLineName\$\$\$备用线',
+                    'vod_play_url':
+                        '第1集\$https://m.example.test/1.m3u8#第2集\$https://m.example.test/2.m3u8\$\$\$第1集\$https://m.example.test/b1.m3u8',
+                  },
+                ],
+              });
+            }
+            return jsonBody({
+              'class': [
+                {'type_id': 7, 'type_name': '科幻'},
+                {'type_id': 18, 'type_name': '剧情'},
+              ],
+              'page': 1,
+              'pagecount': 1,
+              'list': [
+                {
+                  'vod_id': 1,
+                  'vod_name': '星河',
+                  'vod_pic': 'https://img.example.test/cover.png',
+                },
+              ],
+            });
+          },
+        );
+        final ParsedSourceSite manga = _mangaSite();
+        container.read(importedSourcesProvider.notifier).importSites([
+          site,
+          manga,
+        ]);
+        final db = container.read(appDatabaseProvider);
+        await db.flush();
+        final String mangaId = MangaClient.encodeMangaId('book1');
+        final String mangaKey = '${manga.sourceKey}:$mangaId';
+        await db.upsertFavorite(fav.toCompanion(false));
+        await db.upsertFavorite(
+          fav
+              .copyWith(
+                channel: 'manga',
+                sourceKey: manga.sourceKey,
+                vodId: mangaId,
+                itemKey: mangaKey,
+                title: '分镜1',
+              )
+              .toCompanion(false),
+        );
+        await db.upsertWatchProgress(
+          row
+              .copyWith(episodeOrdinal: 2, positionMs: 21000, durationMs: 100000)
+              .toCompanion(false),
+        );
+        await db.upsertWatchProgress(
+          row
+              .copyWith(
+                sourceKey: manga.sourceKey,
+                vodId: mangaId,
+                itemKey: mangaKey,
+                title: '分镜1',
+                episodeOrdinal: 2,
+                episodeLabel: '第二话',
+                positionMs: 21,
+                durationMs: 100,
+              )
+              .toCompanion(false),
+        );
+        container.invalidate(localDataProvider);
+        await tester.pumpAndSettle();
+
+        // 1. 晨雾浅色 + 极简黑白：片架 10px 贴合圆角与进度条 ≥ 3.5:1 对比度
+        container
+            .read(themeConfigProvider.notifier)
+            .setSurfaceMode(GemiNekoSurfaceMode.magazineLight);
+        await tester.pumpAndSettle();
+        await tap(tester, find.text('片架'));
+        expect(find.byType(ChoiceChip), findsNothing);
+        expect(
+          find.descendant(
+            of: find.byType(MediaPosterCard).first,
+            matching: find.byWidgetPredicate(
+              (Widget w) =>
+                  w is ClipRRect &&
+                  w.borderRadius == BorderRadius.circular(10),
+            ),
+          ),
+          findsWidgets,
+        );
+        final LinearProgressIndicator shelfBar = tester.widget(
+          find.byType(LinearProgressIndicator).first,
+        );
+        final Color worstTrack = GemiNekoTheme.alphaComposite(
+          shelfBar.backgroundColor!,
+          Colors.white,
+        );
+        expect(
+          GemiNekoTheme.contrastRatio(shelfBar.color!, worstTrack),
+          greaterThanOrEqualTo(3.5),
+        );
+
+        // 2. 片库 360x640 + 1.3x 字号 + 浅色自定义纯白：吸顶实色 canvas、选源语义与抽屉 selectedColor ≥ 4.5:1
+        container
+            .read(themeConfigProvider.notifier)
+            .selectCustomColor(const Color(0xFFFFFFFF));
+        await tester.pumpAndSettle();
+        await tap(tester, find.text('片库'));
+        expect(find.byType(ChoiceChip), findsNothing);
+        expect(find.byType(FilterChip), findsNothing);
+        final Finder trigger = find.byKey(const Key('browse-source-trigger'));
+        expect(trigger, findsOneWidget);
+        final SemanticsHandle semHandle = tester.ensureSemantics();
+        try {
+          final SemanticsNode triggerSem = tester.getSemantics(trigger);
+          expect(
+            triggerSem,
+            matchesSemantics(
+              isButton: true,
+              isFocusable: true,
+              hasFocusAction: true,
+              hasTapAction: true,
+              label: '切换片源，当前 甲',
+            ),
+          );
+        } finally {
+          semHandle.dispose();
+        }
+        final GemiNekoSemanticColors lightGemi = Theme.of(
+          tester.element(find.byType(SliverPersistentHeader)),
+        ).extension<GemiNekoSemanticColors>()!;
+        expect(
+          find.descendant(
+            of: find.byType(SliverPersistentHeader),
+            matching: find.byType(GlassPanel),
+          ),
+          findsNothing,
+        );
+        expect(
+          find.descendant(
+            of: find.byType(SliverPersistentHeader),
+            matching: find.byWidgetPredicate(
+              (Widget w) =>
+                  w is DecoratedBox &&
+                  w.decoration is BoxDecoration &&
+                  (w.decoration as BoxDecoration).color == lightGemi.canvas,
+            ),
+          ),
+          findsOneWidget,
+        );
+        await tap(tester, trigger);
+        final ListTile activeSourceTile = tester.widget<ListTile>(
+          find.byWidgetPredicate((Widget w) => w is ListTile && w.selected),
+        );
+        expect(activeSourceTile.selectedColor, isNotNull);
+        expect(
+          GemiNekoTheme.contrastRatio(
+            activeSourceTile.selectedColor!,
+            lightGemi.elevatedSurface,
+          ),
+          greaterThanOrEqualTo(4.5),
+        );
+        await tester.tapAt(const Offset(10, 10));
+        await tester.pumpAndSettle();
+
+        // 3. 切 OLED 纯黑进入详情页：加载阶段 GemiShimmer 零 ShaderMask，加载后等高动作键、零渐变零模糊、
+        //    折叠态纯黑遮罩、实际 2.5px 高度进度丝线、超长线路名离线抽屉零溢出
+        container.read(themeConfigProvider.notifier)
+          ..selectPreset('mono')
+          ..setSurfaceMode(GemiNekoSurfaceMode.oledBlack);
+        delayDetailOnce = true;
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('星河'));
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 250));
+        expect(
+          find.descendant(
+            of: find.byType(DetailPage),
+            matching: find.byType(ShaderMask),
+          ),
+          findsNothing,
+        );
+        holdDetail.complete();
+        await tester.pumpAndSettle();
+        expect(find.byType(ChoiceChip), findsNothing);
+        expect(find.byType(GemiActionButton), findsNWidgets(3));
+        final List<double> actionHeights = find
+            .byType(GemiActionButton)
+            .evaluate()
+            .map((Element e) => e.size!.height)
+            .toList();
+        expect(actionHeights.every((h) => h >= 42.0), isTrue);
+        expect(
+          actionHeights.reduce((a, b) => a > b ? a : b) -
+              actionHeights.reduce((a, b) => a < b ? a : b),
+          lessThanOrEqualTo(1.0),
+        );
+        expect(
+          find.descendant(
+            of: find.byType(DetailBackdropSliverAppBar),
+            matching: find.byType(ImageFiltered),
+          ),
+          findsNothing,
+        );
+        expect(
+          find.descendant(
+            of: find.byType(DetailPage),
+            matching: find.byWidgetPredicate(
+              (Widget w) => w is BackdropFilter && w.enabled,
+            ),
+          ),
+          findsNothing,
+        );
+        final Finder backdropGradients = find.descendant(
+          of: find.byType(DetailBackdropSliverAppBar),
+          matching: find.byWidgetPredicate(
+            (Widget w) =>
+                w is DecoratedBox &&
+                w.decoration is BoxDecoration &&
+                (w.decoration as BoxDecoration).gradient != null,
+          ),
+        );
+        expect(backdropGradients, findsNothing);
+
+        // 打开离线缓存抽屉验证 380+ 字超长线路名在 360x640 + 1.3x 下两行省略不溢出
+        await tap(tester, find.text('离线缓存'));
+        expect(find.textContaining('离线缓存 ·'), findsOneWidget);
+        expect(tester.takeException(), isNull);
+        await tap(tester, find.text('完成'));
+
+        // 向下滚动验证折叠纯黑遮罩 + 实际渲染高度 2.5px 且按比例绘制的进度丝线
+        await tester.drag(
+          find.descendant(
+            of: find.byType(DetailPage),
+            matching: find.byType(CustomScrollView),
+          ),
+          const Offset(0, -360),
+        );
+        await tester.pumpAndSettle();
+        final Finder epHairline = find.byKey(
+          const ValueKey<String>('episode-progress-hairline'),
+        );
+        expect(epHairline, findsOneWidget);
+        final Size epBarSize = tester.getSize(epHairline);
+        expect(epBarSize.height, closeTo(2.5, 0.01));
+        expect(epBarSize.width, greaterThan(10));
+        expect(epBarSize.width, lessThan(40));
+
+        // 4. 漫画详情页验证真实 2.5px 高度章节进度丝线，以及零进度不绘制满条
+        await tap(tester, find.byTooltip('返回'));
+        await tap(tester, find.text('片架'));
+        await tap(tester, find.text('分镜1'));
+        await tester.drag(
+          find.byType(CustomScrollView).last,
+          const Offset(0, -260),
+        );
+        await tester.pumpAndSettle();
+        final Finder chHairline = find.byKey(
+          const ValueKey<String>('chapter-progress-hairline'),
+        );
+        expect(chHairline, findsOneWidget);
+        final Size chBarSize = tester.getSize(chHairline);
+        expect(chBarSize.height, closeTo(2.5, 0.01));
+        expect(chBarSize.width, greaterThan(15));
+        expect(chBarSize.width, lessThan(60));
+        // 零进度 / 未知总页数时不绘制 100% 满进度条
+        await db.upsertWatchProgress(
+          row
+              .copyWith(
+                sourceKey: manga.sourceKey,
+                vodId: mangaId,
+                itemKey: mangaKey,
+                title: '分镜1',
+                episodeOrdinal: 2,
+                episodeLabel: '第二话',
+                positionMs: 0,
+                durationMs: 0,
+              )
+              .toCompanion(false),
+        );
+        container.invalidate(localDataProvider);
+        await tester.pumpAndSettle();
+        expect(chHairline, findsNothing);
+        expect(tester.takeException(), isNull);
+      },
+    );
+
+    testWidgets('第三批回归：关闭离线缓存抽屉后，延迟失败的 Kazumi 线路解析仍弹出错误提示', (
+      tester,
+    ) async {
+      final Completer<void> holdResolve = Completer<void>();
+      final container = await launchPage(
+        tester,
+        size: const Size(390, 844),
+        catalog: (RequestOptions r) async {
+          if (r.uri.host == 'rules.example.test') {
+            if (r.uri.path == '/detail') {
+              return ResponseBody.fromString(detailPage, 200);
+            }
+            if (r.uri.path == '/play') {
+              await holdResolve.future;
+              return ResponseBody.fromString('upstream error', 503);
+            }
+          }
+          return ResponseBody.fromString('not found', 404);
+        },
+      );
+      final ParsedSourceSite ruleSite = SubscriptionParser.parseRaw(
+        jsonEncode(sampleRule()),
+      ).sites.single;
+      container.read(importedSourcesProvider.notifier).importSites([ruleSite]);
+      final GoRouter router = GoRouter.of(
+        tester.element(find.byType(GemiNekoShell)),
+      );
+      router.push('/detail/${Uri.encodeComponent(ruleSite.sourceKey)}/${Uri.encodeComponent('/detail')}');
+      await tester.pumpAndSettle();
+
+      await tap(tester, find.text('离线缓存'));
+      await tester.tap(find.byTooltip('缓存本集').first);
+      await tester.pump();
+      // 立即关闭离线缓存抽屉，随后再令异步解析返回 503 失败
+      await tap(tester, find.text('完成'));
+      expect(find.byTooltip('缓存本集'), findsNothing);
+      holdResolve.complete();
+      await tester.pumpAndSettle();
+      expect(find.textContaining('503'), findsOneWidget);
+      expect(tester.takeException(), isNull);
+    });
+
+    testWidgets(
+      '第三批控件单元测试：GemiActionButton 禁用语义与焦点、GemiFilterPill 选中对比度及离线抽屉关闭后异步吐司',
+      (tester) async {
+        bool tapped = false;
+        final ThemeData darkTheme = GemiNekoTheme.build(
+          const GemiNekoThemeConfig(),
+        );
+        final GemiNekoSemanticColors darkGemi = darkTheme
+            .extension<GemiNekoSemanticColors>()!;
+        await tester.pumpWidget(
+          MaterialApp(
+            theme: darkTheme,
+            home: Scaffold(
+              body: Column(
+                children: [
+                  GemiActionButton(
+                    icon: Icons.bookmark_border,
+                    label: '禁用按钮',
+                    onPressed: null,
+                  ),
+                  GemiActionButton(
+                    icon: Icons.bookmark,
+                    label: '启用按钮',
+                    active: true,
+                    onPressed: () => tapped = true,
+                  ),
+                  GemiFilterPill(
+                    label: '已选胶囊',
+                    selected: true,
+                    onTap: () {},
+                  ),
+                  GemiFilterPill(
+                    label: '未选胶囊',
+                    selected: false,
+                    onTap: () {},
+                  ),
+                ],
+              ),
+            ),
+          ),
+        );
+        final SemanticsHandle handle = tester.ensureSemantics();
+        try {
+          expect(
+            tester.getSemantics(find.widgetWithText(GemiActionButton, '禁用按钮')),
+            matchesSemantics(
+              isButton: true,
+              hasEnabledState: true,
+              isEnabled: false,
+              hasSelectedState: true,
+              isSelected: false,
+              label: '禁用按钮',
+            ),
+          );
+          expect(
+            tester.getSemantics(find.widgetWithText(GemiActionButton, '启用按钮')),
+            matchesSemantics(
+              isButton: true,
+              isFocusable: true,
+              hasFocusAction: true,
+              hasTapAction: true,
+              hasEnabledState: true,
+              isEnabled: true,
+              hasSelectedState: true,
+              isSelected: true,
+              label: '启用按钮',
+            ),
+          );
+        } finally {
+          handle.dispose();
+        }
+        await tester.tap(find.text('禁用按钮'));
+        await tester.pump();
+        expect(tapped, isFalse);
+        await tester.tap(find.text('启用按钮'));
+        await tester.pump();
+        expect(tapped, isTrue);
+
+        // 选中胶囊背景相对画布与文字对比度均 ≥ 4.5:1
+        final Material selectedPillMat = tester.widget<Material>(
+          find.descendant(
+            of: find.widgetWithText(GemiFilterPill, '已选胶囊'),
+            matching: find.byType(Material),
+          ),
+        );
+        expect(
+          GemiNekoTheme.contrastRatio(selectedPillMat.color!, darkGemi.canvas),
+          greaterThanOrEqualTo(4.5),
+        );
+        final Text selectedPillText = tester.widget<Text>(find.text('已选胶囊'));
+        expect(
+          GemiNekoTheme.contrastRatio(
+            selectedPillText.style!.color!,
+            selectedPillMat.color!,
+          ),
+          greaterThanOrEqualTo(4.5),
+        );
+        // 未选胶囊具备实色背板（抗详情页氛围光穿透）
+        final Material idlePillMat = tester.widget<Material>(
+          find.descendant(
+            of: find.widgetWithText(GemiFilterPill, '未选胶囊'),
+            matching: find.byType(Material),
+          ),
+        );
+        expect(idlePillMat.color, darkGemi.elevatedSurface);
       },
     );
   });

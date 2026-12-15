@@ -27,6 +27,7 @@ import 'package:gemineko_app/protocols/maccms/maccms_client.dart';
 import 'package:gemineko_app/protocols/maccms/subscription_parser.dart';
 import 'package:gemineko_app/shared/widgets/ad_shield_switch.dart';
 import 'package:gemineko_app/shared/widgets/floating_glass_dock.dart';
+import 'package:gemineko_app/shared/widgets/gemi_surfaces.dart';
 import 'package:gemineko_app/shared/widgets/wavy_progress_bar.dart';
 import 'package:gemineko_app/shared/widgets/proxied_image.dart';
 import 'package:material_ui/material_ui.dart';
@@ -340,8 +341,12 @@ void main() {
     expect(find.text('MacCMS'), findsOneWidget);
     await tester.ensureVisible(find.text('解析并载入'));
     await tap(tester, find.text('解析并载入'));
+    expect(find.textContaining('已载入'), findsOneWidget);
+    // 确认导入提示出现后再推进计时令其自动退场，模拟真实操作间隔避免跨页残留遮挡
+    await tester.pump(const Duration(seconds: 5));
+    await tester.pumpAndSettle();
     await tap(tester, find.text('片库'));
-    await tap(tester, find.widgetWithText(FilterChip, '规则甲'));
+    await tap(tester, find.widgetWithText(GemiFilterPill, '规则甲'));
     expect(find.textContaining('该源为 Kazumi'), findsOneWidget);
     expect(requests, isEmpty);
     await tap(tester, find.byTooltip('搜索'));
@@ -349,7 +354,7 @@ void main() {
     await tester.pump();
     await tap(tester, find.text('全源并发搜片'));
     await tap(tester, find.text('2 源'));
-    await tap(tester, find.widgetWithText(ChoiceChip, '规则甲'));
+    await tap(tester, find.widgetWithText(GemiFilterPill, '规则甲'));
     await tap(tester, find.byTooltip('收藏'));
     await tester.ensureVisible(find.text('第一话'));
     await tap(tester, find.text('第一话'));
@@ -2026,7 +2031,7 @@ void main() {
     );
     await tester.pumpAndSettle();
     await tap(tester, find.text('星河'));
-    await tap(tester, find.widgetWithText(ChoiceChip, '乙站'));
+    await tap(tester, find.widgetWithText(GemiFilterPill, '乙站'));
     expect(find.textContaining('合法 JSON'), findsOneWidget);
     await tap(tester, find.text('切换其他片源'));
     await tap(tester, find.text('播放'));
@@ -2123,7 +2128,7 @@ void main() {
     expect(find.text('2 / 2 源'), findsOneWidget);
     await tap(tester, find.text('2 源'));
     expect(find.text('晴朗的夜空'), findsOneWidget);
-    await tap(tester, find.widgetWithText(ChoiceChip, '乙站'));
+    await tap(tester, find.widgetWithText(GemiFilterPill, '乙站'));
     expect(find.text('乙站简介'), findsOneWidget);
     await tap(tester, find.byTooltip('收藏'));
     await tap(tester, find.byTooltip('返回'));
@@ -2371,7 +2376,9 @@ void main() {
     await tap(tester, find.text('片架'));
     await tap(tester, find.text('片库'));
     expect(
-      tester.widget<ChoiceChip>(find.widgetWithText(ChoiceChip, '电影')).selected,
+      tester
+          .widget<GemiFilterPill>(find.widgetWithText(GemiFilterPill, '电影'))
+          .selected,
       isTrue,
     );
     await tap(tester, find.text('设置'));
@@ -2415,20 +2422,26 @@ void main() {
     );
     await tester.pumpAndSettle();
     expect(
-      tester.widget<FilterChip>(find.widgetWithText(FilterChip, '乙站')).selected,
+      tester
+          .widget<GemiFilterPill>(find.widgetWithText(GemiFilterPill, '乙站'))
+          .selected,
       isTrue,
     );
     // 手动改选甲站后切换主题，不应被路由 extra 覆盖回乙站
-    await tap(tester, find.widgetWithText(FilterChip, '甲站'));
+    await tap(tester, find.widgetWithText(GemiFilterPill, '甲站'));
     expect(
-      tester.widget<FilterChip>(find.widgetWithText(FilterChip, '甲站')).selected,
+      tester
+          .widget<GemiFilterPill>(find.widgetWithText(GemiFilterPill, '甲站'))
+          .selected,
       isTrue,
     );
     await tap(tester, find.text('设置'));
     await tap(tester, find.text('鸢尾紫'));
     await tap(tester, find.text('片库'));
     expect(
-      tester.widget<FilterChip>(find.widgetWithText(FilterChip, '甲站')).selected,
+      tester
+          .widget<GemiFilterPill>(find.widgetWithText(GemiFilterPill, '甲站'))
+          .selected,
       isTrue,
     );
     await tap(tester, find.text('设置'));
@@ -2608,12 +2621,12 @@ void main() {
         );
         await tester.pumpAndSettle();
         await tester.drag(
-          find.widgetWithText(FilterChip, '一号线'),
+          find.widgetWithText(GemiFilterPill, '一号线'),
           const Offset(-500, 0),
         );
         await tester.pumpAndSettle();
         expect(
-          find.widgetWithText(FilterChip, '五号线').hitTestable(),
+          find.widgetWithText(GemiFilterPill, '五号线').hitTestable(),
           findsOneWidget,
         );
 

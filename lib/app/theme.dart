@@ -134,7 +134,7 @@ class GemiNekoThemeConfig {
       return activeChannel.accentColor;
     }
     if (isCustomColor) {
-      return Color(customColorValue!);
+      return Color(customColorValue! | 0xFF000000);
     }
     if (preset.isMonochrome) {
       return surfaceMode.isDarkFor(platformBrightness)
@@ -174,7 +174,7 @@ class GemiNekoThemeConfig {
       return activeChannel.accentColor.withValues(alpha: 0.30);
     }
     if (isCustomColor) {
-      return Color(customColorValue!).withValues(alpha: 0.30);
+      return Color(customColorValue! | 0xFF000000).withValues(alpha: 0.30);
     }
     return preset.ambientGlow;
   }
@@ -184,7 +184,7 @@ class GemiNekoThemeConfig {
       return activeChannel.secondaryGlow;
     }
     if (isCustomColor) {
-      return GemiNekoTheme.companionGlow(Color(customColorValue!));
+      return GemiNekoTheme.companionGlow(Color(customColorValue! | 0xFF000000));
     }
     return preset.secondaryGlow;
   }

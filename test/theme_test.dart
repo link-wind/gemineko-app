@@ -185,6 +185,21 @@ void main() {
         );
         final GemiNekoSemanticColors semantic = theme
             .extension<GemiNekoSemanticColors>()!;
+        expect(
+          semantic.accent.a,
+          1.0,
+          reason: '${mode.name}/${channel.name} accent 必须强制不透明',
+        );
+        expect(
+          semantic.readableAccent.a,
+          1.0,
+          reason: '${mode.name}/${channel.name} readableAccent 必须强制不透明',
+        );
+        expect(
+          semantic.controlAccent.a,
+          1.0,
+          reason: '${mode.name}/${channel.name} controlAccent 必须强制不透明',
+        );
         final Color textFg = theme.textButtonTheme.style!.foregroundColor!
             .resolve(const <WidgetState>{})!;
         final Color outlinedFg = theme
@@ -215,6 +230,9 @@ void main() {
           for (final Color c in const <Color>[
             Color(0xFF000000),
             Color(0xFFFFFFFF),
+            Color(0x00FFFFFF),
+            Color(0x00000000),
+            Color(0x40123456),
             Color(0xFF767676),
             Color(0xFF818181),
             Color(0xFF8E8E8E),
@@ -262,6 +280,17 @@ void main() {
         );
         final GemiNekoSemanticColors semantic = theme
             .extension<GemiNekoSemanticColors>()!;
+        expect(semantic.accent.a, 1.0, reason: '$label accent 必须强制不透明');
+        expect(
+          semantic.readableAccent.a,
+          1.0,
+          reason: '$label readableAccent 必须强制不透明',
+        );
+        expect(
+          semantic.controlAccent.a,
+          1.0,
+          reason: '$label controlAccent 必须强制不透明',
+        );
         final List<Color> cardSurfaces = <Color>[semantic.elevatedSurface];
         final List<Color> allSurfaces = <Color>[
           semantic.canvas,
