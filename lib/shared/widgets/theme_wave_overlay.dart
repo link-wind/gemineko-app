@@ -5,6 +5,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../../app/app_state.dart';
 import '../../app/motion.dart';
+import '../../app/theme.dart';
 
 /// 主题色切换圆形波纹扩散层：从点击坐标向外扫过全屏，赋予换肤实体感。
 class ThemeWaveOverlay extends ConsumerStatefulWidget {
@@ -47,9 +48,25 @@ class _ThemeWaveOverlayState extends ConsumerState<ThemeWaveOverlay>
 
   @override
   Widget build(BuildContext context) {
+    final bool isOled =
+        ref.watch(themeConfigProvider).surfaceMode ==
+        GemiNekoSurfaceMode.oledBlack;
+    ref.listen<GemiNekoSurfaceMode>(
+      themeConfigProvider.select((GemiNekoThemeConfig c) => c.surfaceMode),
+      (_, GemiNekoSurfaceMode next) {
+        if (next == GemiNekoSurfaceMode.oledBlack && _waveColor != null) {
+          _controller.reset();
+          setState(() => _waveColor = null);
+        }
+      },
+    );
     ref.listen<ThemeWaveEvent?>(themeWaveProvider,
         (ThemeWaveEvent? prev, ThemeWaveEvent? next) {
       if (next != null && next.sequence != prev?.sequence) {
+        if (ref.read(themeConfigProvider).surfaceMode ==
+            GemiNekoSurfaceMode.oledBlack) {
+          return;
+        }
         _startWave(next);
       }
     });
@@ -57,7 +74,7 @@ class _ThemeWaveOverlayState extends ConsumerState<ThemeWaveOverlay>
     return Stack(
       children: <Widget>[
         widget.child,
-        if (_waveColor != null)
+        if (_waveColor != null && !isOled)
           Positioned.fill(
             child: IgnorePointer(
               child: AnimatedBuilder(

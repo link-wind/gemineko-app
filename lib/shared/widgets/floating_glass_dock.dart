@@ -48,7 +48,7 @@ class FloatingGlassDock extends StatelessWidget {
     final GemiNekoSemanticColors gemi = context.gemiColors;
     final bool isDark = Theme.of(context).brightness == Brightness.dark;
     final bool translucentLens =
-        !gemi.reducedTransparency && gemi.glassIntensity > 0.02;
+        !gemi.reducedTransparency && !gemi.isOled && gemi.glassIntensity > 0.02;
     final Color activeColor = translucentLens
         ? GemiNekoTheme.glassActiveAccent(gemi.accent, isDark: isDark)
         : gemi.readableAccent;
@@ -276,6 +276,7 @@ class _GlassPanelState extends State<GlassPanel> {
     final double strength = gemi.glassIntensity.clamp(0.0, 1.0);
     final bool opaque =
         gemi.reducedTransparency ||
+        gemi.isOled ||
         strength <= 0.02 ||
         MediaQuery.highContrastOf(context);
     final BorderRadius corners = BorderRadius.circular(widget.radius);

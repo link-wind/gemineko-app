@@ -12,6 +12,7 @@ import '../../app/app_state.dart';
 import '../../app/motion.dart';
 import '../../app/theme.dart';
 import '../../shared/widgets/ad_shield_switch.dart';
+import '../../shared/widgets/ambient_canvas.dart';
 import '../../shared/widgets/backup_actions.dart';
 import '../../shared/widgets/expressive_buttons.dart';
 import '../../shared/widgets/floating_glass_dock.dart';
@@ -532,10 +533,29 @@ class _Appearance extends ConsumerWidget {
                                 width: swatchSize,
                                 height: swatchSize,
                                 decoration: BoxDecoration(
-                                  color: preset.seedColor,
+                                  gradient: LinearGradient(
+                                    begin: Alignment.topLeft,
+                                    end: Alignment.bottomRight,
+                                    colors: <Color>[
+                                      preset.seedColor,
+                                      GemiNekoTheme.swatchSecondaryColor(
+                                        preset,
+                                      ),
+                                    ],
+                                  ),
                                   borderRadius: BorderRadius.circular(
                                     active ? 15 : 24,
                                   ),
+                                  border: active
+                                      ? Border.all(
+                                          color: Theme.of(
+                                            context,
+                                          ).colorScheme.onSurface.withValues(
+                                            alpha: 0.45,
+                                          ),
+                                          width: 1.5,
+                                        )
+                                      : null,
                                 ),
                                 child: active
                                     ? Icon(
@@ -585,6 +605,37 @@ class _Appearance extends ConsumerWidget {
           onChanged: (int i) =>
               controller.setSurfaceMode(GemiNekoSurfaceMode.values[i]),
         ),
+        const SizedBox(height: 12),
+        Padding(
+          padding: const EdgeInsets.only(bottom: 6),
+          child: Row(
+            children: [
+              Text('背景风格', style: Theme.of(context).textTheme.titleSmall),
+              const SizedBox(width: 8),
+              Expanded(
+                child: Text(
+                  config.surfaceMode == GemiNekoSurfaceMode.oledBlack
+                      ? 'OLED 纯黑下保持纯粹黑底'
+                      : '纯代码渲染，零外图开销',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: Theme.of(context).textTheme.bodySmall,
+                ),
+              ),
+            ],
+          ),
+        ),
+        SpringSegments(
+          labels: [
+            for (final GemiNekoBackgroundStyle style
+                in GemiNekoBackgroundStyle.values)
+              style.label,
+          ],
+          index: config.backgroundStyle.index,
+          onChanged: (int i) =>
+              controller.setBackgroundStyle(GemiNekoBackgroundStyle.values[i]),
+        ),
+        const SizedBox(height: 4),
         SwitchListTile(
           contentPadding: EdgeInsets.zero,
           title: const Text('海报动态氛围光'),
@@ -601,14 +652,18 @@ class _Appearance extends ConsumerWidget {
           contentPadding: EdgeInsets.zero,
           title: const Text('液态玻璃通透度'),
           trailing: Text(
-            config.reducedTransparency
+            config.surfaceMode == GemiNekoSurfaceMode.oledBlack
+                ? 'OLED 已停用'
+                : config.reducedTransparency
                 ? '已停用'
                 : '${(config.glassIntensity * 100).round()}%',
             style: Theme.of(context).textTheme.labelLarge,
           ),
           subtitle: Slider(
             value: config.glassIntensity.clamp(0.0, 1.0),
-            onChanged: config.reducedTransparency
+            onChanged:
+                config.reducedTransparency ||
+                    config.surfaceMode == GemiNekoSurfaceMode.oledBlack
                 ? null
                 : controller.setGlassIntensity,
           ),
@@ -728,7 +783,7 @@ class _HexDialogState extends State<_HexDialog> {
               controller: _controller,
               autofocus: true,
               decoration: InputDecoration(
-                hintText: '#00B4F0',
+                hintText: '#38BDF8',
                 errorText: hex.isNotEmpty && color == null
                     ? '请输入六位十六进制颜色'
                     : null,
@@ -836,101 +891,82 @@ class _ThemeMiniPreview extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final GemiNekoSemanticColors gemi = context.gemiColors;
-    final bool showAmbientBlobs =
-        config.coverAmbientEnabled &&
-        config.surfaceMode != GemiNekoSurfaceMode.oledBlack;
+    final bool isOled = config.surfaceMode == GemiNekoSurfaceMode.oledBlack;
+    final String styleLabel = isOled ? '纯黑' : config.backgroundStyle.label;
     return ClipRRect(
       key: const Key('theme-mini-preview'),
       borderRadius: BorderRadius.circular(18),
       child: DecoratedBox(
+        position: DecorationPosition.foreground,
         decoration: BoxDecoration(
-          color: gemi.canvas,
           borderRadius: BorderRadius.circular(18),
           border: Border.all(
-            color: gemi.glassBorder.withValues(alpha: 0.7),
-            width: 0.8,
+            color: gemi.glassBorder.withValues(alpha: 0.78),
+            width: 0.85,
           ),
         ),
-        child: Stack(
-          children: [
-            if (showAmbientBlobs)
-              for (final (center, color) in [
-                (const Alignment(-.85, .95), gemi.accent),
-                (const Alignment(-.08, -.6), const Color(0xff9b7bff)),
-                (const Alignment(.65, 1), const Color(0xff00b4f0)),
-              ])
-                Positioned.fill(
-                  child: DecoratedBox(
-                    decoration: BoxDecoration(
-                      gradient: RadialGradient(
-                        center: center,
-                        radius: 1.15,
-                        colors: [
-                          color.withValues(
-                            alpha: config.surfaceMode.isDark ? .58 : .38,
+        child: GemiAmbientBackground(
+          config: config,
+          compact: true,
+          child: Padding(
+            padding: const EdgeInsets.all(14),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  '实时主题预览 · ${config.surfaceMode.label} · $styleLabel',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: Theme.of(context).textTheme.titleSmall,
+                ),
+                const SizedBox(height: 10),
+                Row(
+                  children: [
+                    Flexible(
+                      child: GlassPanel(
+                        elevated: true,
+                        radius: 22,
+                        rimStrength: .55 + .45 * config.glassIntensity,
+                        child: Padding(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 14,
+                            vertical: 11,
                           ),
-                          color.withValues(alpha: 0),
-                        ],
+                          child: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              const Icon(Icons.blur_on_rounded, size: 18),
+                              const SizedBox(width: 6),
+                              Flexible(
+                                child: Text(
+                                  isOled
+                                      ? 'OLED 纯黑 · 实色节能'
+                                      : config.reducedTransparency
+                                      ? '已降低透明效果'
+                                      : '玻璃 ${(config.glassIntensity * 100).round()}%',
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: Theme.of(context).textTheme.labelLarge,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
                       ),
                     ),
-                  ),
+                    const SizedBox(width: 12),
+                    Builder(
+                      builder: (context) => FilledButton.icon(
+                        onPressed: () => onChoose(context),
+                        icon: const Icon(Icons.palette_outlined, size: 18),
+                        label: const Text('取色'),
+                      ),
+                    ),
+                  ],
                 ),
-            Padding(
-              padding: const EdgeInsets.all(14),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(
-                    '实时主题预览 · ${config.surfaceMode.label}',
-                    style: Theme.of(context).textTheme.titleSmall,
-                  ),
-                  const SizedBox(height: 10),
-                  Row(
-                    children: [
-                      Flexible(
-                        child: GlassPanel(
-                          elevated: true,
-                          radius: 22,
-                          rimStrength: .55 + .45 * config.glassIntensity,
-                          child: Padding(
-                            padding: const EdgeInsets.symmetric(
-                              horizontal: 14,
-                              vertical: 11,
-                            ),
-                            child: Row(
-                              mainAxisSize: MainAxisSize.min,
-                              children: [
-                                const Icon(Icons.blur_on_rounded, size: 18),
-                                const SizedBox(width: 6),
-                                Flexible(
-                                  child: Text(
-                                    config.reducedTransparency
-                                        ? '已降低透明效果'
-                                        : '玻璃 ${(config.glassIntensity * 100).round()}%',
-                                    style: Theme.of(context)
-                                        .textTheme
-                                        .labelLarge,
-                                  ),
-                                ),
-                              ],
-                            ),
-                          ),
-                        ),
-                      ),
-                      const SizedBox(width: 12),
-                      Builder(
-                        builder: (context) => FilledButton.icon(
-                          onPressed: () => onChoose(context),
-                          icon: const Icon(Icons.palette_outlined, size: 18),
-                          label: const Text('取色'),
-                        ),
-                      ),
-                    ],
-                  ),
-                ],
-              ),
+              ],
             ),
-          ],
+          ),
         ),
       ),
     );

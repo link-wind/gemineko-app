@@ -350,6 +350,7 @@ class _SlidingSelectionState extends State<SlidingSelection>
     final bool translucentLens =
         widget.liquidPill &&
         !gemi.reducedTransparency &&
+        !gemi.isOled &&
         gemi.glassIntensity > 0.02;
     final bool lowContrastOnLight =
         isLight && GemiNekoTheme.contrastRatio(gemi.accent, gemi.canvas) < 2.2;

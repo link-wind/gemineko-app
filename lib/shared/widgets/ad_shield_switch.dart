@@ -61,7 +61,7 @@ class _AdShieldSwitchState extends ConsumerState<AdShieldSwitch> {
                     ? green.withValues(alpha: 0.35)
                     : context.gemiColors.glassBorder,
               ),
-              boxShadow: visualActive
+              boxShadow: visualActive && !context.gemiColors.isOled
                   ? [
                       BoxShadow(
                         color: green.withValues(alpha: 0.12),
@@ -69,7 +69,7 @@ class _AdShieldSwitchState extends ConsumerState<AdShieldSwitch> {
                         offset: const Offset(0, 3),
                       ),
                     ]
-                  : [],
+                  : const <BoxShadow>[],
             ),
             child: Row(
               mainAxisSize: MainAxisSize.min,

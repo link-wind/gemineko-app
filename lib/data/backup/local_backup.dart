@@ -157,6 +157,7 @@ abstract final class LocalBackupCodec {
   static Map<String, dynamic> themeJson(GemiNekoThemeConfig t) => {
     'presetId': t.presetId,
     'surfaceMode': t.surfaceMode.name,
+    'backgroundStyle': t.backgroundStyle.name,
     'customColorValue': t.customColorValue,
     'followChannelAccent': t.followChannelAccent,
     'coverAmbientEnabled': t.coverAmbientEnabled,
@@ -196,11 +197,24 @@ abstract final class LocalBackupCodec {
       presetId: preset,
       customColorValue: color,
       surfaceMode: GemiNekoSurfaceMode.values.byName(m['surfaceMode']),
+      backgroundStyle: m.containsKey('backgroundStyle')
+          ? _backgroundStyle(m['backgroundStyle'])
+          : GemiNekoBackgroundStyle.aurora,
       followChannelAccent: m['followChannelAccent'],
       coverAmbientEnabled: m['coverAmbientEnabled'],
       reducedTransparency: m['reducedTransparency'],
       glassIntensity: _glassIntensity(m['glassIntensity']),
     );
+  }
+
+  static GemiNekoBackgroundStyle _backgroundStyle(Object? raw) {
+    if (raw is String) {
+      for (final GemiNekoBackgroundStyle style
+          in GemiNekoBackgroundStyle.values) {
+        if (style.name == raw) return style;
+      }
+    }
+    throw const FormatException('背景风格无效');
   }
 
   static double _glassIntensity(Object? raw) {

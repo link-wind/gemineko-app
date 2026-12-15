@@ -23,6 +23,7 @@ class GemiSectionCard extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final GemiNekoSemanticColors gemi = context.gemiColors;
+    final bool isDark = Theme.of(context).brightness == Brightness.dark;
     final List<Widget> items = showDividers
         ? <Widget>[
             for (int i = 0; i < children.length; i++) ...[
@@ -37,12 +38,15 @@ class GemiSectionCard extends StatelessWidget {
           ]
         : children;
     return Material(
-      color: gemi.elevatedSurface,
+      color: gemi.surfaceTint,
+      surfaceTintColor: Colors.transparent,
+      elevation: isDark ? 0 : 1.5,
+      shadowColor: const Color(0x140F172A),
       clipBehavior: Clip.antiAlias,
       shape: RoundedRectangleBorder(
         borderRadius: BorderRadius.circular(20),
         side: BorderSide(
-          color: gemi.glassBorder.withValues(alpha: 0.72),
+          color: gemi.glassBorder.withValues(alpha: isDark ? 0.76 : 0.85),
           width: 0.8,
         ),
       ),

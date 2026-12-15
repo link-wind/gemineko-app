@@ -38,6 +38,9 @@ void main() {
           surfaceMode: oled
               ? GemiNekoSurfaceMode.oledBlack
               : GemiNekoSurfaceMode.magazineLight,
+          backgroundStyle: oled
+              ? GemiNekoBackgroundStyle.minimal
+              : GemiNekoBackgroundStyle.beam,
         ),
         prefs: PlayerAndNetworkPrefs(
           metadataProxyUrl: oled ? 'http://127.0.0.1:7800' : '',
@@ -251,6 +254,7 @@ void main() {
     expect(merged.data.history.single.positionMs, 20);
     expect(merged.data.theme.presetId, 'violet');
     expect(merged.data.theme.surfaceMode, GemiNekoSurfaceMode.oledBlack);
+    expect(merged.data.theme.backgroundStyle, GemiNekoBackgroundStyle.beam);
     expect(merged.data.prefs.metadataProxyUrl, 'http://127.0.0.1:7800');
     expect(merged.data.prefs.skipIntroSeconds, 10);
     expect((await SyncSnapshot.read(b)).data.prefs.skipIntroSeconds, 10);

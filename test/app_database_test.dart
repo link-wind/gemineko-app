@@ -182,6 +182,7 @@ void main() {
     final data = LocalBackup(
       theme: const GemiNekoThemeConfig(
         presetId: 'violet',
+        backgroundStyle: GemiNekoBackgroundStyle.beam,
         reducedTransparency: true,
         glassIntensity: 0.72,
       ),
@@ -203,16 +204,37 @@ void main() {
     final decoded = LocalBackupCodec.importJson(encoded);
     await decoded.restore(db);
     expect(LocalBackupCodec.exportJson(await LocalBackup.read(db)), encoded);
-    // 旧版未含 glassIntensity / skipIntroSeconds 字段的 v1 备份向下兼容默认值
+    // 旧版未含 glassIntensity / backgroundStyle / skipIntroSeconds 字段的 v1 备份向下兼容默认值
     final Map<String, dynamic> legacyMap =
         jsonDecode(encoded) as Map<String, dynamic>;
     (legacyMap['theme'] as Map<String, dynamic>).remove('glassIntensity');
+    (legacyMap['theme'] as Map<String, dynamic>).remove('backgroundStyle');
     (legacyMap['player'] as Map<String, dynamic>).remove('skipIntroSeconds');
     final LocalBackup legacyDecoded = LocalBackupCodec.importJson(
       jsonEncode(legacyMap),
     );
     expect(legacyDecoded.theme.glassIntensity, 0.85);
+    expect(legacyDecoded.theme.backgroundStyle, GemiNekoBackgroundStyle.aurora);
     expect(legacyDecoded.prefs.skipIntroSeconds, 90);
+
+    // 非法 backgroundStyle（含显式 null、非字符串及未知枚举）全部明确拒绝
+    for (final Object? badBg in <Object?>[
+      null,
+      123,
+      true,
+      <Object>[],
+      <String, Object>{},
+      'unknown',
+    ]) {
+      final Map<String, dynamic> badBgMap =
+          jsonDecode(encoded) as Map<String, dynamic>;
+      (badBgMap['theme'] as Map<String, dynamic>)['backgroundStyle'] = badBg;
+      expect(
+        () => LocalBackupCodec.importJson(jsonEncode(badBgMap)),
+        throwsA(isA<FormatException>()),
+        reason: '非法 backgroundStyle=$badBg 未被拒绝',
+      );
+    }
 
     // skipIntroSeconds 为负数、超上限或非法类型均明确拒绝
     for (final Object badSkip in <Object>[-1, 601, '90']) {

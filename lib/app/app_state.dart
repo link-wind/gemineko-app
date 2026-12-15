@@ -159,6 +159,10 @@ class ThemeConfigController extends Notifier<GemiNekoThemeConfig> {
     _save(state.copyWith(surfaceMode: mode));
   }
 
+  void setBackgroundStyle(GemiNekoBackgroundStyle style) {
+    _save(state.copyWith(backgroundStyle: style));
+  }
+
   void toggleFollowChannelAccent(bool value) {
     _save(state.copyWith(followChannelAccent: value));
   }

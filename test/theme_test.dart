@@ -7,16 +7,16 @@ import 'package:gemineko_app/protocols/maccms/subscription_parser.dart';
 import 'package:material_ui/material_ui.dart';
 
 void main() {
-  test('八种情绪色分别注入 Material 和语义色', () {
+  test('八种双色情绪预设分别注入 Material 和语义色', () {
     const Map<String, int> seeds = {
-      'cyan': 0xff00b4f0,
-      'crimson': 0xfff43f5e,
-      'violet': 0xff9b7bff,
-      'emerald': 0xff10d492,
-      'amber': 0xfff5a623,
-      'sakura': 0xfffb6f92,
-      'lime': 0xffb4f02e,
-      'mono': 0xff94a3b8,
+      'cyan': 0xff38bdf8,
+      'crimson': 0xfff0526e,
+      'violet': 0xffa78bfa,
+      'emerald': 0xff34d399,
+      'amber': 0xfff2aa3a,
+      'sakura': 0xfff472b6,
+      'lime': 0xffa3e635,
+      'mono': 0xffcbd5e1,
     };
     expect(
       GemiNekoTheme.moodPresets.map((p) => p.id),
@@ -27,23 +27,36 @@ void main() {
         presetId: entry.key,
       );
       final ThemeData theme = GemiNekoTheme.build(config);
+      final GemiNekoSemanticColors semantic = theme
+          .extension<GemiNekoSemanticColors>()!;
       expect(theme.colorScheme.primary.toARGB32(), entry.value);
-      expect(
-        theme.extension<GemiNekoSemanticColors>()!.accent,
-        Color(entry.value),
-      );
+      expect(semantic.accent, Color(entry.value));
+      expect(semantic.secondaryGlow, config.preset.secondaryGlow);
       expect(theme.scaffoldBackgroundColor, config.preset.tintedDarkCanvas);
+      // 色球双色渐变两端均保证勾选图标对比度 ≥ 4.5:1
+      final Color swatchFg = GemiNekoTheme.contrastForeground(
+        config.preset.seedColor,
+      );
+      final Color swatchTail = GemiNekoTheme.swatchSecondaryColor(
+        config.preset,
+      );
+      expect(
+        GemiNekoTheme.contrastRatio(swatchTail, swatchFg),
+        greaterThanOrEqualTo(4.5),
+        reason: '预设 ${entry.key} 双色球尾端对比度不足',
+      );
     }
   });
   test('染色、OLED 纯黑、杂志浅色分别使用正确画布和亮度', () {
     expect(GemiNekoSurfaceMode.values, hasLength(3));
+    expect(GemiNekoBackgroundStyle.values, hasLength(3));
     for (final GemiNekoSurfaceMode mode in GemiNekoSurfaceMode.values) {
       final ThemeData theme = GemiNekoTheme.build(
         GemiNekoThemeConfig(surfaceMode: mode),
       );
       expect(
         theme.scaffoldBackgroundColor.toARGB32(),
-        [0xff09111a, 0xff000000, 0xfff3f7fa][mode.index],
+        [0xff0b0f17, 0xff000000, 0xffeff4f9][mode.index],
       );
       expect(
         theme.brightness,
@@ -51,26 +64,33 @@ void main() {
       );
     }
   });
-  test('频道随动优先于自定义，关闭后恢复自定义颜色', () {
+  test('频道随动优先于自定义，关闭后恢复自定义颜色与衍生伴生光', () {
     const GemiNekoThemeConfig custom = GemiNekoThemeConfig(
       presetId: 'custom',
       customColorValue: 0xff123456,
     );
     expect(
       GemiNekoChannel.values.map((channel) => channel.accentColor),
-      const [Color(0xfff43f5e), Color(0xff00b4f0), Color(0xfff5a623)],
+      const [Color(0xfff0526e), Color(0xff38bdf8), Color(0xfff2aa3a)],
     );
     for (final GemiNekoChannel channel in GemiNekoChannel.values) {
-      expect(
-        GemiNekoTheme.build(
-          custom.copyWith(followChannelAccent: true),
-          activeChannel: channel,
-        ).colorScheme.primary,
-        channel.accentColor,
+      final ThemeData following = GemiNekoTheme.build(
+        custom.copyWith(followChannelAccent: true),
+        activeChannel: channel,
       );
+      expect(following.colorScheme.primary, channel.accentColor);
       expect(
-        GemiNekoTheme.build(custom, activeChannel: channel).colorScheme.primary,
-        const Color(0xff123456),
+        following.extension<GemiNekoSemanticColors>()!.secondaryGlow,
+        channel.secondaryGlow,
+      );
+      final ThemeData customTheme = GemiNekoTheme.build(
+        custom,
+        activeChannel: channel,
+      );
+      expect(customTheme.colorScheme.primary, const Color(0xff123456));
+      expect(
+        customTheme.extension<GemiNekoSemanticColors>()!.secondaryGlow,
+        GemiNekoTheme.companionGlow(const Color(0xff123456)),
       );
     }
   });
@@ -177,26 +197,152 @@ void main() {
       }
     }
 
-    // 杂志浅色模式下护盾成功色与 readableAccent 对浅色画布同样满足 4.5:1
-    for (final GemiNekoMoodPreset preset in GemiNekoTheme.moodPresets) {
-      final ThemeData lightTheme = GemiNekoTheme.build(
-        GemiNekoThemeConfig(
-          presetId: preset.id,
-          surfaceMode: GemiNekoSurfaceMode.magazineLight,
-        ),
-      );
-      final GemiNekoSemanticColors semantic = lightTheme
-          .extension<GemiNekoSemanticColors>()!;
-      expect(
-        GemiNekoTheme.contrastRatio(semantic.adShieldSuccess, semantic.canvas),
-        greaterThanOrEqualTo(4.5),
-        reason: '浅色画布 ${preset.id} 下护盾绿对比度不足',
-      );
-      expect(
-        GemiNekoTheme.contrastRatio(semantic.readableAccent, semantic.canvas),
-        greaterThanOrEqualTo(4.5),
-        reason: '浅色画布 ${preset.id} 下 readableAccent 对比度不足',
-      );
+    // 全矩阵真实合成对比度验证：8 套预设 + 临界自定义色 × 3 画布基底（含极光/光束最亮区与半透明卡片叠层）
+    final List<(String, GemiNekoThemeConfig)> matrix =
+        <(String, GemiNekoThemeConfig)>[
+          for (final GemiNekoMoodPreset preset in GemiNekoTheme.moodPresets)
+            (preset.id, GemiNekoThemeConfig(presetId: preset.id)),
+          for (final Color c in const <Color>[
+            Color(0xFF000000),
+            Color(0xFFFFFFFF),
+            Color(0xFF767676),
+            Color(0xFF8E8E8E),
+            Color(0xFF8F8F8F),
+            Color(0xFF909090),
+            Color(0xFFFFFF00),
+            Color(0xFF120333),
+          ])
+            (
+              'custom-${c.toARGB32().toRadixString(16)}',
+              GemiNekoThemeConfig(
+                presetId: 'custom',
+                customColorValue: c.toARGB32(),
+              ),
+            ),
+        ];
+
+    for (final GemiNekoSurfaceMode mode in GemiNekoSurfaceMode.values) {
+      for (final (String label, GemiNekoThemeConfig base) in matrix) {
+        final ThemeData theme = GemiNekoTheme.build(
+          base.copyWith(surfaceMode: mode),
+        );
+        final GemiNekoSemanticColors semantic = theme
+            .extension<GemiNekoSemanticColors>()!;
+        final bool isOled = mode == GemiNekoSurfaceMode.oledBlack;
+        final List<Color> ambientPeaks = isOled
+            ? const <Color>[]
+            : GemiNekoTheme.worstAmbientCanvases(
+                canvas: semantic.canvas,
+                primary: semantic.accent,
+                secondary: semantic.secondaryGlow,
+                isDark: mode.isDark,
+              );
+        final List<Color> cardSurfaces = <Color>[
+          semantic.elevatedSurface,
+          if (!isOled)
+            for (final Color bg in <Color>[semantic.canvas, ...ambientPeaks])
+              GemiNekoTheme.alphaComposite(semantic.surfaceTint, bg),
+        ];
+        final List<Color> allSurfaces = <Color>[
+          semantic.canvas,
+          ...ambientPeaks,
+          ...cardSurfaces,
+        ];
+
+        for (final Color surface in allSurfaces) {
+          expect(
+            GemiNekoTheme.contrastRatio(theme.colorScheme.onSurface, surface),
+            greaterThanOrEqualTo(4.5),
+            reason: '${mode.name}/$label 主文字在合成表面对比度不足',
+          );
+          expect(
+            GemiNekoTheme.contrastRatio(semantic.mutedText, surface),
+            greaterThanOrEqualTo(4.5),
+            reason: '${mode.name}/$label 次级文字在合成表面对比度不足',
+          );
+          expect(
+            GemiNekoTheme.contrastRatio(semantic.readableAccent, surface),
+            greaterThanOrEqualTo(4.5),
+            reason: '${mode.name}/$label readableAccent 在合成表面对比度不足',
+          );
+          expect(
+            GemiNekoTheme.contrastRatio(semantic.adShieldSuccess, surface),
+            greaterThanOrEqualTo(4.5),
+            reason: '${mode.name}/$label 护盾绿在合成表面对比度不足',
+          );
+        }
+
+        // Switch & Slider 控件：活动色对卡片 ≥ 4.5:1，滑块拇指对轨道 ≥ 4.5:1，活动轨对非活动轨 ≥ 3.0:1
+        final Color switchTrack = theme.switchTheme.trackColor!.resolve(
+          const <WidgetState>{WidgetState.selected},
+        )!;
+        final Color switchThumb = theme.switchTheme.thumbColor!.resolve(
+          const <WidgetState>{WidgetState.selected},
+        )!;
+        final Color sliderActive = theme.sliderTheme.activeTrackColor!;
+        final Color sliderInactive = theme.sliderTheme.inactiveTrackColor!;
+        expect(
+          GemiNekoTheme.contrastRatio(switchThumb, switchTrack),
+          greaterThanOrEqualTo(4.5),
+          reason: '${mode.name}/$label Switch 滑块与轨道对比度不足',
+        );
+        for (final Color card in cardSurfaces) {
+          expect(
+            GemiNekoTheme.contrastRatio(switchTrack, card),
+            greaterThanOrEqualTo(4.5),
+            reason: '${mode.name}/$label Switch 活动轨道与卡片对比度不足',
+          );
+          expect(
+            GemiNekoTheme.contrastRatio(sliderActive, card),
+            greaterThanOrEqualTo(4.5),
+            reason: '${mode.name}/$label Slider 活动轨道与卡片对比度不足',
+          );
+          final Color compositedInactive = GemiNekoTheme.alphaComposite(
+            sliderInactive,
+            card,
+          );
+          expect(
+            GemiNekoTheme.contrastRatio(sliderActive, compositedInactive),
+            greaterThanOrEqualTo(3.0),
+            reason: '${mode.name}/$label Slider 活动轨与非活动轨对比度不足',
+          );
+        }
+
+        // 无勾选 Chip 选中态具备非色彩辨识度（加粗边框 ≥ 4.5:1 + 字重差异 + 文字高对比）
+        final BorderSide selectedSide = WidgetStateProperty.resolveAs<BorderSide?>(
+          theme.chipTheme.side,
+          const <WidgetState>{WidgetState.selected},
+        )!;
+        final BorderSide idleSide = WidgetStateProperty.resolveAs<BorderSide?>(
+          theme.chipTheme.side,
+          const <WidgetState>{},
+        )!;
+        expect(selectedSide.width, greaterThan(idleSide.width));
+        expect(
+          GemiNekoTheme.contrastRatio(
+            selectedSide.color,
+            semantic.elevatedSurface,
+          ),
+          greaterThanOrEqualTo(4.5),
+          reason: '${mode.name}/$label Chip 选中边框对比度不足',
+        );
+        expect(
+          theme.chipTheme.secondaryLabelStyle?.fontWeight,
+          FontWeight.w800,
+        );
+        final Color chipSelectedBg = GemiNekoTheme.alphaComposite(
+          theme.chipTheme.secondarySelectedColor!,
+          semantic.elevatedSurface,
+        );
+        expect(
+          GemiNekoTheme.contrastRatio(
+            theme.chipTheme.secondaryLabelStyle!.color!,
+            chipSelectedBg,
+          ),
+          greaterThanOrEqualTo(4.5),
+          reason: '${mode.name}/$label Chip 选中标签对比度不足',
+        );
+      }
     }
   });
 

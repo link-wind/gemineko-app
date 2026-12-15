@@ -1,10 +1,12 @@
 import 'dart:math' as math;
+import 'dart:ui' as ui;
 
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 import 'package:material_ui/material_ui.dart';
 
+import '../shared/widgets/ambient_canvas.dart';
 import '../shared/widgets/expressive_buttons.dart';
 import '../shared/widgets/floating_glass_dock.dart';
 import '../shared/widgets/morphing_top_search.dart';
@@ -156,15 +158,23 @@ class _GemiNekoShellState extends ConsumerState<GemiNekoShell> {
     final GemiNekoThemeConfig config = ref.watch(themeConfigProvider);
     final GemiNekoSemanticColors gemi = context.gemiColors;
     final bool isDark = Theme.of(context).brightness == Brightness.dark;
+    final bool isOled = config.surfaceMode == GemiNekoSurfaceMode.oledBlack;
     final bool translucentRail =
-        !gemi.reducedTransparency && gemi.glassIntensity > 0.02;
-    final Color railActiveColor = translucentRail
+        !gemi.reducedTransparency && !isOled && gemi.glassIntensity > 0.02;
+    // NavigationRailLabelType.all 的指示器仅包裹图标，标签直接绘制在侧栏背景上，
+    // 因此实色/OLED 模式下图标使用指示器反差色，标签独立使用对侧栏表面 ≥ 4.5:1 的可读强调色。
+    final Color railIndicatorColor = translucentRail
+        ? (isDark ? const Color(0x28FFFFFF) : const Color(0x14000000))
+        : gemi.controlAccent;
+    final Color railSelectedIconColor = translucentRail
         ? GemiNekoTheme.glassActiveAccent(gemi.accent, isDark: isDark)
-        : gemi.accentForeground;
+        : GemiNekoTheme.contrastForeground(gemi.controlAccent);
+    final Color railSelectedLabelColor = translucentRail
+        ? GemiNekoTheme.glassActiveAccent(gemi.accent, isDark: isDark)
+        : gemi.readableAccent;
     final Color railInactiveColor = isDark
-        ? Colors.white.withValues(alpha: 0.72)
-        : const Color(0xFF141821).withValues(alpha: 0.70);
-    final Color glow = gemi.ambientGlow;
+        ? const Color(0xFFF1F5F9).withValues(alpha: 0.72)
+        : const Color(0xFF111827).withValues(alpha: 0.68);
 
     return CallbackShortcuts(
       bindings: <ShortcutActivator, VoidCallback>{
@@ -174,23 +184,8 @@ class _GemiNekoShellState extends ConsumerState<GemiNekoShell> {
             search.value ? search.close() : search.open(),
       },
       child: Scaffold(
-        body: DecoratedBox(
-          decoration: BoxDecoration(
-            gradient:
-                config.coverAmbientEnabled &&
-                    config.surfaceMode != GemiNekoSurfaceMode.oledBlack
-                ? RadialGradient(
-                    center: const Alignment(0.1, -0.92),
-                    radius: 1,
-                    colors: [
-                      glow.withValues(
-                        alpha: config.surfaceMode.isDark ? 0.65 : 0.12,
-                      ),
-                      glow.withValues(alpha: 0),
-                    ],
-                  )
-                : null,
-          ),
+        body: GemiAmbientBackground(
+          config: config,
           child: SafeArea(
             bottom: false,
             child: Row(
@@ -205,88 +200,113 @@ class _GemiNekoShellState extends ConsumerState<GemiNekoShell> {
                     ),
                     child: DecoratedBox(
                       decoration: BoxDecoration(
-                        color: gemi.elevatedSurface.withValues(
-                          alpha: gemi.reducedTransparency ? 1.0 : 0.84,
-                        ),
                         borderRadius: BorderRadius.circular(28),
-                        border: Border.all(
-                          color: gemi.glassBorder.withValues(alpha: 0.75),
-                          width: 0.9,
-                        ),
                         boxShadow: <BoxShadow>[
                           BoxShadow(
                             color: Colors.black.withValues(
                               alpha: isDark ? 0.30 : 0.08,
                             ),
-                            blurRadius: 20,
+                            blurRadius: 22,
                             offset: const Offset(0, 8),
                           ),
                         ],
                       ),
                       child: ClipRRect(
                         borderRadius: BorderRadius.circular(28),
-                        child: NavigationRail(
-                          scrollable: true,
-                          backgroundColor: Colors.transparent,
-                          leading: Padding(
-                            padding: const EdgeInsets.only(top: 10, bottom: 14),
-                            child: Column(
-                              mainAxisSize: MainAxisSize.min,
-                              children: [
-                                Container(
-                                  width: 12,
-                                  height: 12,
-                                  decoration: BoxDecoration(
-                                    shape: BoxShape.circle,
-                                    color: gemi.accent,
-                                  ),
+                        child: BackdropFilter(
+                          enabled: translucentRail,
+                          filter: ui.ImageFilter.blur(
+                            sigmaX: 16,
+                            sigmaY: 16,
+                          ),
+                          child: DecoratedBox(
+                            decoration: BoxDecoration(
+                              color: translucentRail
+                                  ? gemi.elevatedSurface.withValues(
+                                      alpha: isDark ? 0.70 : 0.78,
+                                    )
+                                  : gemi.elevatedSurface,
+                              borderRadius: BorderRadius.circular(28),
+                              border: Border.all(
+                                color: gemi.glassBorder.withValues(
+                                  alpha: isDark ? 0.82 : 0.88,
                                 ),
-                                const SizedBox(height: 6),
-                                Text(
-                                  'NEKO',
-                                  style: TextStyle(
-                                    fontSize: 10,
-                                    fontWeight: FontWeight.w900,
-                                    letterSpacing: 1.1,
-                                    color: railInactiveColor,
-                                  ),
+                                width: 0.9,
+                              ),
+                            ),
+                            child: NavigationRail(
+                              scrollable: true,
+                              backgroundColor: Colors.transparent,
+                              leading: Padding(
+                                padding: const EdgeInsets.only(
+                                  top: 10,
+                                  bottom: 14,
                                 ),
+                                child: Column(
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: [
+                                    Container(
+                                      width: 12,
+                                      height: 12,
+                                      decoration: BoxDecoration(
+                                        shape: BoxShape.circle,
+                                        color: gemi.accent,
+                                        boxShadow: isOled
+                                            ? null
+                                            : <BoxShadow>[
+                                                BoxShadow(
+                                                  color: gemi.accent.withValues(
+                                                    alpha: 0.42,
+                                                  ),
+                                                  blurRadius: 10,
+                                                ),
+                                              ],
+                                      ),
+                                    ),
+                                    const SizedBox(height: 6),
+                                    Text(
+                                      'NEKO',
+                                      style: TextStyle(
+                                        fontSize: 10,
+                                        fontWeight: FontWeight.w900,
+                                        letterSpacing: 1.1,
+                                        color: railInactiveColor,
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                              indicatorColor: railIndicatorColor,
+                              indicatorShape: const StadiumBorder(),
+                              selectedIconTheme: IconThemeData(
+                                color: railSelectedIconColor,
+                              ),
+                              unselectedIconTheme: IconThemeData(
+                                color: railInactiveColor,
+                              ),
+                              selectedLabelTextStyle: TextStyle(
+                                color: railSelectedLabelColor,
+                                fontSize: 12,
+                                fontWeight: FontWeight.w700,
+                              ),
+                              unselectedLabelTextStyle: TextStyle(
+                                color: railInactiveColor,
+                                fontSize: 12,
+                                fontWeight: FontWeight.w500,
+                              ),
+                              selectedIndex: index,
+                              onDestinationSelected: select,
+                              labelType: NavigationRailLabelType.all,
+                              destinations: [
+                                for (final item in destinations)
+                                  NavigationRailDestination(
+                                    icon: Icon(item.$2),
+                                    selectedIcon: Icon(item.$3),
+                                    label: Text(item.$1),
+                                  ),
                               ],
                             ),
                           ),
-                          indicatorColor: translucentRail
-                              ? (isDark
-                                    ? const Color(0x28FFFFFF)
-                                    : const Color(0x14000000))
-                              : gemi.accent,
-                          indicatorShape: const StadiumBorder(),
-                          selectedIconTheme: IconThemeData(
-                            color: railActiveColor,
-                          ),
-                          unselectedIconTheme: IconThemeData(
-                            color: railInactiveColor,
-                          ),
-                          selectedLabelTextStyle: TextStyle(
-                            color: railActiveColor,
-                            fontSize: 12,
-                            fontWeight: FontWeight.w700,
-                          ),
-                          unselectedLabelTextStyle: TextStyle(
-                            color: railInactiveColor,
-                            fontSize: 12,
-                            fontWeight: FontWeight.w500,
-                          ),
-                          selectedIndex: index,
-                          onDestinationSelected: select,
-                          labelType: NavigationRailLabelType.all,
-                          destinations: [
-                            for (final item in destinations)
-                              NavigationRailDestination(
-                                icon: Icon(item.$2),
-                                selectedIcon: Icon(item.$3),
-                                label: Text(item.$1),
-                              ),
-                          ],
                         ),
                       ),
                     ),
@@ -368,8 +388,8 @@ class _Header extends StatelessWidget {
                 end: Alignment.bottomCenter,
                 stops: const <double>[0.0, 0.72, 1.0],
                 colors: <Color>[
-                  canvas.withValues(alpha: 0.78),
-                  canvas.withValues(alpha: 0.30),
+                  canvas.withValues(alpha: 0.56),
+                  canvas.withValues(alpha: 0.18),
                   canvas.withValues(alpha: 0.0),
                 ],
               ),
