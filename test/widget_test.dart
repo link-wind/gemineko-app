@@ -14,6 +14,7 @@ import 'package:dio/dio.dart'
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:gemineko_app/app/app_shell.dart';
 import 'package:gemineko_app/app/app_state.dart';
 import 'package:gemineko_app/app/offline_state.dart';
 import 'package:gemineko_app/app/theme.dart';
@@ -2074,8 +2075,12 @@ void main() {
       return jsonBody({'list': []});
     });
     await tap(tester, find.text('设置'));
-    await tap(tester, find.text('降低液态玻璃透明效果'));
+    await tap(tester, find.text('实色高对比'));
     expect(container.read(themeConfigProvider).reducedTransparency, isTrue);
+    expect(
+      container.read(themeConfigProvider).glassStyle,
+      GemiNekoGlassStyle.solid,
+    );
     await tester.drag(find.byType(ListView).first, const Offset(0, -320));
     await tester.pumpAndSettle();
     await tester.tap(find.text('一键全量测活'));
@@ -2269,7 +2274,8 @@ void main() {
     await tap(tester, find.text('历史'));
     tester.view.physicalSize = const Size(840, 600);
     await tester.pumpAndSettle();
-    expect(find.byType(NavigationRail), findsOneWidget);
+    expect(find.byType(GemiDesktopSidebar), findsOneWidget);
+    expect(tester.getSize(find.byType(GemiDesktopSidebar)).width, 72);
     expect(find.text('还没有观看记录'), findsOneWidget);
     tester.view.physicalSize = const Size(320, 568);
     await tester.pumpAndSettle();
@@ -2280,7 +2286,7 @@ void main() {
   testWidgets('窄屏底岛四等分，零片源启动，右上搜索展开和收起', (tester) async {
     await launch(tester);
     expect(find.byType(FloatingGlassDock), findsOneWidget);
-    expect(find.byType(NavigationRail), findsNothing);
+    expect(find.byType(GemiDesktopSidebar), findsNothing);
     expect(find.text('零内置源 · 纯本地客户端'), findsOneWidget);
     final List<double> centers = [
       for (final String name in ['发现', '片库', '片架', '设置'])
@@ -2293,20 +2299,20 @@ void main() {
     final Finder morphBox = find.byKey(
       const ValueKey<String>('morphing-search-container'),
     );
-    expect(tester.getSize(morphBox).width, closeTo(48, 0.5));
+    expect(tester.getSize(morphBox).width, closeTo(40, 0.5));
     await tester.tap(find.byTooltip('搜索'));
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 120));
     final double midWidth = tester.getSize(morphBox).width;
-    expect(midWidth, greaterThan(48));
-    expect(midWidth, lessThan(420 - 36));
+    expect(midWidth, greaterThan(40));
+    expect(midWidth, lessThan(420 - 28));
     await tester.pumpAndSettle();
-    expect(tester.getSize(morphBox).width, closeTo(420 - 36, 0.5));
+    expect(tester.getSize(morphBox).width, closeTo(420 - 28, 0.5));
     expect(find.text('尚未导入外部片源'), findsOneWidget);
     expect(find.byType(TextField), findsOneWidget);
     await tap(tester, find.byTooltip('关闭搜索'));
     expect(find.byType(TextField), findsNothing);
-    expect(tester.getSize(morphBox).width, closeTo(48, 0.5));
+    expect(tester.getSize(morphBox).width, closeTo(40, 0.5));
   });
 
   testWidgets('选择情绪色时从色球中心扩散，切换 OLED 和自定义色', (tester) async {
@@ -2315,7 +2321,7 @@ void main() {
     final ProviderContainer container = ProviderScope.containerOf(
       tester.element(find.byType(GemiNekoApp)),
     );
-    final Finder preset = find.text('极光紫');
+    final Finder preset = find.text('鸢尾紫');
     final Offset origin = tester.getCenter(
       find.byKey(const ValueKey('violet')),
     );
@@ -2415,7 +2421,7 @@ void main() {
       isTrue,
     );
     await tap(tester, find.text('设置'));
-    await tap(tester, find.text('极光紫'));
+    await tap(tester, find.text('鸢尾紫'));
     await tap(tester, find.text('片库'));
     expect(
       tester.widget<FilterChip>(find.widgetWithText(FilterChip, '甲站')).selected,
@@ -2453,7 +2459,8 @@ void main() {
 
   testWidgets('宽屏侧栏支持同一导入流程和影院双栏', (tester) async {
     await launch(tester, const Size(1280, 800));
-    expect(find.byType(NavigationRail), findsOneWidget);
+    expect(find.byType(GemiDesktopSidebar), findsOneWidget);
+    expect(tester.getSize(find.byType(GemiDesktopSidebar)).width, 216);
     expect(find.byType(FloatingGlassDock), findsNothing);
     await importSource(tester);
     await tap(tester, find.text('设置'));
@@ -2471,7 +2478,7 @@ void main() {
     await tester.drag(find.byType(ListView).first, const Offset(0, -160));
     await tester.pumpAndSettle();
     await tap(tester, find.text('播放器交互预览'));
-    expect(find.byType(NavigationRail), findsNothing);
+    expect(find.byType(GemiDesktopSidebar), findsNothing);
     expect(tester.getTopLeft(find.text('选集')).dx, greaterThan(1280 * 2 / 3));
     expect(find.text('测试站'), findsOneWidget);
   });
@@ -2640,7 +2647,7 @@ void main() {
     );
   }
 
-  testWidgets('液态玻璃底岛支持横向滑动切页，设置页滑块实时调节通透度', (tester) async {
+  testWidgets('液态玻璃底岛支持横向滑动切页，设置页三档玻璃材质实时切换', (tester) async {
     await launch(tester, const Size(420, 900));
     final Rect dockRect = tester.getRect(find.byType(FloatingGlassDock));
     // 从第一格（发现）横向拖到第四格（设置）
@@ -2657,25 +2664,32 @@ void main() {
       listen: false,
     );
     expect(
-      container.read(themeConfigProvider).glassIntensity,
-      closeTo(0.85, 0.01),
+      container.read(themeConfigProvider).glassStyle,
+      GemiNekoGlassStyle.liquid,
     );
-    await tester.ensureVisible(find.text('液态玻璃通透度'));
-    final Finder slider = find.byType(Slider);
-    expect(slider, findsOneWidget);
-    final Rect sliderRect = tester.getRect(slider);
-    await tester.tapAt(
-      Offset(sliderRect.left + sliderRect.width * 0.25, sliderRect.center.dy),
+    expect(find.byType(Slider), findsNothing);
+    await tester.ensureVisible(find.text('轻柔磨砂'));
+    await tap(tester, find.text('轻柔磨砂'));
+    expect(
+      container.read(themeConfigProvider).glassStyle,
+      GemiNekoGlassStyle.frosted,
     );
-    await tester.pumpAndSettle();
-    expect(container.read(themeConfigProvider).glassIntensity, lessThan(0.5));
+    expect(container.read(themeConfigProvider).glassIntensity, lessThan(0.55));
+    await tap(tester, find.text('实色高对比'));
+    expect(
+      container.read(themeConfigProvider).glassStyle,
+      GemiNekoGlassStyle.solid,
+    );
+    expect(container.read(themeConfigProvider).reducedTransparency, isTrue);
   });
 
   testWidgets('GlassPanel 切换降低透明与玻璃强度时保持子节点 Element 状态不重建', (tester) async {
     final ValueNotifier<bool> reduced = ValueNotifier<bool>(false);
     final ValueNotifier<double> intensity = ValueNotifier<double>(0.85);
+    final TextEditingController ctrl = TextEditingController();
     addTearDown(reduced.dispose);
     addTearDown(intensity.dispose);
+    addTearDown(ctrl.dispose);
 
     await tester.pumpWidget(
       ValueListenableBuilder<bool>(
@@ -2689,10 +2703,13 @@ void main() {
                 glassIntensity: level,
               ),
             ),
-            home: const Scaffold(
+            home: Scaffold(
               body: Center(
                 child: GlassPanel(
-                  child: TextField(key: ValueKey<String>('glass-input')),
+                  child: TextField(
+                    key: const ValueKey<String>('glass-input'),
+                    controller: ctrl,
+                  ),
                 ),
               ),
             ),
@@ -2702,20 +2719,37 @@ void main() {
     );
 
     final Finder field = find.byKey(const ValueKey<String>('glass-input'));
+    final Finder filter = find.descendant(
+      of: find.byType(GlassPanel),
+      matching: find.byType(BackdropFilter),
+    );
+    await tester.tap(field);
     await tester.enterText(field, '保活输入内容');
+    ctrl.selection = const TextSelection(baseOffset: 1, extentOffset: 4);
     await tester.pump();
     final State stateBefore = tester.state(field);
+    expect(tester.widget<BackdropFilter>(filter).enabled, isTrue);
 
-    // 分别切换到降透明实体模式与低强度模糊模式
+    // 分别切换到实色高对比、轻柔磨砂与液态通透，验证 Element 状态、焦点、选区与滤镜状态准确
     reduced.value = true;
+    intensity.value = 0.0;
     await tester.pumpAndSettle();
     expect(identical(tester.state(field), stateBefore), isTrue);
+    expect(tester.widget<BackdropFilter>(filter).enabled, isFalse);
     expect(find.text('保活输入内容'), findsOneWidget);
+    expect(ctrl.selection, const TextSelection(baseOffset: 1, extentOffset: 4));
 
     reduced.value = false;
-    intensity.value = 0.25;
+    intensity.value = 0.35;
     await tester.pumpAndSettle();
     expect(identical(tester.state(field), stateBefore), isTrue);
+    expect(tester.widget<BackdropFilter>(filter).enabled, isTrue);
+    expect(ctrl.selection, const TextSelection(baseOffset: 1, extentOffset: 4));
+
+    intensity.value = 0.85;
+    await tester.pumpAndSettle();
+    expect(identical(tester.state(field), stateBefore), isTrue);
+    expect(tester.widget<BackdropFilter>(filter).enabled, isTrue);
     expect(find.text('保活输入内容'), findsOneWidget);
   });
 }

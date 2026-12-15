@@ -1,4 +1,5 @@
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:forui/forui.dart';
 import 'package:go_router/go_router.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -472,7 +473,7 @@ class _ChoiceTile<T extends Object> extends StatelessWidget {
 
 class _Appearance extends ConsumerWidget {
   const _Appearance();
-  static const double swatchSize = 48;
+  static const double swatchSize = 40;
 
   Offset _swatchCenter(BuildContext context) {
     final RenderBox box = context.findRenderObject()! as RenderBox;
@@ -486,12 +487,19 @@ class _Appearance extends ConsumerWidget {
     final ThemeConfigController controller = ref.read(
       themeConfigProvider.notifier,
     );
+    final Brightness platformBrightness =
+        MediaQuery.platformBrightnessOf(context);
+    final bool isDark = Theme.of(context).brightness == Brightness.dark;
     Future<void> chooseColor(BuildContext context) async {
       final Offset origin = _center(context);
       final Color? color = await showDialog<Color>(
         context: context,
-        builder: (context) =>
-            _HexDialog(config.effectiveSeedColor(activeChannel: channel)),
+        builder: (context) => _HexDialog(
+          config.effectiveSeedColor(
+            activeChannel: channel,
+            platformBrightness: platformBrightness,
+          ),
+        ),
       );
       if (context.mounted && color != null) {
         controller.selectCustomColor(color, waveOrigin: origin);
@@ -502,7 +510,21 @@ class _Appearance extends ConsumerWidget {
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         _ThemeMiniPreview(config: config, onChoose: chooseColor),
-        const SizedBox(height: 14),
+        const SizedBox(height: 16),
+        Text('外观模式', style: Theme.of(context).textTheme.titleSmall),
+        const SizedBox(height: 8),
+        SpringSegments(
+          labels: [
+            for (final GemiNekoSurfaceMode mode in GemiNekoSurfaceMode.values)
+              mode.label,
+          ],
+          index: config.surfaceMode.index,
+          onChanged: (int i) =>
+              controller.setSurfaceMode(GemiNekoSurfaceMode.values[i]),
+        ),
+        const SizedBox(height: 16),
+        Text('主题强调色', style: Theme.of(context).textTheme.titleSmall),
+        const SizedBox(height: 10),
         SingleChildScrollView(
           scrollDirection: Axis.horizontal,
           child: Row(
@@ -513,55 +535,48 @@ class _Appearance extends ConsumerWidget {
                     final bool active =
                         !config.followChannelAccent &&
                         config.presetId == preset.id;
+                    final Color swatchColor = preset.isMonochrome
+                        ? (isDark
+                              ? const Color(0xFFF4F4F6)
+                              : const Color(0xFF18181B))
+                        : preset.seedColor;
                     return Semantics(
                       selected: active,
                       button: true,
                       child: InkWell(
-                        borderRadius: BorderRadius.circular(20),
+                        borderRadius: BorderRadius.circular(14),
                         onTap: () => controller.selectPreset(
                           preset.id,
                           waveOrigin: _swatchCenter(context),
                         ),
                         child: SizedBox(
-                          width: 78,
+                          width: 72,
                           child: Column(
                             children: [
                               AnimatedContainer(
                                 duration: GemiNekoMotion.fast,
-                                curve: GemiNekoMotion.springOvershoot,
+                                curve: GemiNekoMotion.smoothOut,
                                 key: ValueKey(preset.id),
                                 width: swatchSize,
                                 height: swatchSize,
                                 decoration: BoxDecoration(
-                                  gradient: LinearGradient(
-                                    begin: Alignment.topLeft,
-                                    end: Alignment.bottomRight,
-                                    colors: <Color>[
-                                      preset.seedColor,
-                                      GemiNekoTheme.swatchSecondaryColor(
-                                        preset,
-                                      ),
-                                    ],
-                                  ),
-                                  borderRadius: BorderRadius.circular(
-                                    active ? 15 : 24,
-                                  ),
-                                  border: active
-                                      ? Border.all(
-                                          color: Theme.of(
+                                  color: swatchColor,
+                                  shape: BoxShape.circle,
+                                  border: Border.all(
+                                    color: active
+                                        ? Theme.of(
                                             context,
-                                          ).colorScheme.onSurface.withValues(
-                                            alpha: 0.45,
-                                          ),
-                                          width: 1.5,
-                                        )
-                                      : null,
+                                          ).colorScheme.onSurface
+                                        : context.gemiColors.glassBorder,
+                                    width: active ? 2.0 : 0.8,
+                                  ),
                                 ),
                                 child: active
                                     ? Icon(
-                                        Icons.check_rounded,
+                                        FLucideIcons.check,
+                                        size: 18,
                                         color: GemiNekoTheme.contrastForeground(
-                                          preset.seedColor,
+                                          swatchColor,
                                         ),
                                       )
                                     : null,
@@ -569,6 +584,8 @@ class _Appearance extends ConsumerWidget {
                               const SizedBox(height: 6),
                               Text(
                                 preset.name,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
                                 style: Theme.of(context).textTheme.labelMedium,
                               ),
                             ],
@@ -581,42 +598,48 @@ class _Appearance extends ConsumerWidget {
             ],
           ),
         ),
+        const SizedBox(height: 6),
         Builder(
           builder: (context) => ListTile(
             contentPadding: EdgeInsets.zero,
-            leading: CircleAvatar(
-              radius: 13,
-              backgroundColor: context.gemiColors.accent,
+            leading: Container(
+              width: 24,
+              height: 24,
+              decoration: BoxDecoration(
+                shape: BoxShape.circle,
+                color: context.gemiColors.accent,
+                border: Border.all(
+                  color: context.gemiColors.glassBorder,
+                  width: 0.8,
+                ),
+              ),
             ),
             title: const Text('自定义主题色'),
             subtitle: Text(
               '当前使用${config.activeColorName(activeChannel: channel)}',
             ),
-            trailing: const Icon(Icons.colorize_rounded),
+            trailing: const Icon(FLucideIcons.pipette, size: 18),
             onTap: () => chooseColor(context),
           ),
         ),
-        SpringSegments(
-          labels: [
-            for (final GemiNekoSurfaceMode mode in GemiNekoSurfaceMode.values)
-              mode.label,
-          ],
-          index: config.surfaceMode.index,
-          onChanged: (int i) =>
-              controller.setSurfaceMode(GemiNekoSurfaceMode.values[i]),
+        SwitchListTile(
+          contentPadding: EdgeInsets.zero,
+          title: const Text('按频道自动切换强调色'),
+          value: config.followChannelAccent,
+          onChanged: controller.toggleFollowChannelAccent,
         ),
-        const SizedBox(height: 12),
+        const SizedBox(height: 10),
         Padding(
-          padding: const EdgeInsets.only(bottom: 6),
+          padding: const EdgeInsets.only(bottom: 8),
           child: Row(
             children: [
-              Text('背景风格', style: Theme.of(context).textTheme.titleSmall),
+              Text('控制层材质', style: Theme.of(context).textTheme.titleSmall),
               const SizedBox(width: 8),
               Expanded(
                 child: Text(
                   config.surfaceMode == GemiNekoSurfaceMode.oledBlack
-                      ? 'OLED 纯黑下保持纯粹黑底'
-                      : '纯代码渲染，零外图开销',
+                      ? 'OLED 纯黑下保持实色节能'
+                      : '仅悬浮导航与播放器控制层生效',
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
                   style: Theme.of(context).textTheme.bodySmall,
@@ -627,52 +650,20 @@ class _Appearance extends ConsumerWidget {
         ),
         SpringSegments(
           labels: [
-            for (final GemiNekoBackgroundStyle style
-                in GemiNekoBackgroundStyle.values)
+            for (final GemiNekoGlassStyle style in GemiNekoGlassStyle.values)
               style.label,
           ],
-          index: config.backgroundStyle.index,
+          index: config.glassStyle.index,
           onChanged: (int i) =>
-              controller.setBackgroundStyle(GemiNekoBackgroundStyle.values[i]),
+              controller.setGlassStyle(GemiNekoGlassStyle.values[i]),
         ),
-        const SizedBox(height: 4),
+        const SizedBox(height: 6),
         SwitchListTile(
           contentPadding: EdgeInsets.zero,
-          title: const Text('海报动态氛围光'),
+          title: const Text('封面动态氛围光'),
+          subtitle: const Text('发现页 Hero 与详情页顶部随封面主色柔和漫反射'),
           value: config.coverAmbientEnabled,
           onChanged: controller.toggleCoverAmbient,
-        ),
-        SwitchListTile(
-          contentPadding: EdgeInsets.zero,
-          title: const Text('降低液态玻璃透明效果'),
-          value: config.reducedTransparency,
-          onChanged: controller.toggleReducedTransparency,
-        ),
-        ListTile(
-          contentPadding: EdgeInsets.zero,
-          title: const Text('液态玻璃通透度'),
-          trailing: Text(
-            config.surfaceMode == GemiNekoSurfaceMode.oledBlack
-                ? 'OLED 已停用'
-                : config.reducedTransparency
-                ? '已停用'
-                : '${(config.glassIntensity * 100).round()}%',
-            style: Theme.of(context).textTheme.labelLarge,
-          ),
-          subtitle: Slider(
-            value: config.glassIntensity.clamp(0.0, 1.0),
-            onChanged:
-                config.reducedTransparency ||
-                    config.surfaceMode == GemiNekoSurfaceMode.oledBlack
-                ? null
-                : controller.setGlassIntensity,
-          ),
-        ),
-        SwitchListTile(
-          contentPadding: EdgeInsets.zero,
-          title: const Text('按频道自动切换强调色'),
-          value: config.followChannelAccent,
-          onChanged: controller.toggleFollowChannelAccent,
         ),
       ],
     );
@@ -891,18 +882,30 @@ class _ThemeMiniPreview extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final GemiNekoSemanticColors gemi = context.gemiColors;
-    final bool isOled = config.surfaceMode == GemiNekoSurfaceMode.oledBlack;
-    final String styleLabel = isOled ? '纯黑' : config.backgroundStyle.label;
+    final GemiNekoSurfaceMode resolved = config.surfaceMode.resolve(
+      Theme.of(context).brightness,
+    );
+    final bool isOled = gemi.isOled;
+    final String surfaceLabel = config.surfaceMode == GemiNekoSurfaceMode.system
+        ? '跟随系统（${resolved.label}）'
+        : config.surfaceMode.label;
+    final String glassLabel = isOled ? '实色节能' : config.glassStyle.label;
+    final IconData glassIcon = isOled || config.glassStyle == GemiNekoGlassStyle.solid
+        ? FLucideIcons.shieldCheck
+        : config.glassStyle == GemiNekoGlassStyle.frosted
+        ? FLucideIcons.layers
+        : FLucideIcons.sparkles;
+
     return ClipRRect(
       key: const Key('theme-mini-preview'),
-      borderRadius: BorderRadius.circular(18),
+      borderRadius: BorderRadius.circular(14),
       child: DecoratedBox(
         position: DecorationPosition.foreground,
         decoration: BoxDecoration(
-          borderRadius: BorderRadius.circular(18),
+          borderRadius: BorderRadius.circular(14),
           border: Border.all(
-            color: gemi.glassBorder.withValues(alpha: 0.78),
-            width: 0.85,
+            color: gemi.glassBorder,
+            width: 0.7,
           ),
         ),
         child: GemiAmbientBackground(
@@ -914,7 +917,7 @@ class _ThemeMiniPreview extends StatelessWidget {
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 Text(
-                  '实时主题预览 · ${config.surfaceMode.label} · $styleLabel',
+                  '实时主题预览 · $surfaceLabel · $glassLabel',
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
                   style: Theme.of(context).textTheme.titleSmall,
@@ -925,25 +928,25 @@ class _ThemeMiniPreview extends StatelessWidget {
                     Flexible(
                       child: GlassPanel(
                         elevated: true,
-                        radius: 22,
-                        rimStrength: .55 + .45 * config.glassIntensity,
+                        radius: 14,
+                        rimStrength: config.glassStyle == GemiNekoGlassStyle.liquid
+                            ? 1.0
+                            : 0.72,
                         child: Padding(
                           padding: const EdgeInsets.symmetric(
-                            horizontal: 14,
-                            vertical: 11,
+                            horizontal: 12,
+                            vertical: 10,
                           ),
                           child: Row(
                             mainAxisSize: MainAxisSize.min,
                             children: [
-                              const Icon(Icons.blur_on_rounded, size: 18),
-                              const SizedBox(width: 6),
+                              Icon(glassIcon, size: 16),
+                              const SizedBox(width: 7),
                               Flexible(
                                 child: Text(
                                   isOled
                                       ? 'OLED 纯黑 · 实色节能'
-                                      : config.reducedTransparency
-                                      ? '已降低透明效果'
-                                      : '玻璃 ${(config.glassIntensity * 100).round()}%',
+                                      : config.glassStyle.label,
                                   maxLines: 1,
                                   overflow: TextOverflow.ellipsis,
                                   style: Theme.of(context).textTheme.labelLarge,
@@ -958,7 +961,7 @@ class _ThemeMiniPreview extends StatelessWidget {
                     Builder(
                       builder: (context) => FilledButton.icon(
                         onPressed: () => onChoose(context),
-                        icon: const Icon(Icons.palette_outlined, size: 18),
+                        icon: const Icon(FLucideIcons.palette, size: 16),
                         label: const Text('取色'),
                       ),
                     ),

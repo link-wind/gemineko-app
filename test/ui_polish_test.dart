@@ -5,6 +5,7 @@ import 'package:dio/dio.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:gemineko_app/app/app_shell.dart';
 import 'package:gemineko_app/app/app_state.dart';
 import 'package:gemineko_app/app/theme.dart';
 import 'package:gemineko_app/core/manga_reading_mode.dart';
@@ -107,10 +108,11 @@ void main() {
           .read(importedSourcesProvider.notifier)
           .importSites(localSites(10));
       await tester.pumpAndSettle();
-      final bar = find.byKey(const Key('morphing-search-container'));
-      expect(tester.getSize(bar), const Size(244, 44));
+      final trigger = find.byKey(const Key('sidebar-search-trigger'));
+      expect(trigger, findsOneWidget);
       expect(find.text('⌘K'), findsOneWidget);
       expect(find.text('搜影视、番剧、漫画'), findsOneWidget);
+      final bar = find.byKey(const Key('morphing-search-container'));
       final panel = find.byKey(const Key('search-results'));
       for (final modifier in [
         LogicalKeyboardKey.metaLeft,
@@ -119,10 +121,10 @@ void main() {
         await tester.sendKeyDownEvent(modifier);
         await tester.sendKeyEvent(LogicalKeyboardKey.keyK);
         await tester.sendKeyUpEvent(modifier);
-        await tester.pump();
-        await tester.pump(const Duration(milliseconds: 120));
-        expect(tester.getSize(bar).width, inExclusiveRange(244, 680));
         await tester.pumpAndSettle();
+        expect(bar, findsOneWidget);
+        expect(tester.getSize(bar).width, closeTo(620, 1));
+        expect(tester.getCenter(bar).dx, closeTo(desktop.width / 2, 1));
         expect(find.text('最近搜索'), findsOneWidget);
         expect(
           find.descendant(of: panel, matching: find.textContaining('样例站')),
@@ -245,12 +247,13 @@ void main() {
         matching: find.byType(BackdropFilter),
       );
       expect(tester.widget<BackdropFilter>(filter).enabled, isTrue);
-      await tap(tester, find.byType(Slider));
+      await tap(tester, find.text('轻柔磨砂'));
       expect(
-        find.descendant(of: preview, matching: find.text('玻璃 50%')),
+        find.descendant(of: preview, matching: find.text('轻柔磨砂')),
         findsOneWidget,
       );
-      await tap(tester, find.text('降低液态玻璃透明效果'));
+      expect(tester.widget<BackdropFilter>(filter).enabled, isTrue);
+      await tap(tester, find.text('实色高对比'));
       expect(tester.widget<BackdropFilter>(filter).enabled, isFalse);
       await tap(tester, find.text('取色'));
       final dialog = find.byType(AlertDialog);
@@ -349,17 +352,23 @@ void main() {
       await tester.pumpAndSettle();
       Color accent() =>
           Theme.of(tester.element(find.byTooltip('搜索'))).colorScheme.primary;
-      expect(accent(), const Color(0xfff0526e));
+      expect(accent(), const Color(0xfff43f5e));
       await tap(tester, find.text('番剧'));
       expect(accent(), const Color(0xff38bdf8));
       await tap(tester, find.text('片架'));
       await tap(tester, find.byTooltip('搜索'));
       await tester.enterText(find.byType(TextField), '绘本馆');
       await tester.pump();
-      await tap(tester, find.widgetWithText(ListTile, '绘本馆'));
+      await tap(
+        tester,
+        find.descendant(
+          of: find.byKey(const Key('search-results')),
+          matching: find.text('绘本馆'),
+        ),
+      );
       expect(container.read(activeChannelProvider), GemiNekoChannel.manga);
       expect(find.byType(SpringChannelSwitcher), findsOneWidget);
-      expect(accent(), const Color(0xfff2aa3a));
+      expect(accent(), const Color(0xfff59e0b));
     });
   });
 
@@ -1883,7 +1892,14 @@ void main() {
       );
       expect(previewGradients, findsNothing);
 
-      // 2. 搜索点击已停用源仅提示并留在当前设置页，不误跳转到片库其他源
+      // 2. 搜索点击已停用源仅提示并留在当前页面，不误跳转到片库其他源；点击 Toast「设置」按钮可直达设置页
+      await tester.tap(
+        find.descendant(
+          of: find.byType(GemiDesktopSidebar),
+          matching: find.text('发现'),
+        ),
+      );
+      await tester.pumpAndSettle();
       final Finder searchPanel = find.byKey(
         const ValueKey<String>('search-results'),
       );
@@ -1892,13 +1908,15 @@ void main() {
       await tester.enterText(find.byType(TextField), '停用片源');
       await tester.pumpAndSettle();
       await tester.tap(
-        find.descendant(
-          of: searchPanel,
-          matching: find.widgetWithText(ListTile, '停用片源'),
-        ),
+        find.descendant(of: searchPanel, matching: find.text('停用片源')),
       );
       await tester.pumpAndSettle();
       expect(find.textContaining('已停用，请在设置中启用'), findsOneWidget);
+      expect(find.text('片库索引'), findsNothing);
+      await tester.tap(
+        find.widgetWithText(TextButton, '设置').last,
+      );
+      await tester.pumpAndSettle();
       expect(find.text('外观与多主题色'), findsOneWidget);
 
       // 3. 搜索直达一号快源 → 手动切二号备源 → 再次搜索直达一号快源仍能切回
@@ -1907,10 +1925,7 @@ void main() {
       await tester.enterText(find.byType(TextField), '一号快源');
       await tester.pumpAndSettle();
       await tester.tap(
-        find.descendant(
-          of: searchPanel,
-          matching: find.widgetWithText(ListTile, '一号快源'),
-        ),
+        find.descendant(of: searchPanel, matching: find.text('一号快源')),
       );
       await tester.pumpAndSettle();
       expect(find.text('来自a.example.test'), findsOneWidget);
@@ -1924,10 +1939,7 @@ void main() {
       await tester.enterText(find.byType(TextField), '一号快源');
       await tester.pumpAndSettle();
       await tester.tap(
-        find.descendant(
-          of: searchPanel,
-          matching: find.widgetWithText(ListTile, '一号快源'),
-        ),
+        find.descendant(of: searchPanel, matching: find.text('一号快源')),
       );
       await tester.pumpAndSettle();
       expect(find.text('来自a.example.test'), findsOneWidget);
@@ -1935,7 +1947,7 @@ void main() {
       // 4. UTF-8 多字节防抖：700 个汉字（约 2100 字节）触发防抖等待提示并在 160ms 后完成解析
       await tester.tap(
         find.descendant(
-          of: find.byType(NavigationRail),
+          of: find.byType(GemiDesktopSidebar),
           matching: find.text('设置'),
         ),
       );
@@ -1959,7 +1971,7 @@ void main() {
       Size(1280, 800),
     ]) {
       testWidgets(
-        '背景风格三态切换联动主壳与预览（${viewport.width.toInt()}x${viewport.height.toInt()}），OLED 纯黑零滤镜零颗粒且保留偏好与状态',
+        '纯净底布、跟随系统外观、三档材质与 OLED 纪律（${viewport.width.toInt()}x${viewport.height.toInt()}）',
         (tester) async {
           if (viewport.width < 840) {
             tester.platformDispatcher.textScaleFactorTestValue = 1.3;
@@ -1967,10 +1979,14 @@ void main() {
               tester.platformDispatcher.clearTextScaleFactorTestValue,
             );
           }
+          tester.platformDispatcher.platformBrightnessTestValue =
+              Brightness.dark;
+          addTearDown(
+            tester.platformDispatcher.clearPlatformBrightnessTestValue,
+          );
           final container = await launchPage(tester, size: viewport);
           await tap(tester, find.text('设置'));
 
-          final Finder preview = find.byKey(const Key('theme-mini-preview'));
           Finder gradientsIn(Finder scope) => find.descendant(
             of: scope,
             matching: find.byWidgetPredicate(
@@ -1983,32 +1999,27 @@ void main() {
           Finder ambientBackdrops(String keyName) =>
               find.byKey(ValueKey<String>(keyName));
 
-          // 默认染色暗黑 + 极光柔光：预览卡与主壳均使用 GemiAmbientBackground 且各含 3 个光斑渐变与颗粒画笔
+          // 默认极简黑白 + 曜石深色 + 液态通透：纯色中性底布，零装饰光斑、零噪点、零通透度滑块
+          expect(container.read(themeConfigProvider).presetId, 'mono');
+          expect(find.byType(Slider), findsNothing);
+          expect(find.text('背景风格'), findsNothing);
           expect(find.byType(GemiAmbientBackground), findsNWidgets(2));
-          expect(ambientBackdrops('ambient-aurora'), findsNWidgets(2));
-          expect(
-            gradientsIn(
-              find.descendant(
-                of: preview,
-                matching: ambientBackdrops('ambient-aurora'),
-              ),
-            ),
-            findsNWidgets(3),
-          );
+          expect(ambientBackdrops('ambient-clean'), findsNWidgets(2));
+          expect(gradientsIn(ambientBackdrops('ambient-clean')), findsNothing);
           expect(
             find.descendant(
-              of: ambientBackdrops('ambient-aurora').first,
+              of: ambientBackdrops('ambient-clean'),
               matching: find.byType(CustomPaint),
             ),
-            findsOneWidget,
+            findsNothing,
           );
-          expect(find.text('实时主题预览 · 染色暗黑 · 极光柔光'), findsOneWidget);
+          expect(find.text('实时主题预览 · 曜石深色 · 液态通透'), findsOneWidget);
 
-          // 切至放映光束：验证主壳与预览均为斜向线性光束 + 双径向光晕，且保持列表滚动偏移
+          // 切至轻柔磨砂，验证保持列表滚动偏移
           if (viewport.width < 840) {
             await tester.drag(
               find.byType(ListView).first,
-              const Offset(0, -180),
+              const Offset(0, -140),
             );
             await tester.pumpAndSettle();
           }
@@ -2022,72 +2033,60 @@ void main() {
           );
           final double offsetBeforeSwitch = listScroll.position.pixels;
 
-          await tap(tester, find.text('放映光束'));
+          await tap(tester, find.text('轻柔磨砂'));
           expect(
-            container.read(themeConfigProvider).backgroundStyle,
-            GemiNekoBackgroundStyle.beam,
+            container.read(themeConfigProvider).glassStyle,
+            GemiNekoGlassStyle.frosted,
           );
           expect(listScroll.position.pixels, closeTo(offsetBeforeSwitch, 1.0));
-          expect(find.text('实时主题预览 · 染色暗黑 · 放映光束'), findsOneWidget);
-          expect(ambientBackdrops('ambient-beam'), findsNWidgets(2));
-          final Finder shellBeam = ambientBackdrops('ambient-beam').first;
-          expect(gradientsIn(shellBeam), findsNWidgets(3));
-          expect(
-            find.descendant(
-              of: shellBeam,
-              matching: find.byWidgetPredicate(
-                (Widget w) =>
-                    w is DecoratedBox &&
-                    w.decoration is BoxDecoration &&
-                    (w.decoration as BoxDecoration).gradient is LinearGradient,
-              ),
-            ),
-            findsOneWidget,
-          );
+          expect(find.text('实时主题预览 · 曜石深色 · 轻柔磨砂'), findsOneWidget);
 
-          // 切至纯净：主壳与预览背景层均零渐变、零颗粒
-          await tap(tester, find.text('纯净'));
-          expect(
-            container.read(themeConfigProvider).backgroundStyle,
-            GemiNekoBackgroundStyle.minimal,
-          );
-          expect(ambientBackdrops('ambient-minimal'), findsNWidgets(2));
-          expect(gradientsIn(ambientBackdrops('ambient-minimal')), findsNothing);
-          expect(
-            find.descendant(
-              of: ambientBackdrops('ambient-minimal'),
-              matching: find.byType(CustomPaint),
-            ),
-            findsNothing,
-          );
-
-          // 打开搜索输入文本与选区，切换背景风格时输入内容、焦点与选区均不丢失
+          // 打开搜索输入文本与选区，切换跟随系统深浅色时输入内容、焦点与选区均不丢失；Esc 关闭后释放搜索焦点
           await tap(tester, find.byTooltip('搜索'));
           final Finder searchInput = find.byType(TextField);
-          await tester.enterText(searchInput, '光束保留');
+          await tester.enterText(searchInput, '极简保留');
           final TextEditingController searchCtrl = tester
               .widget<TextField>(searchInput)
               .controller!;
+          final FocusNode searchFocus = tester
+              .widget<TextField>(searchInput)
+              .focusNode!;
           searchCtrl.selection = const TextSelection(
             baseOffset: 1,
             extentOffset: 3,
           );
           await tester.pump();
+          expect(searchFocus.hasFocus, isTrue);
           container
               .read(themeConfigProvider.notifier)
-              .setBackgroundStyle(GemiNekoBackgroundStyle.beam);
-          await tester.pumpAndSettle();
-          expect(searchCtrl.text, '光束保留');
+              .setSurfaceMode(GemiNekoSurfaceMode.system);
+          tester.platformDispatcher.platformBrightnessTestValue =
+              Brightness.light;
+          await tester.pump();
+          expect(searchCtrl.text, '极简保留');
+          expect(searchFocus.hasFocus, isTrue);
           expect(
             searchCtrl.selection,
             const TextSelection(baseOffset: 1, extentOffset: 3),
           );
-          await tap(tester, find.byTooltip('关闭搜索'));
+          await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+          await tester.pumpAndSettle();
+          expect(searchFocus.hasFocus, isFalse);
+          expect(
+            find.text('实时主题预览 · 跟随系统（晨雾浅色） · 轻柔磨砂'),
+            findsOneWidget,
+          );
+          expect(
+            Theme.of(
+              tester.element(find.byKey(const Key('theme-mini-preview'))),
+            ).colorScheme.primary,
+            const Color(0xFF18181B),
+          );
 
-          // 切至 OLED 纯黑：首帧即严格纯黑 #000000、零渐变、零颗粒、所有玻璃 BackdropFilter 禁用
+          // 切至 OLED 纯黑：首帧即严格纯黑 #000000、全树零启用 BackdropFilter、零装饰渐变、零点击波纹
           await tester.tap(find.text('OLED 纯黑'));
           await tester.pump();
-          expect(ambientBackdrops('ambient-beam'), findsNothing);
+          expect(ambientBackdrops('ambient-clean'), findsNothing);
           expect(ambientBackdrops('ambient-oled'), findsNWidgets(2));
           for (final ColoredBox box in tester.widgetList<ColoredBox>(
             ambientBackdrops('ambient-oled'),
@@ -2095,27 +2094,21 @@ void main() {
             expect(box.color, const Color(0xFF000000));
           }
           expect(gradientsIn(ambientBackdrops('ambient-oled')), findsNothing);
-          expect(
-            find.descendant(
-              of: ambientBackdrops('ambient-oled'),
-              matching: find.byType(CustomPaint),
-            ),
-            findsNothing,
-          );
-          await tester.pumpAndSettle();
-          expect(find.text('实时主题预览 · OLED 纯黑 · 纯黑'), findsOneWidget);
-          expect(find.text('OLED 纯黑下保持纯粹黑底'), findsOneWidget);
-          expect(find.text('OLED 纯黑 · 实色节能'), findsOneWidget);
-          for (final BackdropFilter bf in tester.widgetList<BackdropFilter>(
-            find.descendant(
-              of: find.byType(GlassPanel),
-              matching: find.byType(BackdropFilter),
-            ),
-          )) {
+          for (final BackdropFilter bf
+              in tester.widgetList<BackdropFilter>(find.byType(BackdropFilter))) {
             expect(bf.enabled, isFalse);
           }
+          expect(
+            Theme.of(
+              tester.element(find.byKey(const Key('theme-mini-preview'))),
+            ).splashFactory,
+            NoSplash.splashFactory,
+          );
+          await tester.pumpAndSettle();
+          expect(find.text('实时主题预览 · OLED 纯黑 · 实色节能'), findsOneWidget);
+          expect(find.text('OLED 纯黑 · 实色节能'), findsOneWidget);
 
-          // OLED 下切换情绪色不触发全屏彩色波纹，且桌面侧栏选中图标与标签均满足 ≥ 4.5:1
+          // OLED 下切换强调色不触发全屏彩色波纹，且桌面侧栏选中图标与标签均满足 ≥ 4.5:1
           container
               .read(themeConfigProvider.notifier)
               .selectPreset('violet', waveOrigin: const Offset(100, 100));
@@ -2134,54 +2127,65 @@ void main() {
             hasLength(1),
           );
           if (viewport.width >= 840) {
-            final NavigationRail oledRail = tester.widget<NavigationRail>(
-              find.byType(NavigationRail),
-            );
+            final Finder sidebar = find.byType(GemiDesktopSidebar);
             final GemiNekoSemanticColors oledGemi = Theme.of(
-              tester.element(find.byType(NavigationRail)),
+              tester.element(sidebar),
             ).extension<GemiNekoSemanticColors>()!;
+            final Icon activeIcon = tester.widget<Icon>(
+              find.descendant(
+                of: sidebar,
+                matching: find.byIcon(destinations[3].$2),
+              ),
+            );
+            final Text activeLabel = tester.widget<Text>(
+              find.descendant(of: sidebar, matching: find.text('设置')),
+            );
             expect(
               GemiNekoTheme.contrastRatio(
-                oledRail.selectedIconTheme!.color!,
-                oledRail.indicatorColor!,
+                activeIcon.color!,
+                oledGemi.subtleSurface,
               ),
               greaterThanOrEqualTo(4.5),
             );
             expect(
               GemiNekoTheme.contrastRatio(
-                oledRail.selectedLabelTextStyle!.color!,
-                oledGemi.elevatedSurface,
+                activeLabel.style!.color!,
+                oledGemi.subtleSurface,
               ),
               greaterThanOrEqualTo(4.5),
             );
           }
 
-          // 切至杂志浅色：自动恢复此前选中的放映光束风格；桌面降透明侧栏选中标签同样满足 ≥ 4.5:1
-          await tap(tester, find.text('杂志浅色'));
-          expect(find.text('实时主题预览 · 杂志浅色 · 放映光束'), findsOneWidget);
-          expect(ambientBackdrops('ambient-beam'), findsNWidgets(2));
+          // 切至晨雾浅色 + 实色高对比：恢复所选材质、禁用玻璃模糊且桌面侧栏选中项满足 ≥ 4.5:1
+          await tap(tester, find.text('晨雾浅色'));
+          expect(find.text('实时主题预览 · 晨雾浅色 · 轻柔磨砂'), findsOneWidget);
+          expect(ambientBackdrops('ambient-clean'), findsNWidgets(2));
           if (viewport.width >= 840) {
-            container
-                .read(themeConfigProvider.notifier)
-                .toggleReducedTransparency(true);
-            await tester.pumpAndSettle();
-            final NavigationRail solidRail = tester.widget<NavigationRail>(
-              find.byType(NavigationRail),
-            );
+            await tap(tester, find.text('实色高对比'));
+            final Finder sidebar = find.byType(GemiDesktopSidebar);
             final GemiNekoSemanticColors solidGemi = Theme.of(
-              tester.element(find.byType(NavigationRail)),
+              tester.element(sidebar),
             ).extension<GemiNekoSemanticColors>()!;
+            final Icon activeIcon = tester.widget<Icon>(
+              find.descendant(
+                of: sidebar,
+                matching: find.byIcon(destinations[3].$2),
+              ),
+            );
+            final Text activeLabel = tester.widget<Text>(
+              find.descendant(of: sidebar, matching: find.text('设置')),
+            );
             expect(
               GemiNekoTheme.contrastRatio(
-                solidRail.selectedIconTheme!.color!,
-                solidRail.indicatorColor!,
+                activeIcon.color!,
+                solidGemi.subtleSurface,
               ),
               greaterThanOrEqualTo(4.5),
             );
             expect(
               GemiNekoTheme.contrastRatio(
-                solidRail.selectedLabelTextStyle!.color!,
-                solidGemi.elevatedSurface,
+                activeLabel.style!.color!,
+                solidGemi.subtleSurface,
               ),
               greaterThanOrEqualTo(4.5),
             );
@@ -2191,30 +2195,79 @@ void main() {
       );
     }
 
-    testWidgets('降低动态效果下切换背景风格单帧直达无退场残留', (tester) async {
+    testWidgets('跟随系统外观随平台亮度首帧同步 Material/Forui 底布、主色与封面氛围光透明度', (
+      tester,
+    ) async {
+      tester.platformDispatcher.platformBrightnessTestValue = Brightness.dark;
+      addTearDown(tester.platformDispatcher.clearPlatformBrightnessTestValue);
       final container = await launchPage(tester, size: const Size(390, 844));
-      tester.platformDispatcher.accessibilityFeaturesTestValue =
-          const FakeAccessibilityFeatures(disableAnimations: true);
-      addTearDown(
-        tester.platformDispatcher.clearAccessibilityFeaturesTestValue,
-      );
-      await tester.pump();
-      expect(
-        find.byKey(const ValueKey<String>('ambient-aurora')),
-        findsOneWidget,
-      );
       container
           .read(themeConfigProvider.notifier)
-          .setBackgroundStyle(GemiNekoBackgroundStyle.beam);
+          .setSurfaceMode(GemiNekoSurfaceMode.system);
       await tester.pump();
       expect(
-        find.byKey(const ValueKey<String>('ambient-aurora')),
-        findsNothing,
+        tester
+            .widget<ColoredBox>(
+              find.byKey(const ValueKey<String>('ambient-clean')),
+            )
+            .color,
+        const Color(0xFF09090B),
+      );
+      // 切至平台浅色后单帧即完成亮暗切换，绝不出现 50% 过渡期文字与底布低对比度
+      tester.platformDispatcher.platformBrightnessTestValue = Brightness.light;
+      await tester.pump();
+      final Element cleanEl = tester.element(
+        find.byKey(const ValueKey<String>('ambient-clean')),
       );
       expect(
-        find.byKey(const ValueKey<String>('ambient-beam')),
-        findsOneWidget,
+        tester
+            .widget<ColoredBox>(
+              find.byKey(const ValueKey<String>('ambient-clean')),
+            )
+            .color,
+        const Color(0xFFF5F5F7),
       );
+      expect(Theme.of(cleanEl).colorScheme.primary, const Color(0xFF18181B));
+      expect(
+        GemiNekoTheme.contrastRatio(
+          Theme.of(cleanEl).colorScheme.onSurface,
+          Theme.of(cleanEl).scaffoldBackgroundColor,
+        ),
+        greaterThanOrEqualTo(4.5),
+      );
+      // 检验 CoverAmbientBackdrop 在 system + 浅色平台下使用 0.14 而非 0.44 峰值透明度
+      await tester.pumpWidget(
+        ProviderScope(
+          key: UniqueKey(),
+          overrides: [
+            appDatabaseProvider.overrideWithValue(
+              container.read(appDatabaseProvider),
+            ),
+          ],
+          child: MaterialApp(
+            theme: GemiNekoTheme.build(
+              const GemiNekoThemeConfig(
+                surfaceMode: GemiNekoSurfaceMode.system,
+              ),
+              platformBrightness: Brightness.light,
+            ),
+            home: const CoverAmbientBackdrop(
+              coverUrl: '',
+              child: SizedBox.expand(),
+            ),
+          ),
+        ),
+      );
+      await tester.pump();
+      final DecoratedBox ambientBox = tester.widget<DecoratedBox>(
+        find.descendant(
+          of: find.byType(CoverAmbientBackdrop),
+          matching: find.byType(DecoratedBox),
+        ),
+      );
+      final RadialGradient grad =
+          (ambientBox.decoration as BoxDecoration).gradient! as RadialGradient;
+      expect(grad.colors.first.a, closeTo(0.14, 0.01));
     });
   });
 }

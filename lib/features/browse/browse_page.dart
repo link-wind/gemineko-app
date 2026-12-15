@@ -481,7 +481,11 @@ class _SiteCatalogState extends ConsumerState<_SiteCatalog> {
               ),
               sliver: SliverToBoxAdapter(
                 child: widget.site.isKazumi
-                    ? const Text('该源为 Kazumi 规则源，请使用右上角搜索查找番剧')
+                    ? Text(
+                        MediaQuery.sizeOf(context).width >= 840
+                            ? '该源为 Kazumi 规则源，请使用左侧搜索或 ⌘K 查找番剧'
+                            : '该源为 Kazumi 规则源，请使用右上角搜索查找番剧',
+                      )
                     : _error != null
                     ? Recovery(
                         _error!,

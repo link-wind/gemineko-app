@@ -214,8 +214,48 @@ void main() {
       jsonEncode(legacyMap),
     );
     expect(legacyDecoded.theme.glassIntensity, 0.85);
-    expect(legacyDecoded.theme.backgroundStyle, GemiNekoBackgroundStyle.aurora);
+    expect(legacyDecoded.theme.backgroundStyle, GemiNekoBackgroundStyle.minimal);
     expect(legacyDecoded.prefs.skipIntroSeconds, 90);
+
+    // 新增跟随系统外观模式经 Drift 持久化与 JSON v1 往返无损，且对外写出旧客户端可识别枚举
+    final AppDatabase systemDb = AppDatabase.memory();
+    addTearDown(() async {
+      await systemDb.flush();
+      await systemDb.close();
+    });
+    final LocalBackup systemBackup = LocalBackup(
+      theme: const GemiNekoThemeConfig(
+        presetId: 'mono',
+        surfaceMode: GemiNekoSurfaceMode.system,
+      ),
+      prefs: const PlayerAndNetworkPrefs(),
+      sources: const [],
+      favorites: const [],
+      history: const [],
+    );
+    await systemBackup.restore(systemDb);
+    final LocalBackup reloadedSystem = await LocalBackup.read(systemDb);
+    expect(reloadedSystem.theme.surfaceMode, GemiNekoSurfaceMode.system);
+    final String systemEncoded = LocalBackupCodec.exportJson(reloadedSystem);
+    final Map<String, dynamic> systemJson =
+        (jsonDecode(systemEncoded) as Map<String, dynamic>)['theme']
+            as Map<String, dynamic>;
+    // 旧客户端仅认识三个经典枚举，导出 surfaceMode 保持兼容并用 followSystemAppearance 标识
+    expect(systemJson['surfaceMode'], 'tintedDark');
+    expect(systemJson['followSystemAppearance'], isTrue);
+    expect(
+      LocalBackupCodec.importJson(systemEncoded).theme.surfaceMode,
+      GemiNekoSurfaceMode.system,
+    );
+    // 非布尔 followSystemAppearance 明确拒绝
+    final Map<String, dynamic> badFollowMap =
+        jsonDecode(systemEncoded) as Map<String, dynamic>;
+    (badFollowMap['theme'] as Map<String, dynamic>)['followSystemAppearance'] =
+        'yes';
+    expect(
+      () => LocalBackupCodec.importJson(jsonEncode(badFollowMap)),
+      throwsA(isA<FormatException>()),
+    );
 
     // 非法 backgroundStyle（含显式 null、非字符串及未知枚举）全部明确拒绝
     for (final Object? badBg in <Object?>[

@@ -156,7 +156,11 @@ typedef _Json = Map<String, dynamic>;
 abstract final class LocalBackupCodec {
   static Map<String, dynamic> themeJson(GemiNekoThemeConfig t) => {
     'presetId': t.presetId,
-    'surfaceMode': t.surfaceMode.name,
+    // 跟随系统时向外兼容序列化为旧客户端可识别的 tintedDark，并附带扩展标志 followSystemAppearance。
+    'surfaceMode': t.surfaceMode == GemiNekoSurfaceMode.system
+        ? GemiNekoSurfaceMode.tintedDark.name
+        : t.surfaceMode.name,
+    'followSystemAppearance': t.surfaceMode == GemiNekoSurfaceMode.system,
     'backgroundStyle': t.backgroundStyle.name,
     'customColorValue': t.customColorValue,
     'followChannelAccent': t.followChannelAccent,
@@ -193,13 +197,23 @@ abstract final class LocalBackupCodec {
         : !GemiNekoTheme.moodPresets.any((p) => p.id == preset)) {
       throw const FormatException('主题色配置无效');
     }
+    final GemiNekoSurfaceMode baseMode = GemiNekoSurfaceMode.values.byName(
+      m['surfaceMode'],
+    );
+    final Object? rawFollowSystem = m['followSystemAppearance'];
+    if (rawFollowSystem != null && rawFollowSystem is! bool) {
+      throw const FormatException('跟随系统外观配置无效');
+    }
+    final GemiNekoSurfaceMode surfaceMode = rawFollowSystem == true
+        ? GemiNekoSurfaceMode.system
+        : baseMode;
     return GemiNekoThemeConfig(
       presetId: preset,
       customColorValue: color,
-      surfaceMode: GemiNekoSurfaceMode.values.byName(m['surfaceMode']),
+      surfaceMode: surfaceMode,
       backgroundStyle: m.containsKey('backgroundStyle')
           ? _backgroundStyle(m['backgroundStyle'])
-          : GemiNekoBackgroundStyle.aurora,
+          : GemiNekoBackgroundStyle.minimal,
       followChannelAccent: m['followChannelAccent'],
       coverAmbientEnabled: m['coverAmbientEnabled'],
       reducedTransparency: m['reducedTransparency'],

@@ -124,6 +124,8 @@ class ThemeConfigController extends Notifier<GemiNekoThemeConfig> {
       _save(state.copyWith(reducedTransparency: value));
   void setGlassIntensity(double value) =>
       _save(state.copyWith(glassIntensity: value.clamp(0.0, 1.0).toDouble()));
+  void setGlassStyle(GemiNekoGlassStyle style) =>
+      _save(state.withGlassStyle(style));
   void selectPreset(String presetId, {Offset? waveOrigin}) {
     final GemiNekoMoodPreset preset = GemiNekoTheme.presetById(presetId);
     _save(

@@ -1,5 +1,6 @@
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:forui/forui.dart';
 import 'package:gemineko_app/app/app_state.dart';
 import 'package:gemineko_app/app/theme.dart';
 import 'package:gemineko_app/data/db/app_database.dart';
@@ -7,16 +8,17 @@ import 'package:gemineko_app/protocols/maccms/subscription_parser.dart';
 import 'package:material_ui/material_ui.dart';
 
 void main() {
-  test('八种双色情绪预设分别注入 Material 和语义色', () {
+  test('八种主题色预设分别注入 Material 和语义色（默认极简黑白）', () {
+    expect(const GemiNekoThemeConfig().presetId, 'mono');
     const Map<String, int> seeds = {
+      'mono': 0xfff4f4f6,
       'cyan': 0xff38bdf8,
-      'crimson': 0xfff0526e,
-      'violet': 0xffa78bfa,
-      'emerald': 0xff34d399,
-      'amber': 0xfff2aa3a,
-      'sakura': 0xfff472b6,
-      'lime': 0xffa3e635,
-      'mono': 0xffcbd5e1,
+      'crimson': 0xfff43f5e,
+      'violet': 0xff8b5cf6,
+      'emerald': 0xff10b981,
+      'amber': 0xfff59e0b,
+      'sakura': 0xffec4899,
+      'lime': 0xff84cc16,
     };
     expect(
       GemiNekoTheme.moodPresets.map((p) => p.id),
@@ -33,36 +35,44 @@ void main() {
       expect(semantic.accent, Color(entry.value));
       expect(semantic.secondaryGlow, config.preset.secondaryGlow);
       expect(theme.scaffoldBackgroundColor, config.preset.tintedDarkCanvas);
-      // 色球双色渐变两端均保证勾选图标对比度 ≥ 4.5:1
-      final Color swatchFg = GemiNekoTheme.contrastForeground(
-        config.preset.seedColor,
-      );
-      final Color swatchTail = GemiNekoTheme.swatchSecondaryColor(
-        config.preset,
-      );
       expect(
-        GemiNekoTheme.contrastRatio(swatchTail, swatchFg),
+        GemiNekoTheme.contrastRatio(
+          GemiNekoTheme.contrastForeground(config.preset.seedColor),
+          config.preset.seedColor,
+        ),
         greaterThanOrEqualTo(4.5),
-        reason: '预设 ${entry.key} 双色球尾端对比度不足',
+        reason: '预设 ${entry.key} 单色色点勾选对比度不足',
       );
     }
   });
-  test('染色、OLED 纯黑、杂志浅色分别使用正确画布和亮度', () {
-    expect(GemiNekoSurfaceMode.values, hasLength(3));
+  test('跟随系统、曜石深色、OLED 纯黑、晨雾浅色分别解析正确画布与亮度', () {
+    expect(GemiNekoSurfaceMode.values, hasLength(4));
     expect(GemiNekoBackgroundStyle.values, hasLength(3));
+    const Map<GemiNekoSurfaceMode, int> expectedDark = {
+      GemiNekoSurfaceMode.system: 0xff09090b,
+      GemiNekoSurfaceMode.tintedDark: 0xff09090b,
+      GemiNekoSurfaceMode.oledBlack: 0xff000000,
+      GemiNekoSurfaceMode.magazineLight: 0xfff5f5f7,
+    };
     for (final GemiNekoSurfaceMode mode in GemiNekoSurfaceMode.values) {
       final ThemeData theme = GemiNekoTheme.build(
         GemiNekoThemeConfig(surfaceMode: mode),
+        platformBrightness: Brightness.dark,
       );
-      expect(
-        theme.scaffoldBackgroundColor.toARGB32(),
-        [0xff0b0f17, 0xff000000, 0xffeff4f9][mode.index],
-      );
+      expect(theme.scaffoldBackgroundColor.toARGB32(), expectedDark[mode]);
       expect(
         theme.brightness,
-        mode.isDark ? Brightness.dark : Brightness.light,
+        mode.isDarkFor(Brightness.dark) ? Brightness.dark : Brightness.light,
       );
     }
+    // 跟随系统在浅色平台下自动解析为晨雾浅色 + 极简黑白墨黑主色 #18181B
+    final ThemeData systemLight = GemiNekoTheme.build(
+      const GemiNekoThemeConfig(surfaceMode: GemiNekoSurfaceMode.system),
+      platformBrightness: Brightness.light,
+    );
+    expect(systemLight.brightness, Brightness.light);
+    expect(systemLight.scaffoldBackgroundColor, const Color(0xFFF5F5F7));
+    expect(systemLight.colorScheme.primary, const Color(0xFF18181B));
   });
   test('频道随动优先于自定义，关闭后恢复自定义颜色与衍生伴生光', () {
     const GemiNekoThemeConfig custom = GemiNekoThemeConfig(
@@ -71,7 +81,7 @@ void main() {
     );
     expect(
       GemiNekoChannel.values.map((channel) => channel.accentColor),
-      const [Color(0xfff0526e), Color(0xff38bdf8), Color(0xfff2aa3a)],
+      const [Color(0xfff43f5e), Color(0xff38bdf8), Color(0xfff59e0b)],
     );
     for (final GemiNekoChannel channel in GemiNekoChannel.values) {
       final ThemeData following = GemiNekoTheme.build(
@@ -206,6 +216,7 @@ void main() {
             Color(0xFF000000),
             Color(0xFFFFFFFF),
             Color(0xFF767676),
+            Color(0xFF818181),
             Color(0xFF8E8E8E),
             Color(0xFF8F8F8F),
             Color(0xFF909090),
@@ -221,35 +232,67 @@ void main() {
             ),
         ];
 
-    for (final GemiNekoSurfaceMode mode in GemiNekoSurfaceMode.values) {
+    final List<(GemiNekoSurfaceMode, Brightness)> modeMatrix =
+        <(GemiNekoSurfaceMode, Brightness)>[
+          (GemiNekoSurfaceMode.system, Brightness.dark),
+          (GemiNekoSurfaceMode.system, Brightness.light),
+          (GemiNekoSurfaceMode.tintedDark, Brightness.dark),
+          (GemiNekoSurfaceMode.oledBlack, Brightness.dark),
+          (GemiNekoSurfaceMode.magazineLight, Brightness.light),
+        ];
+
+    for (final (GemiNekoSurfaceMode mode, Brightness platform) in modeMatrix) {
+      final bool resolvedDark = mode.isDarkFor(platform);
+      final Color actualDarkLens = GemiNekoTheme.alphaComposite(
+        const Color(0x1EFFFFFF),
+        GemiNekoTheme.alphaComposite(
+          Colors.white.withValues(alpha: 0.055),
+          GemiNekoTheme.alphaComposite(const Color(0xDE101014), Colors.white),
+        ),
+      );
+      final Color actualLightLens = GemiNekoTheme.alphaComposite(
+        const Color(0x14000000),
+        GemiNekoTheme.alphaComposite(const Color(0xE8F8F9FB), Colors.black),
+      );
+
       for (final (String label, GemiNekoThemeConfig base) in matrix) {
         final ThemeData theme = GemiNekoTheme.build(
           base.copyWith(surfaceMode: mode),
+          platformBrightness: platform,
         );
         final GemiNekoSemanticColors semantic = theme
             .extension<GemiNekoSemanticColors>()!;
-        final bool isOled = mode == GemiNekoSurfaceMode.oledBlack;
-        final List<Color> ambientPeaks = isOled
-            ? const <Color>[]
-            : GemiNekoTheme.worstAmbientCanvases(
-                canvas: semantic.canvas,
-                primary: semantic.accent,
-                secondary: semantic.secondaryGlow,
-                isDark: mode.isDark,
-              );
-        final List<Color> cardSurfaces = <Color>[
-          semantic.elevatedSurface,
-          if (!isOled)
-            for (final Color bg in <Color>[semantic.canvas, ...ambientPeaks])
-              GemiNekoTheme.alphaComposite(semantic.surfaceTint, bg),
-        ];
+        final List<Color> cardSurfaces = <Color>[semantic.elevatedSurface];
         final List<Color> allSurfaces = <Color>[
           semantic.canvas,
-          ...ambientPeaks,
-          ...cardSurfaces,
+          semantic.elevatedSurface,
+          semantic.subtleSurface,
         ];
 
+        if (mode == GemiNekoSurfaceMode.oledBlack) {
+          expect(theme.splashFactory, NoSplash.splashFactory);
+        }
+
+        // 磨砂玻璃透镜在极端背底（暗色滚入纯白、浅色滚入纯黑）下的实际合成对比度 ≥ 4.5:1
+        final Color glassFg = GemiNekoTheme.glassActiveAccent(
+          semantic.accent,
+          isDark: resolvedDark,
+        );
+        expect(
+          GemiNekoTheme.contrastRatio(
+            glassFg,
+            resolvedDark ? actualDarkLens : actualLightLens,
+          ),
+          greaterThanOrEqualTo(4.5),
+          reason: '${mode.name}/${platform.name}/$label 磨砂底岛透镜前景色对比度不足',
+        );
+
         for (final Color surface in allSurfaces) {
+          expect(
+            GemiNekoTheme.contrastRatio(semantic.controlAccent, surface),
+            greaterThanOrEqualTo(4.5),
+            reason: '${mode.name}/${platform.name}/$label controlAccent 对比度不足',
+          );
           expect(
             GemiNekoTheme.contrastRatio(theme.colorScheme.onSurface, surface),
             greaterThanOrEqualTo(4.5),
@@ -328,7 +371,7 @@ void main() {
         );
         expect(
           theme.chipTheme.secondaryLabelStyle?.fontWeight,
-          FontWeight.w800,
+          FontWeight.w600,
         );
         final Color chipSelectedBg = GemiNekoTheme.alphaComposite(
           theme.chipTheme.secondarySelectedColor!,
@@ -343,6 +386,89 @@ void main() {
           reason: '${mode.name}/$label Chip 选中标签对比度不足',
         );
       }
+    }
+  });
+
+  test('三档玻璃质感双向映射、极简银浅色自适应主色及 Forui 主题令牌同步', () {
+    const GemiNekoThemeConfig base = GemiNekoThemeConfig();
+    expect(base.glassStyle, GemiNekoGlassStyle.liquid);
+
+    final GemiNekoThemeConfig frosted = base.withGlassStyle(
+      GemiNekoGlassStyle.frosted,
+    );
+    expect(frosted.reducedTransparency, isFalse);
+    expect(frosted.glassIntensity, closeTo(0.35, 0.001));
+    expect(frosted.glassStyle, GemiNekoGlassStyle.frosted);
+
+    final GemiNekoThemeConfig solid = base.withGlassStyle(
+      GemiNekoGlassStyle.solid,
+    );
+    expect(solid.reducedTransparency, isTrue);
+    expect(solid.glassIntensity, closeTo(0.0, 0.001));
+    expect(solid.glassStyle, GemiNekoGlassStyle.solid);
+
+    final GemiNekoThemeConfig liquid = solid.withGlassStyle(
+      GemiNekoGlassStyle.liquid,
+    );
+    expect(liquid.reducedTransparency, isFalse);
+    expect(liquid.glassIntensity, closeTo(0.85, 0.001));
+    expect(liquid.glassStyle, GemiNekoGlassStyle.liquid);
+
+    // 同档调用 withGlassStyle 保持原对象，无损保留旧版任意自定义强度
+    const GemiNekoThemeConfig legacyLiquid = GemiNekoThemeConfig(
+      reducedTransparency: false,
+      glassIntensity: 0.62,
+    );
+    expect(identical(legacyLiquid.withGlassStyle(GemiNekoGlassStyle.liquid), legacyLiquid), isTrue);
+    const GemiNekoThemeConfig legacySolid = GemiNekoThemeConfig(
+      reducedTransparency: true,
+      glassIntensity: 0.72,
+    );
+    expect(identical(legacySolid.withGlassStyle(GemiNekoGlassStyle.solid), legacySolid), isTrue);
+
+    // 极简黑白在浅色下自动切换墨黑 #18181B 主色并满足 4.5:1 对比度
+    const GemiNekoThemeConfig monoLight = GemiNekoThemeConfig(
+      presetId: 'mono',
+      surfaceMode: GemiNekoSurfaceMode.magazineLight,
+    );
+    final ThemeData monoTheme = GemiNekoTheme.build(monoLight);
+    expect(monoTheme.colorScheme.primary, const Color(0xFF18181B));
+    expect(
+      GemiNekoTheme.contrastRatio(
+        monoTheme.colorScheme.onPrimary,
+        monoTheme.colorScheme.primary,
+      ),
+      greaterThanOrEqualTo(4.5),
+    );
+
+    // Forui 主题令牌与四档表面及系统双亮度实时同步
+    for (final (GemiNekoSurfaceMode mode, Brightness platform)
+        in const <(GemiNekoSurfaceMode, Brightness)>[
+          (GemiNekoSurfaceMode.system, Brightness.dark),
+          (GemiNekoSurfaceMode.system, Brightness.light),
+          (GemiNekoSurfaceMode.tintedDark, Brightness.dark),
+          (GemiNekoSurfaceMode.oledBlack, Brightness.dark),
+          (GemiNekoSurfaceMode.magazineLight, Brightness.light),
+        ]) {
+      final FThemeData forui = GemiNekoTheme.buildForui(
+        GemiNekoThemeConfig(surfaceMode: mode),
+        touch: platform == Brightness.light,
+        platformBrightness: platform,
+      );
+      expect(
+        forui.colors.brightness,
+        mode.isDarkFor(platform) ? Brightness.dark : Brightness.light,
+      );
+      if (mode == GemiNekoSurfaceMode.oledBlack) {
+        expect(forui.colors.background, const Color(0xFF000000));
+      }
+      expect(
+        GemiNekoTheme.contrastRatio(
+          forui.colors.primaryForeground,
+          forui.colors.primary,
+        ),
+        greaterThanOrEqualTo(4.5),
+      );
     }
   });
 

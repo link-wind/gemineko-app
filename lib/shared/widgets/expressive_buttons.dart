@@ -133,20 +133,82 @@ class MorphIconButton extends StatelessWidget {
   );
 }
 
+/// 极简无框下划线频道切换条（影视 / 番剧 / 漫画）：
+/// 告别厚重玻璃胶囊与拥挤排版，采用 Apple TV / Forui 风格轻盈文字 Tab + 主题色底线指示。
 class SpringChannelSwitcher extends ConsumerWidget {
   const SpringChannelSwitcher({super.key});
+
   @override
-  Widget build(BuildContext context, WidgetRef ref) => SpringSegments(
-    labels: [
-      for (final GemiNekoChannel channel in GemiNekoChannel.values)
-        channel.label,
-    ],
-    index: ref.watch(activeChannelProvider).index,
-    liquidGlass: true,
-    onChanged: (int i) => ref
-        .read(activeChannelProvider.notifier)
-        .setChannel(GemiNekoChannel.values[i]),
-  );
+  Widget build(BuildContext context, WidgetRef ref) {
+    final GemiNekoChannel active = ref.watch(activeChannelProvider);
+    final GemiNekoSemanticColors gemi = context.gemiColors;
+    final Color activeColor = Theme.of(context).colorScheme.onSurface;
+    final Color inactiveColor = gemi.mutedText;
+    final Duration animDuration = GemiNekoMotion.resolve(
+      context,
+      GemiNekoMotion.fast,
+    );
+
+    return Row(
+      mainAxisSize: MainAxisSize.min,
+      children: <Widget>[
+        for (final GemiNekoChannel channel in GemiNekoChannel.values) ...[
+          Semantics(
+            button: true,
+            selected: channel == active,
+            child: MouseRegion(
+              cursor: SystemMouseCursors.click,
+              child: GestureDetector(
+                behavior: HitTestBehavior.opaque,
+                onTap: () {
+                  if (channel == active) return;
+                  HapticFeedback.selectionClick();
+                  ref.read(activeChannelProvider.notifier).setChannel(channel);
+                },
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 10,
+                    vertical: 8,
+                  ),
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: <Widget>[
+                      AnimatedDefaultTextStyle(
+                        duration: animDuration,
+                        curve: GemiNekoMotion.smoothOut,
+                        style: TextStyle(
+                          fontSize: 14.5,
+                          height: 1.2,
+                          fontWeight: channel == active
+                              ? FontWeight.w600
+                              : FontWeight.w500,
+                          color: channel == active
+                              ? activeColor
+                              : inactiveColor,
+                        ),
+                        child: Text(channel.label),
+                      ),
+                      const SizedBox(height: 5),
+                      AnimatedContainer(
+                        duration: animDuration,
+                        curve: GemiNekoMotion.smoothOut,
+                        width: channel == active ? 18 : 0,
+                        height: 2,
+                        decoration: BoxDecoration(
+                          color: gemi.readableAccent,
+                          borderRadius: BorderRadius.circular(2),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ],
+      ],
+    );
+  }
 }
 
 class SpringSegments extends StatelessWidget {
@@ -165,23 +227,24 @@ class SpringSegments extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final Widget inner = Padding(
-      padding: const EdgeInsets.all(4),
+      padding: const EdgeInsets.all(3),
       child: SlidingSelection(
         index: index,
-        height: 40,
+        height: 36,
         liquidPill: liquidGlass,
         draggable: liquidGlass,
         onChanged: onChanged,
         children: [
           for (int i = 0; i < labels.length; i++)
             Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 4),
+              padding: const EdgeInsets.symmetric(horizontal: 6),
               child: FittedBox(
                 fit: BoxFit.scaleDown,
                 child: Text(
                   labels[i],
                   style: TextStyle(
-                    fontWeight: i == index ? FontWeight.w800 : FontWeight.w500,
+                    fontSize: 13,
+                    fontWeight: i == index ? FontWeight.w600 : FontWeight.w500,
                   ),
                 ),
               ),
@@ -191,7 +254,7 @@ class SpringSegments extends StatelessWidget {
     );
     if (liquidGlass) {
       return GlassPanel(
-        radius: 24,
+        radius: 22,
         blurSigma: 14,
         rimStrength: 0.95,
         child: inner,
@@ -200,7 +263,11 @@ class SpringSegments extends StatelessWidget {
     return DecoratedBox(
       decoration: BoxDecoration(
         color: context.gemiColors.subtleSurface,
-        borderRadius: BorderRadius.circular(28),
+        borderRadius: BorderRadius.circular(11),
+        border: Border.all(
+          color: context.gemiColors.glassBorder,
+          width: 0.5,
+        ),
       ),
       child: inner,
     );
@@ -355,16 +422,43 @@ class _SlidingSelectionState extends State<SlidingSelection>
     final bool lowContrastOnLight =
         isLight && GemiNekoTheme.contrastRatio(gemi.accent, gemi.canvas) < 2.2;
     final int count = widget.children.length;
-    final double lensRadius = widget.height * 0.5;
+    final double lensRadius = widget.liquidPill ? widget.height * 0.5 : 8.0;
     final int activeVisualIndex = _dragTargetIndex ?? _safeIndex;
 
-    final Widget pillVisual = translucentLens
+    final Widget pillVisual = !widget.liquidPill
+        ? DecoratedBox(
+            decoration: BoxDecoration(
+              color: isDark
+                  ? (gemi.isOled
+                        ? const Color(0xFF222228)
+                        : const Color(0xFF27272E))
+                  : const Color(0xFFFFFFFF),
+              borderRadius: BorderRadius.circular(lensRadius),
+              border: Border.all(
+                color: isDark
+                    ? Colors.white.withValues(alpha: 0.09)
+                    : const Color(0xFF09090B).withValues(alpha: 0.06),
+                width: 0.6,
+              ),
+              boxShadow: isDark
+                  ? null
+                  : const <BoxShadow>[
+                      BoxShadow(
+                        color: Color(0x1409090B),
+                        blurRadius: 6,
+                        offset: Offset(0, 1.5),
+                      ),
+                    ],
+            ),
+          )
+        : translucentLens
         ? _CrystalSelectionLens(radius: lensRadius, lightMode: isLight)
         : DecoratedBox(
             decoration: BoxDecoration(
               color: gemi.accent,
-              gradient: widget.liquidPill
-                  ? LinearGradient(
+              gradient: gemi.isOled
+                  ? null
+                  : LinearGradient(
                       begin: Alignment.topCenter,
                       end: Alignment.bottomCenter,
                       colors: <Color>[
@@ -374,8 +468,7 @@ class _SlidingSelectionState extends State<SlidingSelection>
                         ),
                         gemi.accent,
                       ],
-                    )
-                  : null,
+                    ),
               borderRadius: BorderRadius.circular(lensRadius),
               border: lowContrastOnLight
                   ? Border.all(color: gemi.glassBorder)
@@ -437,17 +530,21 @@ class _SlidingSelectionState extends State<SlidingSelection>
                           },
                           child: Builder(
                             builder: (BuildContext context) {
-                              final Color activeColor = translucentLens
+                              final Color activeColor = !widget.liquidPill
+                                  ? Theme.of(context).colorScheme.onSurface
+                                  : translucentLens
                                   ? GemiNekoTheme.glassActiveAccent(
                                       gemi.accent,
                                       isDark: isDark,
                                     )
                                   : gemi.accentForeground;
-                              final Color inactiveColor = isDark
-                                  ? Colors.white.withValues(alpha: 0.74)
+                              final Color inactiveColor = !widget.liquidPill
+                                  ? gemi.mutedText
+                                  : isDark
+                                  ? Colors.white.withValues(alpha: 0.72)
                                   : const Color(
-                                      0xFF141821,
-                                    ).withValues(alpha: 0.70);
+                                      0xFF111318,
+                                    ).withValues(alpha: 0.68);
                               final Color color = i == activeVisualIndex
                                   ? activeColor
                                   : inactiveColor;
@@ -514,7 +611,7 @@ class _CrystalSelectionLens extends StatelessWidget {
             end: Alignment.bottomCenter,
             colors: lightMode
                 ? const <Color>[Color(0x14000000), Color(0x0B000000)]
-                : const <Color>[Color(0x28FFFFFF), Color(0x18FFFFFF)],
+                : const <Color>[Color(0x1EFFFFFF), Color(0x12FFFFFF)],
           ),
         ),
       ),

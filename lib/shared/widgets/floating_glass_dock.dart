@@ -2,6 +2,7 @@ import 'dart:math' as math;
 import 'dart:ui' as ui show FragmentShader, ImageFilter;
 
 import 'package:flutter/services.dart';
+import 'package:forui/forui.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../app/motion.dart';
@@ -10,10 +11,10 @@ import 'expressive_buttons.dart';
 import 'liquid_glass_shader.dart';
 
 const destinations = [
-  ('发现', Icons.explore_outlined, Icons.explore),
-  ('片库', Icons.grid_view_outlined, Icons.grid_view_rounded),
-  ('片架', Icons.bookmark_border_rounded, Icons.bookmark_rounded),
-  ('设置', Icons.settings_outlined, Icons.settings_rounded),
+  ('发现', FLucideIcons.compass, FLucideIcons.compass),
+  ('片库', FLucideIcons.layoutGrid, FLucideIcons.layoutGrid),
+  ('片架', FLucideIcons.bookmark, FLucideIcons.bookmark),
+  ('设置', FLucideIcons.settings, FLucideIcons.settings),
 ];
 
 /// 对称 4 等分液态玻璃悬浮底岛（发现 / 片库 / 片架 / 设置）。
@@ -124,7 +125,7 @@ class FloatingGlassDock extends StatelessWidget {
                                       children: [
                                         Icon(
                                           activeIcon,
-                                          size: 19,
+                                          size: 18,
                                           color: activeColor,
                                         ),
                                         const SizedBox(width: 6),
@@ -134,16 +135,16 @@ class FloatingGlassDock extends StatelessWidget {
                                             maxLines: 1,
                                             overflow: TextOverflow.ellipsis,
                                             style: TextStyle(
-                                              fontSize: 13,
-                                              fontWeight: FontWeight.w800,
+                                              fontSize: 12.5,
+                                              fontWeight: FontWeight.w600,
                                               color: activeColor,
                                             ),
                                           ),
                                         ),
                                         const SizedBox(width: 2),
                                         Icon(
-                                          Icons.keyboard_arrow_up_rounded,
-                                          size: 16,
+                                          FLucideIcons.chevronUp,
+                                          size: 15,
                                           color: subtleColor,
                                         ),
                                       ],
@@ -173,14 +174,14 @@ class FloatingGlassDock extends StatelessWidget {
                                           i == safeIndex
                                               ? destinations[i].$3
                                               : destinations[i].$2,
-                                          size: 22,
+                                          size: 20,
                                         ),
-                                        const SizedBox(height: 2),
+                                        const SizedBox(height: 3),
                                         Text(
                                           destinations[i].$1,
                                           style: const TextStyle(
-                                            fontSize: 11,
-                                            fontWeight: FontWeight.w700,
+                                            fontSize: 10.5,
+                                            fontWeight: FontWeight.w600,
                                             letterSpacing: -0.1,
                                           ),
                                         ),
@@ -316,7 +317,7 @@ class _GlassPanelState extends State<GlassPanel> {
         : null;
 
     final bool useLensShader =
-        !opaque && _shader != null && strength >= 0.40;
+        !opaque && _shader != null && strength >= 0.55;
 
     final ui.ImageFilter backdropFilter;
     final Color veilColor;
@@ -325,7 +326,7 @@ class _GlassPanelState extends State<GlassPanel> {
     if (opaque) {
       backdropFilter = ui.ImageFilter.blur(sigmaX: 0, sigmaY: 0);
       veilColor = widget.forceDark
-          ? const Color(0xF51A1C24)
+          ? const Color(0xFF1A1C24)
           : gemi.elevatedSurface;
       surfaceGlaze = null;
     } else if (useLensShader) {
@@ -338,57 +339,49 @@ class _GlassPanelState extends State<GlassPanel> {
         isDark: isDark,
         intensity: effectiveStrength,
       );
-      // 着色器已完成自适应对比度黑曜石/水晶底色混合，仅叠加极轻斜向镜面光泽
+      // 液态通透档：着色器完成折射与背景分离，顶部叠加极克制顶光镜面光泽
       veilColor = Colors.transparent;
       surfaceGlaze = LinearGradient(
-        begin: Alignment.topLeft,
-        end: Alignment.bottomRight,
-        stops: const <double>[0.0, 0.48, 1.0],
+        begin: Alignment.topCenter,
+        end: Alignment.bottomCenter,
+        stops: const <double>[0.0, 0.45, 1.0],
         colors: isDark
             ? <Color>[
-                Colors.white.withValues(alpha: 0.085 * strength),
+                Colors.white.withValues(alpha: 0.08 * strength),
                 Colors.transparent,
-                Colors.white.withValues(alpha: 0.032 * strength),
+                Colors.black.withValues(alpha: 0.05 * strength),
               ]
             : <Color>[
-                Colors.white.withValues(alpha: 0.24 * strength),
+                Colors.white.withValues(alpha: 0.28 * strength),
                 Colors.transparent,
-                Colors.white.withValues(alpha: 0.10 * strength),
+                Colors.black.withValues(alpha: 0.03 * strength),
               ],
       );
     } else {
-      final double effectiveBlur =
-          (1.8 + (widget.blurSigma.clamp(4.0, 20.0) - 1.8) * strength).clamp(
-            1.8,
-            18.0,
-          );
+      // 轻柔磨砂档（或着色器尚未就绪时的原生降级）：关闭折射形变，提供均匀细腻的 macOS/iOS 原生毛玻璃
+      final double effectiveBlur = widget.blurSigma.clamp(12.0, 22.0);
       backdropFilter = LiquidGlassShader.buildVibrantBlurFilter(
         blurSigma: effectiveBlur,
-        saturation: isDark ? (1.12 + 0.58 * strength) : (1.08 + 0.34 * strength),
-        brightness: isDark ? (0.84 + 0.10 * strength) : 1.0,
+        saturation: isDark ? 1.22 : 1.14,
+        brightness: isDark ? 0.90 : 1.01,
       );
       veilColor = isDark
-          ? Color.fromRGBO(28, 28, 34, (0.88 - 0.56 * strength).clamp(0.24, 0.88))
-          : Color.fromRGBO(
-              248,
-              250,
-              253,
-              (0.92 - 0.48 * strength).clamp(0.38, 0.92),
-            );
+          ? const Color(0xDE101014)
+          : const Color(0xE8F8F9FB);
       surfaceGlaze = LinearGradient(
-        begin: Alignment.topLeft,
-        end: Alignment.bottomRight,
-        stops: const <double>[0.0, 0.50, 1.0],
+        begin: Alignment.topCenter,
+        end: Alignment.bottomCenter,
+        stops: const <double>[0.0, 0.48, 1.0],
         colors: isDark
             ? <Color>[
-                Colors.white.withValues(alpha: 0.10 * strength),
+                Colors.white.withValues(alpha: 0.055),
                 Colors.transparent,
-                Colors.white.withValues(alpha: 0.04 * strength),
+                Colors.black.withValues(alpha: 0.04),
               ]
             : <Color>[
-                Colors.white.withValues(alpha: 0.36 * strength),
+                Colors.white.withValues(alpha: 0.34),
                 Colors.transparent,
-                Colors.white.withValues(alpha: 0.14 * strength),
+                Colors.black.withValues(alpha: 0.02),
               ],
       );
     }
@@ -464,64 +457,65 @@ class SpecularRimPainter extends CustomPainter {
     if (opaque) {
       final Paint borderPaint = Paint()
         ..style = PaintingStyle.stroke
-        ..strokeWidth = 1.0
+        ..strokeWidth = 0.75
         ..isAntiAlias = true
         ..color =
             opaqueBorderColor ??
             (lightMode
-                ? Colors.black.withValues(alpha: 0.14)
-                : Colors.white.withValues(alpha: 0.28));
+                ? Colors.black.withValues(alpha: 0.10)
+                : Colors.white.withValues(alpha: 0.14));
       canvas.drawRRect(outer, borderPaint);
       return;
     }
 
-    final double s = strength.clamp(0.0, 1.4);
+    // 顶光镜面渐变描边（Specular Top Rim）：顶部受光锐利发亮，左右自然渐隐，底部微弱反光。
+    final double s = strength.clamp(0.0, 1.25);
     final Paint outerRim = Paint()
       ..style = PaintingStyle.stroke
-      ..strokeWidth = 1.05
+      ..strokeWidth = 0.85
       ..isAntiAlias = true
       ..shader = LinearGradient(
-        begin: Alignment.topLeft,
-        end: Alignment.bottomRight,
-        stops: const <double>[0.0, 0.30, 0.68, 1.0],
+        begin: Alignment.topCenter,
+        end: Alignment.bottomCenter,
+        stops: const <double>[0.0, 0.28, 0.72, 1.0],
         colors: lightMode
             ? <Color>[
-                Colors.white.withValues(alpha: (0.86 * s).clamp(0.0, 1.0)),
-                Colors.black.withValues(alpha: (0.08 * s).clamp(0.0, 0.25)),
-                Colors.black.withValues(alpha: (0.12 * s).clamp(0.0, 0.28)),
-                Colors.white.withValues(alpha: (0.66 * s).clamp(0.0, 1.0)),
+                Colors.white.withValues(alpha: (0.92 * s).clamp(0.0, 1.0)),
+                Colors.black.withValues(alpha: (0.06 * s).clamp(0.0, 0.16)),
+                Colors.black.withValues(alpha: (0.08 * s).clamp(0.0, 0.18)),
+                Colors.white.withValues(alpha: (0.48 * s).clamp(0.0, 1.0)),
               ]
             : <Color>[
-                Colors.white.withValues(alpha: (0.56 * s).clamp(0.0, 1.0)),
+                Colors.white.withValues(alpha: (0.42 * s).clamp(0.0, 1.0)),
+                Colors.white.withValues(alpha: (0.14 * s).clamp(0.0, 1.0)),
+                Colors.white.withValues(alpha: (0.05 * s).clamp(0.0, 1.0)),
                 Colors.white.withValues(alpha: (0.16 * s).clamp(0.0, 1.0)),
-                Colors.white.withValues(alpha: (0.06 * s).clamp(0.0, 1.0)),
-                Colors.white.withValues(alpha: (0.24 * s).clamp(0.0, 1.0)),
               ],
       ).createShader(bounds);
     canvas.drawRRect(outer, outerRim);
 
     final RRect inner = RRect.fromRectAndRadius(
-      bounds.deflate(1.5),
-      Radius.circular((clampedRadius - 1.0).clamp(0.0, clampedRadius)),
+      bounds.deflate(1.2),
+      Radius.circular((clampedRadius - 0.8).clamp(0.0, clampedRadius)),
     );
     final Paint innerGlow = Paint()
       ..style = PaintingStyle.stroke
-      ..strokeWidth = 1.1
+      ..strokeWidth = 0.8
       ..isAntiAlias = true
       ..shader = LinearGradient(
         begin: Alignment.topCenter,
         end: Alignment.bottomCenter,
-        stops: const <double>[0.0, 0.46, 1.0],
+        stops: const <double>[0.0, 0.36, 1.0],
         colors: lightMode
             ? <Color>[
-                Colors.white.withValues(alpha: (0.72 * s).clamp(0.0, 1.0)),
+                Colors.white.withValues(alpha: (0.68 * s).clamp(0.0, 1.0)),
                 Colors.white.withValues(alpha: 0.0),
-                Colors.black.withValues(alpha: (0.04 * s).clamp(0.0, 0.16)),
+                Colors.transparent,
               ]
             : <Color>[
-                Colors.white.withValues(alpha: (0.26 * s).clamp(0.0, 1.0)),
+                Colors.white.withValues(alpha: (0.20 * s).clamp(0.0, 1.0)),
                 Colors.white.withValues(alpha: 0.0),
-                Colors.white.withValues(alpha: (0.08 * s).clamp(0.0, 1.0)),
+                Colors.transparent,
               ],
       ).createShader(bounds);
     canvas.drawRRect(inner, innerGlow);

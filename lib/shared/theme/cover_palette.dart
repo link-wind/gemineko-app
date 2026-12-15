@@ -388,7 +388,8 @@ class _CoverAmbientBackdropState extends ConsumerState<CoverAmbientBackdrop> {
     );
 
     final Color targetColor = _sampledColor ?? context.gemiColors.ambientGlow;
-    final double peakAlpha = config.surfaceMode.isDark ? 0.44 : 0.14;
+    final bool isDark = Theme.of(context).brightness == Brightness.dark;
+    final double peakAlpha = isDark ? 0.44 : 0.14;
     final Duration duration = GemiNekoMotion.reduced(context)
         ? Duration.zero
         : GemiNekoMotion.themeWave;

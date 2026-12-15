@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:dio/dio.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:forui/forui.dart';
 import 'package:go_router/go_router.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -13,8 +14,10 @@ import '../../protocols/maccms/cinema_aggregator.dart';
 import '../../protocols/maccms/subscription_parser.dart';
 import '../../protocols/manga/manga_client.dart';
 import 'catalog.dart';
+import 'expressive_buttons.dart';
 import 'floating_glass_dock.dart';
 import 'gemi_surfaces.dart';
+import 'gemi_toast.dart';
 import 'shimmer_skeleton.dart';
 import 'source_import_sheet.dart';
 
@@ -60,6 +63,7 @@ class _MorphingTopSearchOverlayState
   final input = TextEditingController();
   final FocusNode overlayFocus = FocusNode();
   final FocusNode inputFocus = FocusNode();
+  FocusNode? _previousFocus;
   String query = '';
   SearchDomain domain = SearchDomain.video;
   final List<String> _recent = [];
@@ -98,7 +102,27 @@ class _MorphingTopSearchOverlayState
     if (!widget.controller.value) {
       if (overlayFocus.hasFocus) overlayFocus.unfocus();
       if (inputFocus.hasFocus) inputFocus.unfocus();
+      final FocusNode? restore = _previousFocus;
+      _previousFocus = null;
+      if (restore != null &&
+          restore.canRequestFocus &&
+          restore.context != null) {
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (mounted &&
+              !widget.controller.value &&
+              restore.canRequestFocus &&
+              restore.context != null) {
+            restore.requestFocus();
+          }
+        });
+      }
       return;
+    }
+    final FocusNode? currentFocus = FocusManager.instance.primaryFocus;
+    if (currentFocus != null &&
+        currentFocus != overlayFocus &&
+        currentFocus != inputFocus) {
+      _previousFocus = currentFocus;
     }
     domain = widget.controller.requestedDomain ?? _defaultDomain();
     query = widget.controller.keyword;
@@ -122,6 +146,7 @@ class _MorphingTopSearchOverlayState
   @override
   void dispose() {
     widget.controller.removeListener(_visibility);
+    _previousFocus = null;
     input.dispose();
     overlayFocus.dispose();
     inputFocus.dispose();
@@ -223,23 +248,35 @@ class _MorphingTopSearchOverlayState
   Widget build(BuildContext context) => ValueListenableBuilder<bool>(
     valueListenable: widget.controller,
     builder: (context, open, child) {
-      return PopScope(
-        canPop: !open,
-        onPopInvokedWithResult: (didPop, result) {
-          if (!didPop) widget.controller.close();
-        },
-        child: CallbackShortcuts(
-          bindings: {
-            const SingleActivator(LogicalKeyboardKey.escape):
-                widget.controller.close,
-          },
-          child: Focus(
-            focusNode: overlayFocus,
-            canRequestFocus: open,
-            child: LayoutBuilder(
-              builder: (context, box) {
-                final bool wide = MediaQuery.sizeOf(context).width >= 840;
-                final double width = (box.maxWidth - 36).clamp(48, 680);
+      final bool wide = MediaQuery.sizeOf(context).width >= 840;
+      return ExcludeFocus(
+        excluding: wide && !open,
+        child: FocusScope(
+          canRequestFocus: open || !wide,
+          skipTraversal: wide && !open,
+          child: PopScope(
+            canPop: !open,
+            onPopInvokedWithResult: (didPop, result) {
+              if (!didPop) widget.controller.close();
+            },
+            child: CallbackShortcuts(
+              bindings: {
+                const SingleActivator(LogicalKeyboardKey.escape):
+                    widget.controller.close,
+              },
+              child: Focus(
+                focusNode: overlayFocus,
+                canRequestFocus: open,
+                child: LayoutBuilder(
+                  builder: (context, box) {
+                    final double mobileWidth = (box.maxWidth - 28).clamp(
+                      40,
+                      620,
+                    );
+                    final double desktopWidth = (box.maxWidth - 48).clamp(
+                      320,
+                      620,
+                    );
                 return Stack(
                   children: [
                     Positioned.fill(
@@ -247,129 +284,256 @@ class _MorphingTopSearchOverlayState
                       child: IgnorePointer(
                         ignoring: !open,
                         child: AnimatedOpacity(
-                          duration: GemiNekoMotion.fast,
+                          duration: GemiNekoMotion.resolve(
+                            context,
+                            GemiNekoMotion.fast,
+                          ),
                           curve: GemiNekoMotion.smoothOut,
                           opacity: open ? 1 : 0,
                           child: GestureDetector(
                             onTap: widget.controller.close,
-                            child: const ColoredBox(color: Colors.black38),
-                          ),
-                        ),
-                      ),
-                    ),
-                    Positioned(
-                      key: const ValueKey<String>('search-bar'),
-                      right: 18,
-                      top: 12,
-                      child: AnimatedContainer(
-                        key: const ValueKey<String>(
-                          'morphing-search-container',
-                        ),
-                        width: open
-                            ? width
-                            : wide
-                            ? 244
-                            : 48,
-                        height: wide && !open ? 44 : 48,
-                        duration: GemiNekoMotion.medium,
-                        curve: GemiNekoMotion.smoothOut,
-                        child: GlassPanel(
-                          radius: 24,
-                          blurSigma: 14,
-                          elevated: true,
-                          child: open
-                              ? OverflowBox(
-                                  alignment: Alignment.centerRight,
-                                  minWidth: width,
-                                  maxWidth: width,
-                                  child: TextField(
-                                    controller: input,
-                                    focusNode: inputFocus,
-                                    autofocus: !widget.controller.autoSearch,
-                                    textInputAction: TextInputAction.search,
-                                    onSubmitted: (_) => search(),
-                                    onChanged: (String text) => setState(() {
-                                      clear();
-                                      query = text.trim();
-                                    }),
-                                    decoration: InputDecoration(
-                                      filled: false,
-                                      hintText: domain == SearchDomain.manga
-                                          ? '搜索漫画名称或匹配漫画源'
-                                          : '搜片或匹配片源标识',
-                                      border: InputBorder.none,
-                                      enabledBorder: InputBorder.none,
-                                      focusedBorder: InputBorder.none,
-                                      contentPadding:
-                                          const EdgeInsets.symmetric(
-                                            vertical: 12,
-                                          ),
-                                      prefixIcon: const Icon(
-                                        Icons.search_rounded,
-                                      ),
-                                      suffixIcon: IconButton(
-                                        tooltip: '关闭搜索',
-                                        onPressed: widget.controller.close,
-                                        icon: const Icon(Icons.close_rounded),
-                                      ),
-                                    ),
-                                  ),
-                                )
-                              : wide
-                              ? OverflowBox(
-                                  alignment: Alignment.centerRight,
-                                  minWidth: 244,
-                                  maxWidth: 244,
-                                  child: _SearchCapsule(
-                                    onTap: widget.controller.open,
-                                  ),
-                                )
-                              : IconButton(
-                                  tooltip: '搜索',
-                                  icon: const Icon(Icons.search_rounded),
-                                  onPressed: widget.controller.open,
-                                ),
-                        ),
-                      ),
-                    ),
-                    if (open && box.maxHeight > 84)
-                      Positioned(
-                        key: const ValueKey<String>('search-results'),
-                        top: 70,
-                        right: 18,
-                        width: width,
-                        child: TweenAnimationBuilder<double>(
-                          duration: GemiNekoMotion.fast,
-                          curve: GemiNekoMotion.smoothOut,
-                          tween: Tween(begin: 0, end: 1),
-                          builder: (context, t, child) => Opacity(
-                            opacity: t,
-                            child: Transform.translate(
-                              offset: Offset(0, 12 * (1 - t)),
-                              child: child,
+                            child: ColoredBox(
+                              color: Colors.black.withValues(alpha: 0.45),
                             ),
                           ),
+                        ),
+                      ),
+                    ),
+                    if (wide) ...[
+                      // 桌面端 cmdk 命令面板：高频瞬开居中呈现，避免横跨整屏的拖沓形变。
+                      if (open)
+                        Align(
+                          alignment: const Alignment(0, -0.78),
                           child: ConstrainedBox(
                             constraints: BoxConstraints(
-                              maxHeight: box.maxHeight - 84,
+                              maxWidth: desktopWidth,
+                              maxHeight: (box.maxHeight - 84).clamp(
+                                180,
+                                680,
+                              ),
                             ),
-                            child: GlassPanel(
-                              radius: 24,
-                              blurSigma: 16,
-                              elevated: true,
-                              child: Consumer(
-                                builder: (context, ref, _) => matches(ref),
+                            child: TweenAnimationBuilder<double>(
+                              duration: GemiNekoMotion.resolve(
+                                context,
+                                const Duration(milliseconds: 120),
+                              ),
+                              curve: GemiNekoMotion.smoothOut,
+                              tween: Tween<double>(begin: 0, end: 1),
+                              builder: (context, t, child) => Opacity(
+                                opacity: t,
+                                child: Transform.scale(
+                                  scale: 0.98 + 0.02 * t,
+                                  child: child,
+                                ),
+                              ),
+                              child: Material(
+                                key: const ValueKey<String>(
+                                  'morphing-search-container',
+                                ),
+                                color: context.gemiColors.elevatedSurface,
+                                surfaceTintColor: Colors.transparent,
+                                elevation: 22,
+                                shadowColor: Colors.black.withValues(
+                                  alpha: 0.36,
+                                ),
+                                clipBehavior: Clip.antiAlias,
+                                shape: RoundedRectangleBorder(
+                                  borderRadius: BorderRadius.circular(14),
+                                  side: BorderSide(
+                                    color: context.gemiColors.glassBorder,
+                                    width: 0.8,
+                                  ),
+                                ),
+                                child: Column(
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: [
+                                    Padding(
+                                      padding: const EdgeInsets.symmetric(
+                                        horizontal: 4,
+                                        vertical: 2,
+                                      ),
+                                      child: TextField(
+                                        controller: input,
+                                        focusNode: inputFocus,
+                                        autofocus: !widget.controller.autoSearch,
+                                        textInputAction: TextInputAction.search,
+                                        onSubmitted: (_) => search(),
+                                        onChanged: (String text) => setState(() {
+                                          clear();
+                                          query = text.trim();
+                                        }),
+                                        decoration: InputDecoration(
+                                          filled: false,
+                                          hintText: domain == SearchDomain.manga
+                                              ? '搜索漫画名称或匹配漫画源'
+                                              : '搜片或匹配片源标识',
+                                          border: InputBorder.none,
+                                          enabledBorder: InputBorder.none,
+                                          focusedBorder: InputBorder.none,
+                                          contentPadding:
+                                              const EdgeInsets.symmetric(
+                                                vertical: 14,
+                                              ),
+                                          prefixIcon: const Icon(
+                                            FLucideIcons.search,
+                                            size: 17,
+                                          ),
+                                          suffixIcon: IconButton(
+                                            tooltip: '关闭搜索',
+                                            onPressed: widget.controller.close,
+                                            icon: const Icon(
+                                              FLucideIcons.x,
+                                              size: 16,
+                                            ),
+                                          ),
+                                        ),
+                                      ),
+                                    ),
+                                    const Divider(height: 1),
+                                    Flexible(
+                                      child: KeyedSubtree(
+                                        key: const ValueKey<String>(
+                                          'search-results',
+                                        ),
+                                        child: Consumer(
+                                          builder: (context, ref, _) =>
+                                              matches(ref),
+                                        ),
+                                      ),
+                                    ),
+                                  ],
+                                ),
                               ),
                             ),
                           ),
                         ),
+                    ] else ...[
+                      // 手机窄屏：右上角轻盈 40×40 液态玻璃搜索球，点按原地向左平滑展开。
+                      Positioned(
+                        key: const ValueKey<String>('search-bar'),
+                        right: 14,
+                        top: 10,
+                        child: AnimatedContainer(
+                          key: const ValueKey<String>(
+                            'morphing-search-container',
+                          ),
+                          width: open ? mobileWidth : 40,
+                          height: open ? 44 : 40,
+                          duration: GemiNekoMotion.resolve(
+                            context,
+                            GemiNekoMotion.medium,
+                          ),
+                          curve: GemiNekoMotion.smoothOut,
+                          child: GlassPanel(
+                            radius: open ? 14 : 20,
+                            blurSigma: 14,
+                            elevated: true,
+                            child: open
+                                ? OverflowBox(
+                                    alignment: Alignment.centerRight,
+                                    minWidth: mobileWidth,
+                                    maxWidth: mobileWidth,
+                                    child: TextField(
+                                      controller: input,
+                                      focusNode: inputFocus,
+                                      autofocus: !widget.controller.autoSearch,
+                                      textInputAction: TextInputAction.search,
+                                      onSubmitted: (_) => search(),
+                                      onChanged: (String text) => setState(() {
+                                        clear();
+                                        query = text.trim();
+                                      }),
+                                      decoration: InputDecoration(
+                                        filled: false,
+                                        hintText: domain == SearchDomain.manga
+                                            ? '搜索漫画名称或匹配漫画源'
+                                            : '搜片或匹配片源标识',
+                                        border: InputBorder.none,
+                                        enabledBorder: InputBorder.none,
+                                        focusedBorder: InputBorder.none,
+                                        contentPadding:
+                                            const EdgeInsets.symmetric(
+                                              vertical: 11,
+                                            ),
+                                        prefixIcon: const Icon(
+                                          FLucideIcons.search,
+                                          size: 17,
+                                        ),
+                                        suffixIcon: IconButton(
+                                          tooltip: '关闭搜索',
+                                          onPressed: widget.controller.close,
+                                          icon: const Icon(
+                                            FLucideIcons.x,
+                                            size: 16,
+                                          ),
+                                        ),
+                                      ),
+                                    ),
+                                  )
+                                : IconButton(
+                                    tooltip: '搜索',
+                                    padding: EdgeInsets.zero,
+                                    icon: const Icon(
+                                      FLucideIcons.search,
+                                      size: 18,
+                                    ),
+                                    onPressed: widget.controller.open,
+                                  ),
+                          ),
+                        ),
                       ),
+                      if (open && box.maxHeight > 84)
+                        Positioned(
+                          key: const ValueKey<String>('search-results'),
+                          top: 62,
+                          right: 14,
+                          width: mobileWidth,
+                          child: TweenAnimationBuilder<double>(
+                            duration: GemiNekoMotion.resolve(
+                              context,
+                              GemiNekoMotion.fast,
+                            ),
+                            curve: GemiNekoMotion.smoothOut,
+                            tween: Tween(begin: 0, end: 1),
+                            builder: (context, t, child) => Opacity(
+                              opacity: t,
+                              child: Transform.translate(
+                                offset: Offset(0, 10 * (1 - t)),
+                                child: child,
+                              ),
+                            ),
+                            child: ConstrainedBox(
+                              constraints: BoxConstraints(
+                                maxHeight: box.maxHeight - 76,
+                              ),
+                              child: Material(
+                                color: context.gemiColors.elevatedSurface,
+                                surfaceTintColor: Colors.transparent,
+                                elevation: 16,
+                                clipBehavior: Clip.antiAlias,
+                                shape: RoundedRectangleBorder(
+                                  borderRadius: BorderRadius.circular(14),
+                                  side: BorderSide(
+                                    color: context.gemiColors.glassBorder,
+                                    width: 0.75,
+                                  ),
+                                ),
+                                child: Consumer(
+                                  builder: (context, ref, _) => matches(ref),
+                                ),
+                              ),
+                            ),
+                          ),
+                        ),
+                    ],
                   ],
                 );
               },
             ),
           ),
         ),
+      ),
+      ),
       );
     },
   );
@@ -401,20 +565,18 @@ class _MorphingTopSearchOverlayState
       padding: const EdgeInsets.all(16),
       children: [
         if (hasMangaSites && hasVideoSites) ...[
-          Wrap(
-            spacing: 8,
-            children: [
-              ChoiceChip(
-                label: const Text('影视 · 番剧'),
-                selected: domain == SearchDomain.video,
-                onSelected: (_) => _switchDomain(SearchDomain.video),
+          Align(
+            alignment: Alignment.centerLeft,
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: 240),
+              child: SpringSegments(
+                labels: const <String>['影视 · 番剧', '漫画'],
+                index: domain == SearchDomain.manga ? 1 : 0,
+                onChanged: (int index) => _switchDomain(
+                  index == 1 ? SearchDomain.manga : SearchDomain.video,
+                ),
               ),
-              ChoiceChip(
-                label: const Text('漫画'),
-                selected: domain == SearchDomain.manga,
-                onSelected: (_) => _switchDomain(SearchDomain.manga),
-              ),
-            ],
+            ),
           ),
           const SizedBox(height: 12),
         ],
@@ -428,7 +590,7 @@ class _MorphingTopSearchOverlayState
               widget.controller.close();
               showSourceImportSheet(context);
             },
-            icon: const Icon(Icons.add),
+            icon: const Icon(FLucideIcons.plus, size: 16),
             label: const Text('导入外部片源'),
           ),
         ] else if (query.isEmpty) ...[
@@ -576,7 +738,7 @@ class _MorphingTopSearchOverlayState
           if (canSearch)
             FilledButton.icon(
               onPressed: search,
-              icon: const Icon(Icons.search_rounded),
+              icon: const Icon(FLucideIcons.search, size: 15),
               label: Text(domain == SearchDomain.manga ? '全源并发搜漫画' : '全源并发搜片'),
             )
           else
@@ -589,25 +751,23 @@ class _MorphingTopSearchOverlayState
           const SizedBox(height: 14),
           Text('本地片源', style: text.labelLarge),
           const SizedBox(height: 6),
-          if (filtered.isEmpty) const ListTile(title: Text('未找到匹配片源')),
+          if (filtered.isEmpty)
+            Padding(
+              padding: const EdgeInsets.symmetric(vertical: 8),
+              child: Text('未找到匹配片源', style: text.bodySmall),
+            ),
           for (final ManagedSource source in filtered)
-            ListTile(
-              dense: true,
-              contentPadding: EdgeInsets.zero,
+            InkWell(
+              borderRadius: BorderRadius.circular(10),
               onTap: () {
                 widget.controller.close();
                 if (!source.enabled) {
-                  ScaffoldMessenger.of(context)
-                    ..hideCurrentSnackBar()
-                    ..showSnackBar(
-                      SnackBar(
-                        content: Text('${source.site.name} 已停用，请在设置中启用。'),
-                        action: SnackBarAction(
-                          label: '设置',
-                          onPressed: () => context.go('/settings'),
-                        ),
-                      ),
-                    );
+                  showGemiToast(
+                    context,
+                    '${source.site.name} 已停用，请在设置中启用。',
+                    actionLabel: '设置',
+                    onAction: () => context.go('/settings'),
+                  );
                   return;
                 }
                 if (source.site.isManga) {
@@ -625,58 +785,49 @@ class _MorphingTopSearchOverlayState
                   );
                 }
               },
-              title: Text(source.site.name),
-              subtitle: Text(source.site.sourceKey),
-              trailing: GemiMediaBadge(
-                source.enabled ? '已启用' : '已停用',
-                accent: source.enabled,
+              child: Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 8),
+                child: Row(
+                  children: [
+                    Icon(
+                      source.site.isManga
+                          ? FLucideIcons.bookOpen
+                          : FLucideIcons.hardDrive,
+                      size: 16,
+                      color: Theme.of(context).colorScheme.onSurfaceVariant,
+                    ),
+                    const SizedBox(width: 10),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Text(
+                            source.site.name,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: text.titleSmall,
+                          ),
+                          Text(
+                            source.site.sourceKey,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: text.bodySmall,
+                          ),
+                        ],
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    GemiMediaBadge(
+                      source.enabled ? '已启用' : '已停用',
+                      accent: source.enabled,
+                    ),
+                  ],
+                ),
               ),
             ),
         ],
       ],
-    );
-  }
-}
-
-class _SearchCapsule extends StatelessWidget {
-  const _SearchCapsule({required this.onTap});
-  final VoidCallback onTap;
-
-  @override
-  Widget build(BuildContext context) {
-    final TextTheme text = Theme.of(context).textTheme;
-    return Tooltip(
-      message: '搜索',
-      child: InkWell(
-        onTap: onTap,
-        customBorder: const StadiumBorder(),
-        child: Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 14),
-          child: Row(
-            children: [
-              const Icon(Icons.search_rounded, size: 20),
-              const SizedBox(width: 8),
-              Expanded(
-                child: Text(
-                  '搜影视、番剧、漫画',
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: text.bodyMedium,
-                ),
-              ),
-              Container(
-                padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
-                decoration: BoxDecoration(
-                  color: context.gemiColors.subtleSurface,
-                  border: Border.all(color: context.gemiColors.glassBorder),
-                  borderRadius: BorderRadius.circular(6),
-                ),
-                child: Text('⌘K', style: text.labelSmall),
-              ),
-            ],
-          ),
-        ),
-      ),
     );
   }
 }

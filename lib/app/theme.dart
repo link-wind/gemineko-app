@@ -1,10 +1,12 @@
+import 'package:flutter/services.dart';
+import 'package:forui/forui.dart';
 import 'package:material_ui/material_ui.dart';
 
-/// 应用内容频道枚举（保留三频道识别色与伴生氛围光，支持按需与全局主题联动）。
+/// 应用内容频道枚举（保留三频道识别色，支持按需与全局强调色联动）。
 enum GemiNekoChannel {
-  cinema('影视', Color(0xFFF0526E), Color(0xFFA855F7)),
+  cinema('影视', Color(0xFFF43F5E), Color(0xFFA855F7)),
   anime('番剧', Color(0xFF38BDF8), Color(0xFF6366F1)),
-  manga('漫画', Color(0xFFF2AA3A), Color(0xFFFB7185));
+  manga('漫画', Color(0xFFF59E0B), Color(0xFFFB7185));
 
   const GemiNekoChannel(this.label, this.accentColor, this.secondaryGlow);
 
@@ -13,23 +15,49 @@ enum GemiNekoChannel {
   final Color secondaryGlow;
 }
 
-/// 三种画布基底风格：染色暗黑（默认）、OLED 纯黑、杂志浅色。
+/// 四档外观模式：跟随系统、曜石深色（默认）、OLED 纯黑、晨雾浅色。
+///
+/// 保持既有枚举标识（`tintedDark` / `oledBlack` / `magazineLight`）并新增 `system`，
+/// 100% 兼容已有 Drift 与 v1 备份。
 enum GemiNekoSurfaceMode {
-  tintedDark('染色暗黑'),
+  system('跟随系统'),
+  tintedDark('曜石深色'),
   oledBlack('OLED 纯黑'),
-  magazineLight('杂志浅色');
+  magazineLight('晨雾浅色');
 
   const GemiNekoSurfaceMode(this.label);
 
   final String label;
 
+  /// 将「跟随系统」按当前系统亮度解析为具体外观模式。
+  GemiNekoSurfaceMode resolve(Brightness platformBrightness) {
+    if (this != GemiNekoSurfaceMode.system) return this;
+    return platformBrightness == Brightness.dark
+        ? GemiNekoSurfaceMode.tintedDark
+        : GemiNekoSurfaceMode.magazineLight;
+  }
+
+  bool isDarkFor(Brightness platformBrightness) =>
+      resolve(platformBrightness) != GemiNekoSurfaceMode.magazineLight;
+
   bool get isDark => this != GemiNekoSurfaceMode.magazineLight;
 }
 
-/// 纯代码氛围背景风格（零外图、零常驻逐帧动画消耗；OLED 纯黑下严格禁用彩色光斑）。
+/// 三档校准玻璃材质（仅悬浮操控层启用折射，结构侧栏轻磨砂，内容层严禁模糊污染）。
+enum GemiNekoGlassStyle {
+  liquid('液态通透'),
+  frosted('轻柔磨砂'),
+  solid('实色高对比');
+
+  const GemiNekoGlassStyle(this.label);
+
+  final String label;
+}
+
+/// 历史 v1 备份兼容枚举（新架构已统一为纯净画布 + 封面动态氛围光，仅保留字段反序列化兼容）。
 enum GemiNekoBackgroundStyle {
-  aurora('极光柔光'),
-  beam('放映光束'),
+  aurora('微光'),
+  beam('影院'),
   minimal('纯净');
 
   const GemiNekoBackgroundStyle(this.label);
@@ -37,7 +65,7 @@ enum GemiNekoBackgroundStyle {
   final String label;
 }
 
-/// 情绪主题色预设（包含主色、和谐伴生光、暗色微染底布、浅色纸感底布与顶部氛围锚色）。
+/// 情绪主题色预设（与中性画布解耦，仅作用于 5% 手术刀式强调位与可选极克制顶部微光）。
 class GemiNekoMoodPreset {
   const GemiNekoMoodPreset({
     required this.id,
@@ -63,10 +91,10 @@ class GemiNekoMoodPreset {
 /// 不可变主题配置模型，直接序列化落库 Drift `app_settings` 与 JSON v1 备份。
 class GemiNekoThemeConfig {
   const GemiNekoThemeConfig({
-    this.presetId = 'cyan',
+    this.presetId = 'mono',
     this.customColorValue,
     this.surfaceMode = GemiNekoSurfaceMode.tintedDark,
-    this.backgroundStyle = GemiNekoBackgroundStyle.aurora,
+    this.backgroundStyle = GemiNekoBackgroundStyle.minimal,
     this.followChannelAccent = false,
     this.coverAmbientEnabled = true,
     this.reducedTransparency = false,
@@ -86,12 +114,32 @@ class GemiNekoThemeConfig {
 
   GemiNekoMoodPreset get preset => GemiNekoTheme.presetById(presetId);
 
-  Color effectiveSeedColor({GemiNekoChannel? activeChannel}) {
+  /// 将底层 `(reducedTransparency, glassIntensity)` 映射为三档校准玻璃材质，
+  /// 兼顾旧版 v1 备份向下兼容与简洁直观的用户选项。
+  GemiNekoGlassStyle get glassStyle {
+    if (reducedTransparency || glassIntensity <= 0.02) {
+      return GemiNekoGlassStyle.solid;
+    }
+    if (glassIntensity < 0.55) {
+      return GemiNekoGlassStyle.frosted;
+    }
+    return GemiNekoGlassStyle.liquid;
+  }
+
+  Color effectiveSeedColor({
+    GemiNekoChannel? activeChannel,
+    Brightness platformBrightness = Brightness.dark,
+  }) {
     if (followChannelAccent && activeChannel != null) {
       return activeChannel.accentColor;
     }
     if (isCustomColor) {
       return Color(customColorValue!);
+    }
+    if (preset.isMonochrome) {
+      return surfaceMode.isDarkFor(platformBrightness)
+          ? const Color(0xFFF4F4F6)
+          : const Color(0xFF18181B);
     }
     return preset.seedColor;
   }
@@ -106,35 +154,27 @@ class GemiNekoThemeConfig {
     return preset.name;
   }
 
-  Color effectiveCanvasColor({GemiNekoChannel? activeChannel}) {
-    if (surfaceMode == GemiNekoSurfaceMode.oledBlack) {
+  /// 极简中性画布基底：彻底去除底布色偏，让影视/番剧/漫画海报成为画面的唯一主角。
+  Color effectiveCanvasColor({
+    GemiNekoChannel? activeChannel,
+    Brightness platformBrightness = Brightness.dark,
+  }) {
+    final GemiNekoSurfaceMode resolved = surfaceMode.resolve(platformBrightness);
+    if (resolved == GemiNekoSurfaceMode.oledBlack) {
       return const Color(0xFF000000);
     }
-    if (surfaceMode == GemiNekoSurfaceMode.magazineLight) {
-      if (followChannelAccent && activeChannel != null) {
-        return _tintLightBase(activeChannel.accentColor);
-      }
-      if (isCustomColor) {
-        return _tintLightBase(Color(customColorValue!));
-      }
-      return preset.lightCanvas;
+    if (resolved == GemiNekoSurfaceMode.magazineLight) {
+      return GemiNekoTheme.lightCanvas;
     }
-    // 染色暗黑：向深炭黑底布注入约 4% 当前主题色相微染
-    if (followChannelAccent && activeChannel != null) {
-      return _tintDarkBase(activeChannel.accentColor);
-    }
-    if (isCustomColor) {
-      return _tintDarkBase(Color(customColorValue!));
-    }
-    return preset.tintedDarkCanvas;
+    return GemiNekoTheme.darkCanvas;
   }
 
   Color effectiveAmbientColor({GemiNekoChannel? activeChannel}) {
     if (followChannelAccent && activeChannel != null) {
-      return activeChannel.accentColor.withValues(alpha: 0.36);
+      return activeChannel.accentColor.withValues(alpha: 0.30);
     }
     if (isCustomColor) {
-      return Color(customColorValue!).withValues(alpha: 0.36);
+      return Color(customColorValue!).withValues(alpha: 0.30);
     }
     return preset.ambientGlow;
   }
@@ -174,14 +214,23 @@ class GemiNekoThemeConfig {
     );
   }
 
-  static Color _tintDarkBase(Color accent) {
-    const Color base = Color(0xFF0B0E15);
-    return Color.lerp(base, accent, 0.042) ?? base;
-  }
-
-  static Color _tintLightBase(Color accent) {
-    const Color base = Color(0xFFF2F3F6);
-    return Color.lerp(base, accent, 0.032) ?? base;
+  GemiNekoThemeConfig withGlassStyle(GemiNekoGlassStyle style) {
+    // 档位未变化时保持原对象不变，避免无意覆盖旧版备份中的任意自定义 glassIntensity。
+    if (style == glassStyle) return this;
+    return switch (style) {
+      GemiNekoGlassStyle.liquid => copyWith(
+        reducedTransparency: false,
+        glassIntensity: 0.85,
+      ),
+      GemiNekoGlassStyle.frosted => copyWith(
+        reducedTransparency: false,
+        glassIntensity: 0.35,
+      ),
+      GemiNekoGlassStyle.solid => copyWith(
+        reducedTransparency: true,
+        glassIntensity: 0.0,
+      ),
+    };
   }
 
   @override
@@ -199,15 +248,15 @@ class GemiNekoThemeConfig {
 
   @override
   int get hashCode => Object.hash(
-        presetId,
-        customColorValue,
-        surfaceMode,
-        backgroundStyle,
-        followChannelAccent,
-        coverAmbientEnabled,
-        reducedTransparency,
-        glassIntensity,
-      );
+    presetId,
+    customColorValue,
+    surfaceMode,
+    backgroundStyle,
+    followChannelAccent,
+    coverAmbientEnabled,
+    reducedTransparency,
+    glassIntensity,
+  );
 }
 
 /// 自定义语义色彩扩展（支持主题切换时平滑插值 lerp）。
@@ -313,10 +362,10 @@ class GemiNekoSemanticColors extends ThemeExtension<GemiNekoSemanticColors> {
       canvas: Color.lerp(canvas, other.canvas, t) ?? canvas,
       subtleSurface:
           Color.lerp(subtleSurface, other.subtleSurface, t) ?? subtleSurface,
-      elevatedSurface: Color.lerp(elevatedSurface, other.elevatedSurface, t) ??
+      elevatedSurface:
+          Color.lerp(elevatedSurface, other.elevatedSurface, t) ??
           elevatedSurface,
-      surfaceTint:
-          Color.lerp(surfaceTint, other.surfaceTint, t) ?? surfaceTint,
+      surfaceTint: Color.lerp(surfaceTint, other.surfaceTint, t) ?? surfaceTint,
       glassSurface:
           Color.lerp(glassSurface, other.glassSurface, t) ?? glassSurface,
       glassBorder: Color.lerp(glassBorder, other.glassBorder, t) ?? glassBorder,
@@ -338,9 +387,10 @@ class GemiNekoSemanticColors extends ThemeExtension<GemiNekoSemanticColors> {
           Color.lerp(controlAccent, other.controlAccent, t) ?? controlAccent,
       accentForeground:
           Color.lerp(accentForeground, other.accentForeground, t) ??
-              accentForeground,
+          accentForeground,
       accentSoft: Color.lerp(accentSoft, other.accentSoft, t) ?? accentSoft,
-      adShieldSuccess: Color.lerp(adShieldSuccess, other.adShieldSuccess, t) ??
+      adShieldSuccess:
+          Color.lerp(adShieldSuccess, other.adShieldSuccess, t) ??
           adShieldSuccess,
       adFallbackWarn:
           Color.lerp(adFallbackWarn, other.adFallbackWarn, t) ?? adFallbackWarn,
@@ -348,123 +398,101 @@ class GemiNekoSemanticColors extends ThemeExtension<GemiNekoSemanticColors> {
   }
 }
 
-/// GemiNeko 多主题情绪色彩与 Material 3 主题构建器。
+/// GemiNeko 2.0 视觉底座（Forui/shadcn 中性灰阶骨相 × NipaPlay 影院气韵 × Apple Liquid Glass 分层）。
 class GemiNekoTheme {
   GemiNekoTheme._();
+
+  static const Color darkCanvas = Color(0xFF09090B);
+  static const Color lightCanvas = Color(0xFFF5F5F7);
 
   static const Color animeCyan = Color(0xFF38BDF8);
   static const Color cinemaCrimson = Color(0xFFF0526E);
   static const Color mangaRose = Color(0xFFF472B6);
 
+  static const List<String> _systemFontFallback = <String>[
+    '.SF Pro Text',
+    'SF Pro Text',
+    'PingFang SC',
+    'Hiragino Sans GB',
+    'Noto Sans CJK SC',
+    'Helvetica Neue',
+  ];
+
   static const List<GemiNekoMoodPreset> moodPresets = <GemiNekoMoodPreset>[
     GemiNekoMoodPreset(
+      id: 'mono',
+      name: '极简黑白',
+      seedColor: Color(0xFFF4F4F6),
+      secondaryGlow: Color(0xFF71717A),
+      tintedDarkCanvas: darkCanvas,
+      lightCanvas: lightCanvas,
+      ambientGlow: Color(0xFF27272A),
+      isMonochrome: true,
+    ),
+    GemiNekoMoodPreset(
       id: 'cyan',
-      name: '海盐青',
+      name: '冰川蓝',
       seedColor: Color(0xFF38BDF8),
       secondaryGlow: Color(0xFF6366F1),
-      tintedDarkCanvas: Color(0xFF0B0F17),
-      lightCanvas: Color(0xFFEFF4F9),
-      ambientGlow: Color(0xFF143C5A),
+      tintedDarkCanvas: darkCanvas,
+      lightCanvas: lightCanvas,
+      ambientGlow: Color(0xFF164E63),
     ),
     GemiNekoMoodPreset(
       id: 'crimson',
       name: '银幕红',
-      seedColor: Color(0xFFF0526E),
+      seedColor: Color(0xFFF43F5E),
       secondaryGlow: Color(0xFFA855F7),
-      tintedDarkCanvas: Color(0xFF130B0F),
-      lightCanvas: Color(0xFFF6F0F2),
+      tintedDarkCanvas: darkCanvas,
+      lightCanvas: lightCanvas,
       ambientGlow: Color(0xFF56162A),
     ),
     GemiNekoMoodPreset(
       id: 'violet',
-      name: '极光紫',
-      seedColor: Color(0xFFA78BFA),
+      name: '鸢尾紫',
+      seedColor: Color(0xFF8B5CF6),
       secondaryGlow: Color(0xFF38BDF8),
-      tintedDarkCanvas: Color(0xFF0E0C18),
-      lightCanvas: Color(0xFFF2F0F8),
-      ambientGlow: Color(0xFF3A2468),
+      tintedDarkCanvas: darkCanvas,
+      lightCanvas: lightCanvas,
+      ambientGlow: Color(0xFF3B226B),
     ),
     GemiNekoMoodPreset(
       id: 'emerald',
-      name: '森雾绿',
-      seedColor: Color(0xFF34D399),
+      name: '松柏绿',
+      seedColor: Color(0xFF10B981),
       secondaryGlow: Color(0xFF22D3EE),
-      tintedDarkCanvas: Color(0xFF091310),
-      lightCanvas: Color(0xFFEEF5F2),
+      tintedDarkCanvas: darkCanvas,
+      lightCanvas: lightCanvas,
       ambientGlow: Color(0xFF104939),
     ),
     GemiNekoMoodPreset(
       id: 'amber',
       name: '胶片琥',
-      seedColor: Color(0xFFF2AA3A),
+      seedColor: Color(0xFFF59E0B),
       secondaryGlow: Color(0xFFFB7185),
-      tintedDarkCanvas: Color(0xFF140F09),
-      lightCanvas: Color(0xFFF6F1EA),
+      tintedDarkCanvas: darkCanvas,
+      lightCanvas: lightCanvas,
       ambientGlow: Color(0xFF52330D),
     ),
     GemiNekoMoodPreset(
       id: 'sakura',
-      name: '樱桃粉',
-      seedColor: Color(0xFFF472B6),
+      name: '樱绯粉',
+      seedColor: Color(0xFFEC4899),
       secondaryGlow: Color(0xFFA78BFA),
-      tintedDarkCanvas: Color(0xFF150D12),
-      lightCanvas: Color(0xFFF7EFF4),
+      tintedDarkCanvas: darkCanvas,
+      lightCanvas: lightCanvas,
       ambientGlow: Color(0xFF521C38),
     ),
     GemiNekoMoodPreset(
       id: 'lime',
-      name: '赛博柠',
-      seedColor: Color(0xFFA3E635),
+      name: '青柠',
+      seedColor: Color(0xFF84CC16),
       secondaryGlow: Color(0xFF2DD4BF),
-      tintedDarkCanvas: Color(0xFF0D120A),
-      lightCanvas: Color(0xFFF1F5EB),
+      tintedDarkCanvas: darkCanvas,
+      lightCanvas: lightCanvas,
       ambientGlow: Color(0xFF2E4410),
     ),
-    GemiNekoMoodPreset(
-      id: 'mono',
-      name: '极简银',
-      seedColor: Color(0xFFCBD5E1),
-      secondaryGlow: Color(0xFF64748B),
-      tintedDarkCanvas: Color(0xFF0C0D11),
-      lightCanvas: Color(0xFFEFF1F5),
-      ambientGlow: Color(0xFF2A3140),
-      isMonochrome: true,
-    ),
   ];
-
-  /// 为自定义主色推导和谐伴生光色（色相偏移 +38°，克制饱和度避免刺眼荧光）。
-  static Color companionGlow(Color primary) {
-    final HSLColor hsl = HSLColor.fromColor(primary);
-    if (hsl.saturation < 0.08) {
-      return HSLColor.fromAHSL(
-        1,
-        215,
-        0.22,
-        hsl.lightness.clamp(0.45, 0.62),
-      ).toColor();
-    }
-    final double shiftedHue = (hsl.hue + 38.0) % 360.0;
-    return HSLColor.fromAHSL(
-      1,
-      shiftedHue,
-      hsl.saturation.clamp(0.44, 0.78),
-      hsl.lightness.clamp(0.48, 0.66),
-    ).toColor();
-  }
-
-  /// 计算色球斜向双色渐变尾端色，同时确保选中勾选图标在渐变两端均满足 WCAG ≥ 4.5:1。
-  static Color swatchSecondaryColor(GemiNekoMoodPreset preset) {
-    final Color fg = contrastForeground(preset.seedColor);
-    for (final double blend in const <double>[0.32, 0.24, 0.16, 0.08]) {
-      final Color candidate =
-          Color.lerp(preset.seedColor, preset.secondaryGlow, blend) ??
-          preset.seedColor;
-      if (contrastRatio(candidate, fg) >= 4.5) {
-        return candidate;
-      }
-    }
-    return preset.seedColor;
-  }
 
   static GemiNekoMoodPreset presetById(String id) {
     for (final GemiNekoMoodPreset preset in moodPresets) {
@@ -473,7 +501,27 @@ class GemiNekoTheme {
     return moodPresets.first;
   }
 
-  /// sRGB Porter-Duff `srcOver` 精确合成（用于计算半透明卡片与氛围光叠层后的真实背景色）。
+  /// 为自定义主色推导和谐伴生光色（色相偏移 +38°，克制饱和度避免刺眼荧光）。
+  static Color companionGlow(Color primary) {
+    final HSLColor hsl = HSLColor.fromColor(primary);
+    if (hsl.saturation < 0.08) {
+      return HSLColor.fromAHSL(
+        1,
+        215,
+        0.16,
+        hsl.lightness.clamp(0.42, 0.58),
+      ).toColor();
+    }
+    final double shiftedHue = (hsl.hue + 38.0) % 360.0;
+    return HSLColor.fromAHSL(
+      1,
+      shiftedHue,
+      hsl.saturation.clamp(0.40, 0.72),
+      hsl.lightness.clamp(0.46, 0.62),
+    ).toColor();
+  }
+
+  /// sRGB Porter-Duff `srcOver` 精确合成（用于计算半透明叠层后的真实背景色）。
   static Color alphaComposite(Color foreground, Color background) {
     final double a = foreground.a;
     if (a >= 1.0) return foreground.withValues(alpha: 1.0);
@@ -487,47 +535,6 @@ class GemiNekoTheme {
     );
   }
 
-  /// 将用于背景光晕/光束的色彩收敛到安全亮度带：
-  /// - 暗色模式限制明度上限（≤ 0.44），防止高亮自定义色（如纯白）洗白阅读区；
-  /// - 浅色模式限制明度下限（≥ 0.56），防止纯黑自定义色在浅色纸面形成脏灰污斑。
-  static Color ambientTintColor(Color color, {required bool isDark}) {
-    final HSLColor hsl = HSLColor.fromColor(color.withValues(alpha: 1.0));
-    if (isDark) {
-      return hsl
-          .withSaturation(hsl.saturation.clamp(0.0, 0.80))
-          .withLightness(hsl.lightness.clamp(0.18, 0.44))
-          .toColor();
-    }
-    return hsl
-        .withSaturation(hsl.saturation.clamp(0.0, 0.72))
-        .withLightness(hsl.lightness.clamp(0.56, 0.78))
-        .toColor();
-  }
-
-  /// 计算非 OLED 画布在极光柔光与放映光束叠层下的最坏合成裸背景列表。
-  static List<Color> worstAmbientCanvases({
-    required Color canvas,
-    required Color primary,
-    required Color secondary,
-    required bool isDark,
-  }) {
-    final Color p = ambientTintColor(primary, isDark: isDark);
-    final Color s = ambientTintColor(secondary, isDark: isDark);
-    final Color beamPeak = alphaComposite(
-      p.withValues(alpha: isDark ? 0.15 : 0.12),
-      alphaComposite(p.withValues(alpha: isDark ? 0.13 : 0.11), canvas),
-    );
-    final Color auroraPrimaryPeak = alphaComposite(
-      p.withValues(alpha: isDark ? 0.22 : 0.15),
-      alphaComposite(s.withValues(alpha: isDark ? 0.08 : 0.05), canvas),
-    );
-    final Color auroraSecondaryPeak = alphaComposite(
-      s.withValues(alpha: isDark ? 0.20 : 0.14),
-      alphaComposite(p.withValues(alpha: isDark ? 0.06 : 0.04), canvas),
-    );
-    return <Color>[beamPeak, auroraPrimaryPeak, auroraSecondaryPeak];
-  }
-
   /// 计算两个颜色之间的 WCAG 2.1 对比度（1.0 ~ 21.0）。
   static double contrastRatio(Color a, Color b) {
     final double la = a.computeLuminance();
@@ -537,10 +544,9 @@ class GemiNekoTheme {
     return (lighter + 0.05) / (darker + 0.05);
   }
 
-  /// 计算高对比前景色：优先从深墨色与纯白中择优，遇到临界中灰时自动用纯黑兜底，
-  /// 数学上保证任意 24-bit 背景色均满足 WCAG ≥ 4.5:1。
+  /// 计算高对比前景色：优先从深曜石墨与纯白中择优，临界中灰自动用纯黑兜底，保证 ≥ 4.5:1。
   static Color contrastForeground(Color background) {
-    const Color darkInk = Color(0xFF0A0F18);
+    const Color darkInk = Color(0xFF09090B);
     const Color pureBlack = Color(0xFF000000);
     const Color white = Color(0xFFFFFFFF);
     final double darkContrast = contrastRatio(background, darkInk);
@@ -555,22 +561,24 @@ class GemiNekoTheme {
     return blackContrast >= whiteContrast ? pureBlack : white;
   }
 
-  /// 计算液态玻璃内透明选区透镜上的高亮主题前景色（图标与文字）：
-  /// 保持用户所选情绪色相，同时在暗色黑曜石玻璃透镜（最坏背景 `#383842`）与
-  /// 浅色水晶玻璃透镜（最坏背景 `#E0E3EB`）上均保证 WCAG ≥ 4.5:1 可读性。
+  /// 磨砂/液态玻璃选区透镜在极端背底（暗色下滚入纯白、浅色下滚入纯黑）时的保守最坏合成底色。
+  static const Color worstDarkGlassLensBg = Color(0xFF545458);
+  static const Color worstLightGlassLensBg = Color(0xFFCCCDD1);
+
+  /// 计算液态/磨砂玻璃透明选区透镜上的高亮主题前景色（在极端背底合成下仍满足 WCAG ≥ 4.5:1）。
   static Color glassActiveAccent(Color accent, {required bool isDark}) {
     final Color worstLensBg =
-        isDark ? const Color(0xFF383842) : const Color(0xFFE0E3EB);
+        isDark ? worstDarkGlassLensBg : worstLightGlassLensBg;
     if (contrastRatio(accent, worstLensBg) >= 4.5) {
       return accent;
     }
-    final Color target = isDark ? Colors.white : const Color(0xFF0A0F18);
+    final Color target = isDark ? Colors.white : const Color(0xFF09090B);
     double lo = 0.0;
     double hi = 1.0;
-    for (int i = 0; i < 12; i++) {
+    for (int i = 0; i < 14; i++) {
       final double mid = (lo + hi) * 0.5;
       final Color candidate = Color.lerp(accent, target, mid) ?? target;
-      if (contrastRatio(candidate, worstLensBg) >= 4.5) {
+      if (contrastRatio(candidate, worstLensBg) >= 4.55) {
         hi = mid;
       } else {
         lo = mid;
@@ -579,8 +587,7 @@ class GemiNekoTheme {
     return Color.lerp(accent, target, hi) ?? target;
   }
 
-  /// 计算液态玻璃选中胶囊顶端高光色：在保持前景色 ≥ 4.5:1 对比度前提下注入光泽，
-  /// 若提亮会破坏对比度（如临界中灰 `#767676` 配白字）则自动收敛至纯色保证可读性。
+  /// 计算液态玻璃选中胶囊顶端高光色，同时保证前景色对比度 ≥ 4.5:1。
   static Color liquidPillTopColor(Color accent, Color foreground) {
     for (final double blend in const <double>[0.14, 0.08, 0.04]) {
       final Color candidate = Color.lerp(accent, Colors.white, blend) ?? accent;
@@ -613,19 +620,80 @@ class GemiNekoTheme {
     );
   }
 
+  /// 构建与 [GemiNekoThemeConfig] 1:1 联动的 Forui 主题（含 Touch / Desktop 自适应密度与 Lucide 图标）。
+  static FThemeData buildForui(
+    GemiNekoThemeConfig config, {
+    GemiNekoChannel? activeChannel,
+    required bool touch,
+    Brightness platformBrightness = Brightness.dark,
+  }) {
+    final GemiNekoSurfaceMode resolvedMode = config.surfaceMode.resolve(
+      platformBrightness,
+    );
+    final ThemeData material = build(
+      config,
+      activeChannel: activeChannel,
+      platformBrightness: platformBrightness,
+    );
+    final GemiNekoSemanticColors gemi =
+        material.extension<GemiNekoSemanticColors>()!;
+    final bool isDark = resolvedMode.isDark;
+
+    final FColors colors = FColors(
+      brightness: isDark ? Brightness.dark : Brightness.light,
+      systemOverlayStyle: isDark
+          ? SystemUiOverlayStyle.light
+          : SystemUiOverlayStyle.dark,
+      barrier: isDark ? const Color(0x88000000) : const Color(0x3809090B),
+      background: gemi.canvas,
+      foreground: material.colorScheme.onSurface,
+      primary: gemi.controlAccent,
+      primaryForeground: contrastForeground(gemi.controlAccent),
+      secondary: gemi.subtleSurface,
+      secondaryForeground: material.colorScheme.onSurface,
+      muted: gemi.subtleSurface,
+      mutedForeground: gemi.mutedText,
+      destructive: material.colorScheme.error,
+      destructiveForeground: material.colorScheme.onError,
+      error: material.colorScheme.error,
+      errorForeground: material.colorScheme.onError,
+      card: gemi.elevatedSurface,
+      border: gemi.glassBorder,
+    );
+
+    return FThemeData(
+      debugLabel:
+          'GemiNeko ${resolvedMode.name} ${touch ? 'Touch' : 'Desktop'}',
+      colors: colors,
+      touch: touch,
+      icons: const FIcons.lucide(),
+    );
+  }
+
   static ThemeData build(
     GemiNekoThemeConfig config, {
     GemiNekoChannel? activeChannel,
+    Brightness platformBrightness = Brightness.dark,
   }) {
-    final bool isDark = config.surfaceMode.isDark;
-    final bool isOled = config.surfaceMode == GemiNekoSurfaceMode.oledBlack;
-    final Color seed = config.effectiveSeedColor(activeChannel: activeChannel);
-    final Color canvas =
-        config.effectiveCanvasColor(activeChannel: activeChannel);
+    final GemiNekoSurfaceMode resolvedMode = config.surfaceMode.resolve(
+      platformBrightness,
+    );
+    final bool isDark = resolvedMode.isDark;
+    final bool isOled = resolvedMode == GemiNekoSurfaceMode.oledBlack;
+    final Color seed = config.effectiveSeedColor(
+      activeChannel: activeChannel,
+      platformBrightness: platformBrightness,
+    );
+    final Color canvas = config.effectiveCanvasColor(
+      activeChannel: activeChannel,
+      platformBrightness: platformBrightness,
+    );
     final Color accentFg = contrastForeground(seed);
 
     final bool useNeutralScheme =
-        !config.followChannelAccent && !config.isCustomColor && config.preset.isMonochrome;
+        !config.followChannelAccent &&
+        !config.isCustomColor &&
+        config.preset.isMonochrome;
 
     final ColorScheme baseScheme = ColorScheme.fromSeed(
       seedColor: seed,
@@ -635,69 +703,51 @@ class GemiNekoTheme {
           : DynamicSchemeVariant.tonalSpot,
     );
 
+    // 4 层 Forui / Obsidian 极简中性表面阶梯（内容卡片保持锐利实色，绝不滥用模糊）。
     final Color elevatedSurface = isOled
-        ? const Color(0xFF11141B)
+        ? const Color(0xFF0D0D10)
         : isDark
-            ? Color.lerp(canvas, const Color(0xFFFFFFFF), 0.085)!
-            : const Color(0xFFFFFFFF);
+        ? const Color(0xFF121216)
+        : const Color(0xFFFFFFFF);
 
-    final Color surfaceTint = (isOled || config.reducedTransparency)
-        ? elevatedSurface
-        : isDark
-            ? elevatedSurface.withValues(alpha: 0.80)
-            : const Color(0xFFFFFFFF).withValues(alpha: 0.90);
+    final Color surfaceTint = elevatedSurface;
 
     final Color subtleSurface = isOled
-        ? const Color(0xFF161A23)
+        ? const Color(0xFF16161B)
         : isDark
-            ? const Color(0xFFFFFFFF).withValues(alpha: 0.075)
-            : const Color(0xFF0F172A).withValues(alpha: 0.055);
+        ? const Color(0xFF1C1C22)
+        : const Color(0xFFEAECEF);
 
-    final Color glassSurface = config.reducedTransparency
+    final Color glassSurface = config.reducedTransparency || isOled
         ? elevatedSurface
-        : isOled
-            ? const Color(0xFF10131C).withValues(alpha: 0.72)
-            : isDark
-                ? Color.lerp(canvas, const Color(0xFF1E293B), 0.56)!
-                    .withValues(alpha: 0.56)
-                : const Color(0xFFFFFFFF).withValues(alpha: 0.72);
+        : isDark
+        ? const Color(0xCC121318)
+        : const Color(0xCCFFFFFF);
 
+    // 发丝级微边框：暗色 white @ 8–10%、浅色 ink @ 7%，隐约立起层次而不抢视觉。
     final Color glassBorder = isDark
-        ? const Color(0xFFFFFFFF).withValues(alpha: isOled ? 0.16 : 0.18)
-        : const Color(0xFF0F172A).withValues(alpha: 0.10);
+        ? const Color(0xFFFFFFFF).withValues(alpha: isOled ? 0.10 : 0.08)
+        : const Color(0xFF09090B).withValues(alpha: 0.07);
 
     final Color glassHighlight = isDark
-        ? const Color(0xFFFFFFFF).withValues(alpha: 0.34)
-        : const Color(0xFFFFFFFF).withValues(alpha: 0.92);
+        ? const Color(0xFFFFFFFF).withValues(alpha: 0.28)
+        : const Color(0xFFFFFFFF).withValues(alpha: 0.94);
 
-    // 三级护眼文字阶梯：暗色柔白去刺眼、浅色墨灰增书刊层次。
+    // 四级护眼文字阶梯：暗色柔白去刺眼、浅色深墨增清晰度。
     final Color primaryInk =
-        isDark ? const Color(0xFFF1F5F9) : const Color(0xFF111827);
+        isDark ? const Color(0xFFF4F4F6) : const Color(0xFF111318);
     final Color baseMutedInk =
-        isDark ? const Color(0xFFA6B1C2) : const Color(0xFF4B5563);
+        isDark ? const Color(0xFFA1A1AA) : const Color(0xFF52525B);
     final Color secondaryGlow = config.effectiveSecondaryGlowColor(
       activeChannel: activeChannel,
     );
 
-    // 真实合成最坏表面集合：涵盖纯画布、不透明卡片、氛围背景高光区及半透明卡片叠层。
-    final List<Color> ambientPeaks = isOled
-        ? const <Color>[]
-        : worstAmbientCanvases(
-            canvas: canvas,
-            primary: seed,
-            secondary: secondaryGlow,
-            isDark: isDark,
-          );
-    final List<Color> cardSurfaces = <Color>[
-      elevatedSurface,
-      if (!isOled && !config.reducedTransparency)
-        for (final Color bg in <Color>[canvas, ...ambientPeaks])
-          alphaComposite(surfaceTint, bg),
-    ];
+    // 纯净中性画布校验集合：覆盖画布、实色卡片与次级控件表面，保证全部文字与强调色 WCAG ≥ 4.5:1。
+    final List<Color> cardSurfaces = <Color>[elevatedSurface];
     final List<Color> allTextSurfaces = <Color>[
       canvas,
-      ...ambientPeaks,
-      ...cardSurfaces,
+      elevatedSurface,
+      subtleSurface,
     ];
 
     bool meetsContrast(Color candidate, List<Color> surfaces, double minRatio) {
@@ -722,19 +772,18 @@ class GemiNekoTheme {
 
     final Color inactiveTrackRaw = isDark
         ? Colors.white.withValues(alpha: 0.14)
-        : const Color(0xFF0F172A).withValues(alpha: 0.12);
+        : const Color(0xFF09090B).withValues(alpha: 0.12);
     final List<Color> inactiveTrackSurfaces = <Color>[
       for (final Color card in cardSurfaces)
         alphaComposite(inactiveTrackRaw, card),
     ];
 
-    // Switch / Slider / 不透明侧栏选中指示器：对卡片 ≥ 4.5:1 且对未激活轨道 ≥ 3.0:1。
     final Color activeControlAccent = _resolveReadableAccent(
       seed: seed,
       schemePrimary: readableAccent,
       fallbackInk: primaryInk,
       passes: (Color c) =>
-          meetsContrast(c, cardSurfaces, 4.5) &&
+          meetsContrast(c, allTextSurfaces, 4.5) &&
           meetsContrast(c, inactiveTrackSurfaces, 3.0),
     );
     final Color activeControlFg = contrastForeground(activeControlAccent);
@@ -773,68 +822,110 @@ class GemiNekoTheme {
       readableAccent: readableAccent,
       controlAccent: activeControlAccent,
       accentForeground: accentFg,
-      accentSoft: seed.withValues(alpha: isDark ? 0.20 : 0.14),
+      accentSoft: seed.withValues(alpha: isDark ? 0.16 : 0.12),
       adShieldSuccess: adShieldSuccess,
       adFallbackWarn:
           isDark ? const Color(0xFFFBBF24) : const Color(0xFFB45309),
     );
 
+    // 克制的原生系统字阶：苹方 Medium(w500) 为 UI 主力、Semibold(w600) 分区、Bold(w700) 仅给主标题。
     final TextTheme baseText = (isDark ? ThemeData.dark() : ThemeData.light())
         .textTheme
         .apply(bodyColor: primaryInk, displayColor: primaryInk);
+    TextStyle? tune(
+      TextStyle? style, {
+      required double size,
+      required double height,
+      required FontWeight weight,
+      double? letterSpacing,
+      Color? color,
+      bool tabular = false,
+    }) {
+      return (style ?? const TextStyle()).copyWith(
+        fontSize: size,
+        height: height,
+        fontWeight: weight,
+        letterSpacing: letterSpacing,
+        color: color ?? primaryInk,
+        fontFamilyFallback: _systemFontFallback,
+        fontFeatures: tabular
+            ? const <FontFeature>[FontFeature.tabularFigures()]
+            : null,
+      );
+    }
+
     final TextTheme textTheme = baseText.copyWith(
-      headlineMedium: baseText.headlineMedium?.copyWith(
-        fontSize: 26,
-        height: 1.24,
-        fontWeight: FontWeight.w800,
+      headlineMedium: tune(
+        baseText.headlineMedium,
+        size: 26,
+        height: 1.22,
+        weight: FontWeight.w700,
         letterSpacing: -0.5,
       ),
-      headlineSmall: baseText.headlineSmall?.copyWith(
-        fontSize: 21,
-        height: 1.28,
-        fontWeight: FontWeight.w800,
-        letterSpacing: -0.3,
+      headlineSmall: tune(
+        baseText.headlineSmall,
+        size: 21,
+        height: 1.26,
+        weight: FontWeight.w600,
+        letterSpacing: -0.35,
       ),
-      titleLarge: baseText.titleLarge?.copyWith(
-        fontSize: 18,
-        height: 1.32,
-        fontWeight: FontWeight.w800,
-        letterSpacing: -0.2,
+      titleLarge: tune(
+        baseText.titleLarge,
+        size: 18,
+        height: 1.30,
+        weight: FontWeight.w600,
+        letterSpacing: -0.25,
       ),
-      titleMedium: baseText.titleMedium?.copyWith(
-        fontSize: 15.5,
-        height: 1.35,
-        fontWeight: FontWeight.w700,
+      titleMedium: tune(
+        baseText.titleMedium,
+        size: 15,
+        height: 1.36,
+        weight: FontWeight.w600,
         letterSpacing: -0.1,
       ),
-      titleSmall: baseText.titleSmall?.copyWith(
-        fontSize: 13.5,
+      titleSmall: tune(
+        baseText.titleSmall,
+        size: 13.5,
         height: 1.35,
-        fontWeight: FontWeight.w700,
+        weight: FontWeight.w500,
       ),
-      bodyLarge: baseText.bodyLarge?.copyWith(fontSize: 15, height: 1.5),
-      bodyMedium: baseText.bodyMedium?.copyWith(fontSize: 14, height: 1.48),
-      bodySmall: baseText.bodySmall?.copyWith(
-        fontSize: 12.5,
-        height: 1.4,
+      bodyLarge: tune(
+        baseText.bodyLarge,
+        size: 15,
+        height: 1.52,
+        weight: FontWeight.w400,
+      ),
+      bodyMedium: tune(
+        baseText.bodyMedium,
+        size: 14,
+        height: 1.50,
+        weight: FontWeight.w400,
+      ),
+      bodySmall: tune(
+        baseText.bodySmall,
+        size: 12,
+        height: 1.42,
+        weight: FontWeight.w400,
         color: mutedInk,
+        tabular: true,
       ),
-      labelLarge: baseText.labelLarge?.copyWith(
-        fontSize: 13.5,
-        fontWeight: FontWeight.w700,
+      labelLarge: tune(
+        baseText.labelLarge,
+        size: 13.5,
+        height: 1.25,
+        weight: FontWeight.w500,
       ),
-      labelMedium: baseText.labelMedium?.copyWith(
-        fontSize: 12,
-        fontWeight: FontWeight.w600,
+      labelMedium: tune(
+        baseText.labelMedium,
+        size: 12,
+        height: 1.25,
+        weight: FontWeight.w500,
       ),
     );
 
     final OutlineInputBorder restingInputBorder = OutlineInputBorder(
-      borderRadius: BorderRadius.circular(16),
-      borderSide: BorderSide(
-        color: glassBorder.withValues(alpha: isDark ? 0.62 : 0.80),
-        width: 0.9,
-      ),
+      borderRadius: BorderRadius.circular(10),
+      borderSide: BorderSide(color: glassBorder, width: 0.75),
     );
 
     return ThemeData(
@@ -843,6 +934,9 @@ class GemiNekoTheme {
       colorScheme: scheme,
       textTheme: textTheme,
       scaffoldBackgroundColor: canvas,
+      splashFactory:
+          isOled ? NoSplash.splashFactory : InkSparkle.splashFactory,
+      highlightColor: isOled ? Colors.transparent : null,
       appBarTheme: AppBarTheme(
         backgroundColor: Colors.transparent,
         surfaceTintColor: Colors.transparent,
@@ -850,47 +944,44 @@ class GemiNekoTheme {
         foregroundColor: primaryInk,
       ),
       dividerTheme: DividerThemeData(
-        color: glassBorder.withValues(alpha: 0.6),
-        thickness: 0.6,
+        color: glassBorder,
+        thickness: 0.5,
         space: 1,
       ),
       dialogTheme: DialogThemeData(
         backgroundColor: elevatedSurface,
         surfaceTintColor: Colors.transparent,
-        elevation: 10,
+        elevation: 14,
         shape: RoundedRectangleBorder(
-          borderRadius: BorderRadius.circular(24),
-          side: BorderSide(color: glassBorder.withValues(alpha: 0.78)),
+          borderRadius: BorderRadius.circular(16),
+          side: BorderSide(color: glassBorder, width: 0.75),
         ),
       ),
       bottomSheetTheme: BottomSheetThemeData(
         backgroundColor: elevatedSurface,
         surfaceTintColor: Colors.transparent,
         shape: const RoundedRectangleBorder(
-          borderRadius: BorderRadius.vertical(top: Radius.circular(28)),
+          borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
         ),
       ),
       chipTheme: ChipThemeData(
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
         side: WidgetStateBorderSide.resolveWith((Set<WidgetState> states) {
           if (states.contains(WidgetState.selected)) {
-            return BorderSide(color: readableAccent, width: 1.5);
+            return BorderSide(color: readableAccent, width: 1.25);
           }
-          return BorderSide(
-            color: glassBorder.withValues(alpha: isDark ? 0.65 : 0.85),
-            width: 0.8,
-          );
+          return BorderSide(color: glassBorder, width: 0.6);
         }),
         backgroundColor: subtleSurface,
-        selectedColor: readableAccent.withValues(alpha: isDark ? 0.24 : 0.16),
+        selectedColor: readableAccent.withValues(alpha: isDark ? 0.18 : 0.12),
         secondarySelectedColor: readableAccent.withValues(
-          alpha: isDark ? 0.24 : 0.16,
+          alpha: isDark ? 0.18 : 0.12,
         ),
         checkmarkColor: readableAccent,
         labelStyle: textTheme.labelMedium,
         secondaryLabelStyle: textTheme.labelMedium?.copyWith(
           color: primaryInk,
-          fontWeight: FontWeight.w800,
+          fontWeight: FontWeight.w600,
         ),
       ),
       switchTheme: SwitchThemeData(
@@ -901,7 +992,7 @@ class GemiNekoTheme {
           if (states.contains(WidgetState.selected)) {
             return activeControlFg;
           }
-          return isDark ? const Color(0xFFCBD5E1) : const Color(0xFF64748B);
+          return isDark ? const Color(0xFFD4D4D8) : const Color(0xFF71717A);
         }),
         trackColor: WidgetStateProperty.resolveWith<Color?>((states) {
           if (states.contains(WidgetState.disabled)) {
@@ -916,50 +1007,59 @@ class GemiNekoTheme {
           if (states.contains(WidgetState.selected)) {
             return Colors.transparent;
           }
-          return glassBorder.withValues(alpha: isDark ? 0.8 : 0.95);
+          return glassBorder;
         }),
+        trackOutlineWidth: const WidgetStatePropertyAll<double>(0.75),
       ),
       sliderTheme: SliderThemeData(
         activeTrackColor: activeControlAccent,
         inactiveTrackColor: inactiveTrackRaw,
         thumbColor: activeControlAccent,
-        overlayColor: activeControlAccent.withValues(alpha: 0.16),
-        trackHeight: 4,
+        overlayColor: activeControlAccent.withValues(alpha: 0.14),
+        trackHeight: 3.5,
       ),
       textButtonTheme: TextButtonThemeData(
-        style: TextButton.styleFrom(foregroundColor: readableAccent),
+        style: TextButton.styleFrom(
+          foregroundColor: readableAccent,
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(10),
+          ),
+        ),
       ),
       outlinedButtonTheme: OutlinedButtonThemeData(
         style: OutlinedButton.styleFrom(
           foregroundColor: readableAccent,
-          side: BorderSide(color: glassBorder.withValues(alpha: 0.92)),
+          side: BorderSide(color: glassBorder, width: 0.8),
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(10),
+          ),
         ),
       ),
       textSelectionTheme: TextSelectionThemeData(
         cursorColor: readableAccent,
         selectionHandleColor: readableAccent,
-        selectionColor: readableAccent.withValues(alpha: 0.24),
+        selectionColor: readableAccent.withValues(alpha: 0.22),
       ),
       inputDecorationTheme: InputDecorationTheme(
         filled: true,
         fillColor: subtleSurface,
         contentPadding: const EdgeInsets.symmetric(
-          horizontal: 14,
-          vertical: 12,
+          horizontal: 12,
+          vertical: 11,
         ),
         border: restingInputBorder,
         enabledBorder: restingInputBorder,
         focusedBorder: OutlineInputBorder(
-          borderRadius: BorderRadius.circular(16),
-          borderSide: BorderSide(color: readableAccent, width: 1.6),
+          borderRadius: BorderRadius.circular(10),
+          borderSide: BorderSide(color: readableAccent, width: 1.4),
         ),
         errorBorder: OutlineInputBorder(
-          borderRadius: BorderRadius.circular(16),
-          borderSide: BorderSide(color: scheme.error, width: 1.2),
+          borderRadius: BorderRadius.circular(10),
+          borderSide: BorderSide(color: scheme.error, width: 1.1),
         ),
         focusedErrorBorder: OutlineInputBorder(
-          borderRadius: BorderRadius.circular(16),
-          borderSide: BorderSide(color: scheme.error, width: 1.6),
+          borderRadius: BorderRadius.circular(10),
+          borderSide: BorderSide(color: scheme.error, width: 1.4),
         ),
         floatingLabelStyle: TextStyle(color: readableAccent),
       ),
@@ -968,8 +1068,8 @@ class GemiNekoTheme {
         color: elevatedSurface,
         margin: EdgeInsets.zero,
         shape: RoundedRectangleBorder(
-          borderRadius: BorderRadius.circular(20),
-          side: BorderSide(color: glassBorder.withValues(alpha: 0.78)),
+          borderRadius: BorderRadius.circular(14),
+          side: BorderSide(color: glassBorder, width: 0.6),
         ),
       ),
       filledButtonTheme: FilledButtonThemeData(
@@ -977,10 +1077,10 @@ class GemiNekoTheme {
           backgroundColor: seed,
           foregroundColor: accentFg,
           side: !isDark && contrastRatio(seed, canvas) < 2.2
-              ? BorderSide(color: glassBorder, width: 1.2)
+              ? BorderSide(color: glassBorder, width: 0.9)
               : BorderSide.none,
           shape: RoundedRectangleBorder(
-            borderRadius: BorderRadius.circular(24),
+            borderRadius: BorderRadius.circular(10),
           ),
         ),
       ),

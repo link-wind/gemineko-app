@@ -221,7 +221,9 @@ class _MangaDiscoverSectionState extends ConsumerState<MangaDiscoverSection> {
                           children: [
                             Expanded(
                               child: Text(
-                                '当前漫画源未配置热门流，使用右上角搜索即可全源搜漫。',
+                                MediaQuery.sizeOf(context).width >= 840
+                                    ? '当前漫画源未配置热门流，使用左侧搜索或 ⌘K 即可全源搜漫。'
+                                    : '当前漫画源未配置热门流，使用右上角搜索即可全源搜漫。',
                                 style: text.bodySmall,
                               ),
                             ),
@@ -263,11 +265,15 @@ class _MangaDiscoverSectionState extends ConsumerState<MangaDiscoverSection> {
                 ),
               ],
               data: (List<MangaSummary> items) => items.isEmpty
-                  ? const <Widget>[
+                  ? <Widget>[
                       SliverPadding(
-                        padding: EdgeInsets.symmetric(horizontal: 16),
+                        padding: const EdgeInsets.symmetric(horizontal: 16),
                         sliver: SliverToBoxAdapter(
-                          child: Text('当前漫画源暂无热门列表，可点击右上角搜索查找漫画。'),
+                          child: Text(
+                            MediaQuery.sizeOf(context).width >= 840
+                                ? '当前漫画源暂无热门列表，可使用左侧搜索或 ⌘K 查找漫画。'
+                                : '当前漫画源暂无热门列表，可点击右上角搜索查找漫画。',
+                          ),
                         ),
                       ),
                     ]

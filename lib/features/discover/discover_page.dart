@@ -122,9 +122,11 @@ class DiscoverPage extends ConsumerWidget {
           );
           final List<Widget> trailing = [
             if (enabled.isNotEmpty && enabled.every((s) => s.site.isKazumi))
-              const SliverPadding(
-                padding: EdgeInsets.all(16),
-                sliver: SliverToBoxAdapter(child: Text('请使用右上角搜索查找番剧')),
+              SliverPadding(
+                padding: const EdgeInsets.all(16),
+                sliver: SliverToBoxAdapter(
+                  child: Text(wide ? '请使用左侧搜索或 ⌘K 查找番剧' : '请使用右上角搜索查找番剧'),
+                ),
               )
             else if (enabled.isNotEmpty)
               ..._buildLatestSlivers(context, ref, channel, bottom, showTmdb)
