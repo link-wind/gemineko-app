@@ -5832,5 +5832,148 @@ void main() {
         expect(tester.takeException(), isNull);
       },
     );
+
+    testWidgets(
+      '条漫与翻页模式鼠标滚轮（含切下一话后反向滚轮）绝不误放大，且条漫启用无缝缓存与大缓冲',
+      (WidgetTester tester) async {
+        final AppDatabase db = AppDatabase.memory();
+        addTearDown(db.close);
+        final ParsedSourceSite mangaSite = _mangaSite();
+        final MangaSourceRule rule = mangaSite.mangaRule;
+        final MangaDetail detail = MangaDetail(
+          sourceKey: mangaSite.sourceKey,
+          sourceName: mangaSite.name,
+          mangaId: 'wheel-1',
+          title: '滚轮防误放测试',
+          coverUrl: '',
+          chapters: const <MangaChapter>[
+            MangaChapter(
+              ordinal: 1,
+              title: '第 1 话',
+              url: 'https://comic.example.test/comic/wheel-1/ch-1',
+            ),
+            MangaChapter(
+              ordinal: 2,
+              title: '第 2 话',
+              url: 'https://comic.example.test/comic/wheel-1/ch-2',
+            ),
+          ],
+        );
+
+        final Dio dio = mockDio((RequestOptions r) {
+          if (r.uri.path == '/comic/wheel-1/ch-1') {
+            return jsonBody(<String, Object>{
+              'pages': <Map<String, String>>[
+                <String, String>{'url': 'https://comic.example.test/p1.png'},
+                <String, String>{'url': 'https://comic.example.test/p2.png'},
+              ],
+            });
+          }
+          if (r.uri.path == '/comic/wheel-1/ch-2') {
+            return jsonBody(<String, Object>{
+              'pages': <Map<String, String>>[
+                <String, String>{'url': 'https://comic.example.test/p3.png'},
+                <String, String>{'url': 'https://comic.example.test/p4.png'},
+              ],
+            });
+          }
+          if (r.uri.path.endsWith('.png')) {
+            return ResponseBody.fromBytes(
+              png1x1,
+              200,
+              headers: <String, List<String>>{
+                Headers.contentTypeHeader: <String>['image/png'],
+              },
+            );
+          }
+          return ResponseBody.fromString('', 404);
+        });
+
+        tester.view.physicalSize = const Size(1280, 800);
+        tester.view.devicePixelRatio = 1;
+        addTearDown(tester.view.reset);
+
+        await tester.pumpWidget(
+          ProviderScope(
+            overrides: [
+              appDatabaseProvider.overrideWithValue(db),
+              macCmsClientProvider.overrideWithValue(MacCmsClient(dio: dio)),
+              metadataDioProvider.overrideWithValue(dio),
+            ],
+            child: MaterialApp(
+              theme: GemiNekoTheme.build(const GemiNekoThemeConfig()),
+              builder: (BuildContext ctx, Widget? child) => FTheme(
+                data: GemiNekoTheme.buildForui(
+                  const GemiNekoThemeConfig(),
+                  touch: false,
+                ),
+                child: child!,
+              ),
+              home: MangaReaderPage(
+                args: MangaReaderLaunchArgs(detail: detail, rule: rule),
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        double scale() => tester
+            .widget<InteractiveViewer>(find.byType(InteractiveViewer).first)
+            .transformationController!
+            .value
+            .getMaxScaleOnAxis();
+
+        final TestPointer mouse = TestPointer(1, PointerDeviceKind.mouse);
+        Future<void> wheel(Offset at, double dy) async {
+          await tester.sendEventToBinding(mouse.hover(at));
+          await tester.sendEventToBinding(mouse.scroll(Offset(0, dy)));
+          await tester.pumpAndSettle();
+        }
+
+        // 1. 条漫模式具备大预渲染缓冲，且向下/向上鼠标滚轮（无论中间还是侧边空白）绝不放大
+        final ListView listView = tester.widget<ListView>(
+          find.byType(ListView).first,
+        );
+        expect(
+          listView.scrollCacheExtent,
+          const ScrollCacheExtent.pixels(2000.0),
+        );
+        await wheel(const Offset(640, 400), 240);
+        expect(scale(), 1.0);
+        await wheel(const Offset(40, 400), -240);
+        expect(scale(), 1.0);
+        await wheel(const Offset(640, 400), -300);
+        expect(scale(), 1.0);
+        expect(find.text('缩放归位'), findsNothing);
+
+        // 2. 滚到底部点击「进入下一话」后立即反向/正向滚轮，绝不触发缩放
+        await tester.scrollUntilVisible(
+          find.text('进入下一话'),
+          400,
+          scrollable: find.byType(Scrollable).first,
+        );
+        await tester.pumpAndSettle();
+        await tap(tester, find.text('进入下一话'));
+        expect(find.textContaining('第 2 话'), findsWidgets);
+        await wheel(const Offset(640, 400), -240);
+        await wheel(const Offset(640, 400), 240);
+        await wheel(const Offset(40, 400), -360);
+        expect(scale(), 1.0);
+        expect(find.text('缩放归位'), findsNothing);
+
+        // 3. 切到单页模式：鼠标向上滚轮翻页也不得触发放大
+        await tap(tester, find.text('模式'));
+        await tap(tester, find.text('左到右（国漫/美漫）'));
+        await tap(tester, find.text('单页翻页'));
+        await tap(tester, find.text('完成'));
+        await wheel(const Offset(40, 400), 120);
+        expect(scale(), 1.0);
+        await tester.pump(const Duration(milliseconds: 200));
+        await wheel(const Offset(640, 400), -120);
+        expect(scale(), 1.0);
+        expect(find.text('缩放归位'), findsNothing);
+        expect(tester.takeException(), isNull);
+      },
+    );
   });
 }

@@ -181,6 +181,7 @@ class _MangaReaderPageState extends ConsumerState<_ReadingSession> {
   List<MangaPageImage> _pages = const <MangaPageImage>[];
   CancelToken? _token;
   final Map<int, int> _retrySeeds = <int, int>{};
+  final Map<String, double> _pageAspectRatios = <String, double>{};
   final Set<String> _precachedKeys = <String>{};
   DateTime _lastWheelAt = DateTime.fromMillisecondsSinceEpoch(0);
   bool _preferredRtl = true;
@@ -401,9 +402,13 @@ class _MangaReaderPageState extends ConsumerState<_ReadingSession> {
       _error = null;
       _pages = const <MangaPageImage>[];
       _retrySeeds.clear();
+      _pageAspectRatios.clear();
       _precachedKeys.clear();
     });
     _webtoonTransform.value = Matrix4.identity();
+    if (_webtoonZoomed) {
+      _webtoonZoomed = false;
+    }
     try {
       if (!forceRefresh && _prefetchIndex == chapterIndex) {
         await _prefetch;
@@ -1153,6 +1158,7 @@ class _MangaReaderPageState extends ConsumerState<_ReadingSession> {
   Widget _buildReaderBody(BuildContext context, MangaReadingMode mode) {
     if (mode.isWebtoon) {
       final bool hasFooter = !_isDemo;
+      final double viewportHeight = MediaQuery.sizeOf(context).height;
       return GestureDetector(
         key: const Key('manga-reader-stage'),
         behavior: HitTestBehavior.translucent,
@@ -1160,36 +1166,34 @@ class _MangaReaderPageState extends ConsumerState<_ReadingSession> {
         onDoubleTapDown: (TapDownDetails d) =>
             _lastWebtoonDoubleTap = d.localPosition,
         onDoubleTap: _toggleWebtoonDoubleTapZoom,
-        child: InteractiveViewer(
+        child: _PinchOnlyZoomViewer(
           transformationController: _webtoonTransform,
           minScale: 1.0,
           maxScale: 3.0,
           panEnabled: _webtoonZoomed,
-          child: Listener(
-            // 抢占未被 ListView 消费的鼠标滚轮事件，避免 InteractiveViewer 误触发缩放。
-            onPointerSignal: (PointerSignalEvent event) {
-              if (event is PointerScrollEvent) {
-                GestureBinding.instance.pointerSignalResolver.register(
-                  event,
-                  (_) {},
-                );
-              }
-            },
+          child: ScrollConfiguration(
+            behavior: _scrollBehavior,
             child: ListView.builder(
+              key: ValueKey<String>('manga-webtoon-$_chapterIndex-$_totalPages'),
               controller: _webtoonController,
               physics: _webtoonZoomed
                   ? const NeverScrollableScrollPhysics()
                   : null,
+              scrollCacheExtent: ScrollCacheExtent.pixels(
+                math.max(1600.0, viewportHeight * 2.5),
+              ),
               padding: const EdgeInsets.symmetric(vertical: 72),
               itemCount: _totalPages + (hasFooter ? 1 : 0),
               itemBuilder: (context, index) {
                 if (hasFooter && index == _totalPages) {
                   return _buildWebtoonEndCard();
                 }
-                return Center(
-                  child: ConstrainedBox(
-                    constraints: const BoxConstraints(maxWidth: 880),
-                    child: _buildPageTile(index, fitWidth: true),
+                return RepaintBoundary(
+                  child: Center(
+                    child: ConstrainedBox(
+                      constraints: const BoxConstraints(maxWidth: 880),
+                      child: _buildPageTile(index, fitWidth: true),
+                    ),
                   ),
                 );
               },
@@ -1432,16 +1436,40 @@ class _MangaReaderPageState extends ConsumerState<_ReadingSession> {
     final String proxyTag = page.useProxy && prefs.proxySplitEnabled
         ? 'manga-proxy-${prefs.metadataProxyUrl}-$seed'
         : 'manga-$seed';
+    final String ratioKey = '$_chapterIndex:$index:${page.url}';
+    final ImageProvider provider = DioNetworkImage(
+      page.url,
+      dio: dio,
+      proxyKey: proxyTag,
+      headers: page.headers,
+    );
+    if (fitWidth) {
+      return _WebtoonPageImage(
+        key: ValueKey<String>('manga-page-${page.url}-$seed'),
+        provider: provider,
+        pageIndex: index,
+        ink: _ink,
+        cachedAspectRatio: _pageAspectRatios[ratioKey],
+        onAspectRatioResolved: (double ratio) {
+          _pageAspectRatios[ratioKey] = ratio;
+        },
+        onRetryPage: () => setState(() => _retrySeeds[index] = seed + 1),
+        onRefreshChapter: _isDemo
+            ? null
+            : () => _loadChapter(
+                _chapterIndex,
+                initialPage: index,
+                forceRefresh: true,
+              ),
+      );
+    }
     return Image(
       key: ValueKey<String>('manga-page-${page.url}-$seed'),
-      image: DioNetworkImage(
-        page.url,
-        dio: dio,
-        proxyKey: proxyTag,
-        headers: page.headers,
-      ),
+      image: provider,
       alignment: alignment,
-      fit: fitWidth ? BoxFit.fitWidth : BoxFit.contain,
+      fit: BoxFit.contain,
+      gaplessPlayback: true,
+      filterQuality: FilterQuality.medium,
       loadingBuilder: (context, child, progress) {
         if (progress == null) return child;
         return SizedBox(
@@ -1836,24 +1864,302 @@ class _ZoomableSpreadState extends State<_ZoomableSpread>
       onDoubleTapDown: (TapDownDetails d) =>
           _doubleTapPosition = d.localPosition,
       onDoubleTap: _handleDoubleTap,
-      child: InteractiveViewer(
+      child: _PinchOnlyZoomViewer(
         transformationController: _controller,
         minScale: 1.0,
         maxScale: 3.0,
         panEnabled: _zoomed,
-        child: Listener(
-          // 拦截普通鼠标滚轮缩放，保持滚轮归外层翻页、双指/双击/快捷键负责缩放。
-          onPointerSignal: (PointerSignalEvent event) {
-            if (event is PointerScrollEvent) {
-              GestureBinding.instance.pointerSignalResolver.register(
-                event,
-                (_) {},
-              );
-            }
-          },
-          child: widget.child,
-        ),
+        child: widget.child,
       ),
+    );
+  }
+}
+
+/// 仅响应多指捏合与触控板捏合的缩放容器，彻底屏蔽鼠标滚轮触发 InteractiveViewer 误缩放，
+/// 同时在未缩放/未捏合时不与内层条漫 ListView 争夺单指滚动手势，避免滑动卡顿与撕裂。
+class _PinchOnlyZoomViewer extends StatefulWidget {
+  const _PinchOnlyZoomViewer({
+    required this.transformationController,
+    required this.minScale,
+    required this.maxScale,
+    required this.panEnabled,
+    required this.child,
+  });
+
+  final TransformationController transformationController;
+  final double minScale;
+  final double maxScale;
+  final bool panEnabled;
+  final Widget child;
+
+  @override
+  State<_PinchOnlyZoomViewer> createState() => _PinchOnlyZoomViewerState();
+}
+
+class _PinchOnlyZoomViewerState extends State<_PinchOnlyZoomViewer> {
+  final Set<int> _touchPointers = <int>{};
+  double _trackpadBaseScale = 1.0;
+  bool _trackpadPinching = false;
+
+  bool get _touchPinchActive => _touchPointers.length >= 2;
+
+  bool _isTouchPointer(PointerEvent event) =>
+      event.kind == PointerDeviceKind.touch ||
+      event.kind == PointerDeviceKind.stylus ||
+      event.kind == PointerDeviceKind.invertedStylus;
+
+  void _onPointerDown(PointerDownEvent event) {
+    if (!_isTouchPointer(event)) return;
+    final bool wasPinch = _touchPinchActive;
+    _touchPointers.add(event.pointer);
+    if (_touchPinchActive != wasPinch && mounted) {
+      setState(() {});
+    }
+  }
+
+  void _onPointerEnd(PointerEvent event) {
+    if (_touchPointers.isEmpty) return;
+    final bool wasPinch = _touchPinchActive;
+    _touchPointers.remove(event.pointer);
+    if (_touchPinchActive != wasPinch && mounted) {
+      setState(() {});
+    }
+  }
+
+  void _onTrackpadStart(PointerPanZoomStartEvent event) {
+    _trackpadBaseScale = widget.transformationController.value
+        .getMaxScaleOnAxis();
+    _trackpadPinching = false;
+  }
+
+  void _onTrackpadUpdate(PointerPanZoomUpdateEvent event) {
+    // 仅响应真实双指捏合（scale 偏离 1.0）；双指滚动画布交给内层 ListView 处理。
+    if (!_trackpadPinching && (event.scale - 1.0).abs() < 0.02) {
+      return;
+    }
+    _trackpadPinching = true;
+    final Size? viewport = context.size;
+    if (viewport == null || viewport.isEmpty) return;
+    final double targetScale = (_trackpadBaseScale * event.scale).clamp(
+      widget.minScale,
+      widget.maxScale,
+    );
+    final Offset focal = event.localPosition;
+    final Offset sceneFocal = widget.transformationController.toScene(focal);
+    final Offset origin = focal - sceneFocal * targetScale;
+    widget.transformationController.value = Matrix4.identity()
+      ..translateByDouble(
+        origin.dx.clamp(viewport.width * (1 - targetScale), 0.0),
+        origin.dy.clamp(viewport.height * (1 - targetScale), 0.0),
+        0,
+        1,
+      )
+      ..scaleByDouble(targetScale, targetScale, 1, 1);
+  }
+
+  void _onTrackpadEnd(PointerPanZoomEndEvent event) {
+    _trackpadPinching = false;
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Listener(
+      behavior: HitTestBehavior.translucent,
+      onPointerDown: _onPointerDown,
+      onPointerUp: _onPointerEnd,
+      onPointerCancel: _onPointerEnd,
+      onPointerPanZoomStart: _onTrackpadStart,
+      onPointerPanZoomUpdate: _onTrackpadUpdate,
+      onPointerPanZoomEnd: _onTrackpadEnd,
+      child: InteractiveViewer(
+        transformationController: widget.transformationController,
+        minScale: widget.minScale,
+        maxScale: widget.maxScale,
+        panEnabled: widget.panEnabled,
+        scaleEnabled: _touchPinchActive,
+        trackpadScrollCausesScale: false,
+        child: widget.child,
+      ),
+    );
+  }
+}
+
+/// 条漫单页图片：记录并复用真实宽高比 + 物理像素高度对齐 + 无缝切换，
+/// 防止滚出回收再回滑时高度跳变或亚像素接缝造成撕裂与闪烁。
+class _WebtoonPageImage extends StatefulWidget {
+  const _WebtoonPageImage({
+    super.key,
+    required this.provider,
+    required this.pageIndex,
+    required this.ink,
+    required this.cachedAspectRatio,
+    required this.onAspectRatioResolved,
+    required this.onRetryPage,
+    required this.onRefreshChapter,
+  });
+
+  final ImageProvider provider;
+  final int pageIndex;
+  final Color ink;
+  final double? cachedAspectRatio;
+  final ValueChanged<double> onAspectRatioResolved;
+  final VoidCallback onRetryPage;
+  final VoidCallback? onRefreshChapter;
+
+  @override
+  State<_WebtoonPageImage> createState() => _WebtoonPageImageState();
+}
+
+class _WebtoonPageImageState extends State<_WebtoonPageImage> {
+  ImageStream? _stream;
+  ImageStreamListener? _listener;
+  double? _aspectRatio;
+
+  @override
+  void initState() {
+    super.initState();
+    _aspectRatio = widget.cachedAspectRatio;
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    _resolveDimensions();
+  }
+
+  @override
+  void didUpdateWidget(covariant _WebtoonPageImage oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.provider != widget.provider) {
+      _aspectRatio = widget.cachedAspectRatio;
+      _resolveDimensions();
+    } else if (_aspectRatio == null && widget.cachedAspectRatio != null) {
+      _aspectRatio = widget.cachedAspectRatio;
+    }
+  }
+
+  void _resolveDimensions() {
+    final ImageStream nextStream = widget.provider.resolve(
+      createLocalImageConfiguration(context),
+    );
+    if (nextStream.key == _stream?.key) return;
+    _detachStream();
+    _stream = nextStream;
+    _listener = ImageStreamListener((ImageInfo info, bool synchronousCall) {
+      final int w = info.image.width;
+      final int h = info.image.height;
+      if (w <= 0 || h <= 0) return;
+      final double ratio = w / h;
+      widget.onAspectRatioResolved(ratio);
+      if (!mounted) return;
+      if (_aspectRatio == null || (_aspectRatio! - ratio).abs() > 0.002) {
+        if (synchronousCall) {
+          _aspectRatio = ratio;
+        } else {
+          setState(() => _aspectRatio = ratio);
+        }
+      }
+    }, onError: (Object _, StackTrace? _) {});
+    nextStream.addListener(_listener!);
+  }
+
+  void _detachStream() {
+    if (_stream != null && _listener != null) {
+      _stream!.removeListener(_listener!);
+    }
+    _stream = null;
+    _listener = null;
+  }
+
+  @override
+  void dispose() {
+    _detachStream();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final double dpr = MediaQuery.devicePixelRatioOf(context);
+    return LayoutBuilder(
+      builder: (BuildContext context, BoxConstraints constraints) {
+        final double width = constraints.maxWidth.isFinite
+            ? constraints.maxWidth
+            : MediaQuery.sizeOf(context).width;
+        final double? ratio = _aspectRatio ?? widget.cachedAspectRatio;
+        final double? alignedHeight = ratio == null || ratio <= 0
+            ? null
+            : ((width / ratio) * dpr).round() / dpr;
+        final double placeholderHeight =
+            alignedHeight ??
+            ((width * 1.35).clamp(320.0, 960.0) * dpr).round() / dpr;
+
+        return Image(
+          image: widget.provider,
+          width: width,
+          height: alignedHeight,
+          alignment: Alignment.topCenter,
+          fit: alignedHeight != null ? BoxFit.fill : BoxFit.fitWidth,
+          gaplessPlayback: true,
+          filterQuality: FilterQuality.medium,
+          loadingBuilder: (context, child, progress) {
+            if (progress == null) return child;
+            return SizedBox(
+              width: width,
+              height: placeholderHeight,
+              child: Center(
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    CircularProgressIndicator(color: widget.ink),
+                    const SizedBox(height: 8),
+                    Text(
+                      '第 ${widget.pageIndex + 1} 页加载中',
+                      style: TextStyle(color: widget.ink),
+                    ),
+                  ],
+                ),
+              ),
+            );
+          },
+          errorBuilder: (context, _, _) => SizedBox(
+            width: width,
+            height: 260,
+            child: Center(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Text(
+                    '第 ${widget.pageIndex + 1} 页图片加载失败',
+                    style: TextStyle(color: widget.ink),
+                  ),
+                  const SizedBox(height: 8),
+                  Wrap(
+                    spacing: 8,
+                    alignment: WrapAlignment.center,
+                    children: [
+                      OutlinedButton(
+                        style: OutlinedButton.styleFrom(
+                          foregroundColor: widget.ink,
+                        ),
+                        onPressed: widget.onRetryPage,
+                        child: const Text('重试本页'),
+                      ),
+                      if (widget.onRefreshChapter != null)
+                        TextButton(
+                          style: TextButton.styleFrom(
+                            foregroundColor: widget.ink,
+                          ),
+                          onPressed: widget.onRefreshChapter,
+                          child: const Text('刷新本话'),
+                        ),
+                    ],
+                  ),
+                ],
+              ),
+            ),
+          ),
+        );
+      },
     );
   }
 }
