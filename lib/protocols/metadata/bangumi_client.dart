@@ -42,9 +42,59 @@ class BangumiCatalogPage {
 typedef AnimeCalendar = Map<int, List<BangumiAnimeItem>>;
 
 class BangumiClient {
-  BangumiClient({required this.dio, this.baseUrl = 'https://api.bgm.tv'});
+  BangumiClient({
+    required this.dio,
+    String baseUrl = defaultApiBaseUrl,
+    String mirrorBaseUrl = '',
+  }) : baseUrl = _stripTrailingSlash(baseUrl),
+       mirrorBaseUrl = _stripTrailingSlash(mirrorBaseUrl);
+
+  static const String defaultApiBaseUrl = 'https://api.bgm.tv';
+
   final Dio dio;
   final String baseUrl;
+  final String mirrorBaseUrl;
+
+  static String _stripTrailingSlash(String raw) =>
+      raw.trim().replaceFirst(RegExp(r'/+$'), '');
+
+  /// 校验并规范化用户自配的 Bangumi 镜像反代基地址（留空表示使用官方地址）。
+  /// 仅允许无内嵌凭据、无查询串、无 fragment 的标准 HTTP(S) 基地址。
+  static String normalizeMirrorBaseUrl(String? rawInput) {
+    final String raw = rawInput?.trim() ?? '';
+    if (raw.isEmpty) return '';
+    if (RegExp(r'[\s\\\x00-\x1f\x7f]').hasMatch(raw)) {
+      throw const FormatException(
+        '镜像地址不能包含空白或控制字符（示例：https://bgm.example.com）',
+      );
+    }
+    final Uri? uri = Uri.tryParse(raw);
+    if (uri == null ||
+        !const <String>{'http', 'https'}.contains(uri.scheme.toLowerCase()) ||
+        uri.host.isEmpty ||
+        uri.userInfo.isNotEmpty ||
+        uri.authority.contains('@') ||
+        uri.hasQuery ||
+        uri.hasFragment ||
+        uri.port < 1 ||
+        uri.port > 65535) {
+      throw const FormatException(
+        '请输入合法的 HTTP(S) 镜像基地址（示例：https://bgm.example.com），不能含凭据或查询参数',
+      );
+    }
+    final String scheme = uri.scheme.toLowerCase();
+    final bool isDefaultPort =
+        (scheme == 'http' && uri.port == 80) ||
+        (scheme == 'https' && uri.port == 443);
+    final String cleanPath = uri.path.replaceFirst(RegExp(r'/+$'), '');
+    final Uri normalized = Uri(
+      scheme: scheme,
+      host: uri.host.toLowerCase(),
+      port: isDefaultPort ? null : uri.port,
+      path: cleanPath,
+    );
+    return normalized.toString().replaceFirst(RegExp(r'/+$'), '');
+  }
 
   static const int defaultCatalogLimit = 20;
   static const int maxCatalogOffset = 10000;
@@ -55,15 +105,28 @@ class BangumiClient {
 
   /// 校验并规范化 Bangumi 封面地址：
   /// - 拒绝非 HTTP(S) 或含 userInfo 的地址；
-  /// - Bangumi 全站（`*.bgm.tv`）强制 HSTS，API `/calendar` 返回的明文 `http://`
-  ///   会触发 301 重定向，这里直接升级为 `https://`，避免代理图片加载失败与明文拦截。
-  static String normalizePosterUrl(Object? raw) {
+  /// - 若用户配置了自建镜像基地址，将 `*.bgm.tv` 的 `/pic/`、`/r/`、`/img/` 路径重写到镜像直连；
+  /// - 否则将明文 `http://*.bgm.tv` 升级为 `https://`，避免 HSTS 301 重定向导致封面加载失败。
+  static String normalizePosterUrl(
+    Object? raw, {
+    String mirrorBaseUrl = '',
+  }) {
     final String sanitized = MacCmsClient.sanitizeHttpUrl(
       raw is String ? raw : null,
     );
     if (sanitized.isEmpty) return '';
     final Uri uri = Uri.parse(sanitized);
     if (uri.userInfo.isNotEmpty) return '';
+    final String cleanMirror = _stripTrailingSlash(mirrorBaseUrl);
+    if (cleanMirror.isNotEmpty &&
+        _bgmHostRe.hasMatch(uri.host) &&
+        !uri.pathSegments.contains('..') &&
+        !uri.path.contains('\\') &&
+        (uri.path.startsWith('/pic/') ||
+            uri.path.startsWith('/r/') ||
+            uri.path.startsWith('/img/'))) {
+      return '$cleanMirror${uri.path}${uri.hasQuery ? '?${uri.query}' : ''}';
+    }
     if (uri.scheme == 'http' &&
         _bgmHostRe.hasMatch(uri.host) &&
         (!uri.hasPort || uri.port == 80)) {
@@ -77,10 +140,17 @@ class BangumiClient {
     return sanitized;
   }
 
-  static String _pickPoster(Object? images, List<String> order) {
+  static String _pickPoster(
+    Object? images,
+    List<String> order, {
+    String mirrorBaseUrl = '',
+  }) {
     if (images is! Map) return '';
     for (final String size in order) {
-      final String url = normalizePosterUrl(images[size]);
+      final String url = normalizePosterUrl(
+        images[size],
+        mirrorBaseUrl: mirrorBaseUrl,
+      );
       if (url.isNotEmpty) return url;
     }
     return '';
@@ -168,7 +238,7 @@ class BangumiClient {
     return response.body;
   }
 
-  static AnimeCalendar parse(String raw) {
+  static AnimeCalendar parse(String raw, {String mirrorBaseUrl = ''}) {
     try {
       final result = <int, List<BangumiAnimeItem>>{};
       for (final day in jsonDecode(raw) as List) {
@@ -181,13 +251,11 @@ class BangumiClient {
           final name = (item['name'] as String? ?? '').trim();
           final cn = (item['name_cn'] as String? ?? '').trim();
           if (name.isEmpty && cn.isEmpty) throw const FormatException();
-          final String poster = _pickPoster(item['images'], const <String>[
-            'large',
-            'common',
-            'medium',
-            'small',
-            'grid',
-          ]);
+          final String poster = _pickPoster(
+            item['images'],
+            const <String>['large', 'common', 'medium', 'small', 'grid'],
+            mirrorBaseUrl: mirrorBaseUrl,
+          );
           items.add(
             BangumiAnimeItem(
               id: item['id'],
@@ -209,7 +277,10 @@ class BangumiClient {
     }
   }
 
-  static BangumiCatalogPage parseCatalog(String raw) {
+  static BangumiCatalogPage parseCatalog(
+    String raw, {
+    String mirrorBaseUrl = '',
+  }) {
     try {
       final Map<dynamic, dynamic> data = jsonDecode(raw) as Map;
       final List<dynamic> list = data['data'] as List;
@@ -234,13 +305,11 @@ class BangumiClient {
         final int? rank = (rating?['rank'] as num? ?? entry['rank'] as num?)
             ?.toInt();
         // v0 search 接口 `medium` 为 800px 缩略图，兼顾清晰度并避免原图偶发超 5 MiB 上限。
-        final String poster = _pickPoster(entry['images'], const <String>[
-          'medium',
-          'common',
-          'large',
-          'small',
-          'grid',
-        ]);
+        final String poster = _pickPoster(
+          entry['images'],
+          const <String>['medium', 'common', 'large', 'small', 'grid'],
+          mirrorBaseUrl: mirrorBaseUrl,
+        );
         items.add(
           BangumiAnimeItem(
             id: idRaw,

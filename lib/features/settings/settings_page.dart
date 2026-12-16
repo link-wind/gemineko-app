@@ -268,7 +268,7 @@ class SettingsPage extends ConsumerWidget {
         showDividers: true,
         dividerIndent: 40,
         padding: EdgeInsets.symmetric(horizontal: 16, vertical: 4),
-        children: [_TmdbTile(), _TmdbMirrorTile()],
+        children: [_TmdbTile(), _TmdbMirrorTile(), _BangumiMirrorTile()],
       ),
       GemiSectionHeader('数据备份与同步'),
       GemiSectionCard(
@@ -1365,28 +1365,83 @@ class _TmdbMirrorTile extends ConsumerWidget {
       ),
       onTap: () => showDialog<void>(
         context: context,
-        builder: (_) => _TmdbMirrorDialog(mirror),
+        builder: (_) => _MirrorBaseUrlDialog(
+          title: 'TMDB 镜像反代地址',
+          initial: mirror,
+          hintText: 'https://tmdb.example.com',
+          helperText: '填入自建反代根地址（勿加 /3 或 /t/p 后缀），留空恢复官方地址；配置后 TMDB 接口与海报将直连。',
+          onSave: (String v) =>
+              ref.read(playerPrefsProvider.notifier).setTmdbMirrorUrl(v),
+        ),
       ),
     );
   }
 }
 
-class _TmdbMirrorDialog extends ConsumerStatefulWidget {
-  const _TmdbMirrorDialog(this.initial);
-  final String initial;
+class _BangumiMirrorTile extends ConsumerWidget {
+  const _BangumiMirrorTile();
 
   @override
-  ConsumerState<_TmdbMirrorDialog> createState() => _TmdbMirrorDialogState();
+  Widget build(BuildContext context, WidgetRef ref) {
+    final String mirror = ref.watch(
+      playerPrefsProvider.select(
+        (PlayerAndNetworkPrefs p) => p.bangumiMirrorUrl,
+      ),
+    );
+    return GemiSettingsTile(
+      icon: FLucideIcons.sparkles,
+      title: 'Bangumi 镜像反代地址（可选）',
+      subtitle: mirror.isEmpty
+          ? '默认官方地址（走元数据代理，失败自动直连）'
+          : '$mirror · 时刻表、片库与封面直连免梯子',
+      trailing: Icon(
+        FLucideIcons.pencil,
+        size: 15,
+        color: context.gemiColors.mutedText,
+      ),
+      onTap: () => showDialog<void>(
+        context: context,
+        builder: (_) => _MirrorBaseUrlDialog(
+          title: 'Bangumi 镜像反代地址',
+          initial: mirror,
+          hintText: 'https://bgm.example.com',
+          helperText:
+              '填入自建反代根地址（勿加 /calendar 或 /v0 后缀），留空恢复官方地址；配置后 Bangumi 接口与封面将直连。',
+          onSave: (String v) =>
+              ref.read(playerPrefsProvider.notifier).setBangumiMirrorUrl(v),
+        ),
+      ),
+    );
+  }
 }
 
-class _TmdbMirrorDialogState extends ConsumerState<_TmdbMirrorDialog> {
+class _MirrorBaseUrlDialog extends StatefulWidget {
+  const _MirrorBaseUrlDialog({
+    required this.title,
+    required this.initial,
+    required this.hintText,
+    required this.helperText,
+    required this.onSave,
+  });
+
+  final String title;
+  final String initial;
+  final String hintText;
+  final String helperText;
+  final void Function(String value) onSave;
+
+  @override
+  State<_MirrorBaseUrlDialog> createState() => _MirrorBaseUrlDialogState();
+}
+
+class _MirrorBaseUrlDialogState extends State<_MirrorBaseUrlDialog> {
   late String value = widget.initial;
   String? error;
 
   @override
   Widget build(BuildContext context) => AlertDialog(
     scrollable: true,
-    title: const Text('TMDB 镜像反代地址'),
+    title: Text(widget.title),
     content: SizedBox(
       width: 400,
       child: TextFormField(
@@ -1399,8 +1454,8 @@ class _TmdbMirrorDialogState extends ConsumerState<_TmdbMirrorDialog> {
           if (error != null) setState(() => error = null);
         },
         decoration: InputDecoration(
-          hintText: 'https://tmdb.example.com',
-          helperText: '填入自建反代根地址（勿加 /3 或 /t/p 后缀），留空恢复官方地址；配置后 TMDB 接口与海报将直连。',
+          hintText: widget.hintText,
+          helperText: widget.helperText,
           helperMaxLines: 3,
           errorText: error,
           errorMaxLines: 3,
@@ -1411,7 +1466,7 @@ class _TmdbMirrorDialogState extends ConsumerState<_TmdbMirrorDialog> {
       if (widget.initial.isNotEmpty)
         TextButton(
           onPressed: () {
-            ref.read(playerPrefsProvider.notifier).setTmdbMirrorUrl('');
+            widget.onSave('');
             Navigator.pop(context);
           },
           child: const Text('恢复默认'),
@@ -1423,7 +1478,7 @@ class _TmdbMirrorDialogState extends ConsumerState<_TmdbMirrorDialog> {
       FilledButton(
         onPressed: () {
           try {
-            ref.read(playerPrefsProvider.notifier).setTmdbMirrorUrl(value);
+            widget.onSave(value);
             Navigator.pop(context);
           } on FormatException catch (e) {
             setState(() => error = e.message);

@@ -472,6 +472,11 @@ class PlayerPrefsController extends Notifier<PlayerAndNetworkPrefs> {
     _save(state.copyWith(tmdbMirrorUrl: normalized));
   }
 
+  void setBangumiMirrorUrl(String value) {
+    final String normalized = BangumiClient.normalizeMirrorBaseUrl(value);
+    _save(state.copyWith(bangumiMirrorUrl: normalized));
+  }
+
   void toggleProxySplit(bool enabled) {
     _save(state.copyWith(proxySplitEnabled: enabled));
   }
@@ -910,9 +915,24 @@ final metaCacheProvider = Provider(
   (ref) => MetaCacheRepository(ref.watch(appDatabaseProvider)),
 );
 
+BangumiClient _buildBangumiClient(Ref ref) {
+  final String mirror = ref.watch(
+    playerPrefsProvider.select((PlayerAndNetworkPrefs p) => p.bangumiMirrorUrl),
+  );
+  // 配置自建 Bangumi 镜像反代后强制走直连，免梯子访问时刻表、片库与封面；留空则走元数据代理分流。
+  final Dio dio = mirror.isNotEmpty
+      ? ref.watch(directHttpDioProvider)
+      : ref.watch(metadataDioProvider);
+  return BangumiClient(
+    dio: dio,
+    baseUrl: mirror.isEmpty ? BangumiClient.defaultApiBaseUrl : mirror,
+    mirrorBaseUrl: mirror,
+  );
+}
+
 final calendarProvider = FutureProvider.autoDispose
     .family<CacheResult<AnimeCalendar>, int>((ref, refresh) {
-      final client = BangumiClient(dio: ref.watch(metadataDioProvider));
+      final BangumiClient client = _buildBangumiClient(ref);
       final token = CancelToken();
       ref.onDispose(token.cancel);
       return ref
@@ -923,7 +943,10 @@ final calendarProvider = FutureProvider.autoDispose
             staleTtl: const Duration(days: 7),
             forceRefresh: refresh > 0,
             fetcher: () => client.fetchCalendar(cancelToken: token),
-            parse: BangumiClient.parse,
+            parse: (String raw) => BangumiClient.parse(
+              raw,
+              mirrorBaseUrl: client.mirrorBaseUrl,
+            ),
           );
     }, retry: (_, _) => null);
 
@@ -968,9 +991,7 @@ class BangumiCatalogQuery {
 
 final bangumiCatalogProvider = FutureProvider.autoDispose
     .family<CacheResult<BangumiCatalogPage>, BangumiCatalogQuery>((ref, query) {
-      final BangumiClient client = BangumiClient(
-        dio: ref.watch(metadataDioProvider),
-      );
+      final BangumiClient client = _buildBangumiClient(ref);
       final CancelToken token = CancelToken();
       ref.onDispose(token.cancel);
       final int? sinceYear = query.effectiveRecentSinceYear;
@@ -989,7 +1010,10 @@ final bangumiCatalogProvider = FutureProvider.autoDispose
               recentSinceYear: sinceYear,
               cancelToken: token,
             ),
-            parse: BangumiClient.parseCatalog,
+            parse: (String raw) => BangumiClient.parseCatalog(
+              raw,
+              mirrorBaseUrl: client.mirrorBaseUrl,
+            ),
           );
     }, retry: (_, _) => null);
 

@@ -761,4 +761,143 @@ void main() {
       'https://tmdb.example.test/t/p/w500/mirror_poster.jpg',
     );
   });
+
+  test('Bangumi 镜像地址规范化、非法拦截与接口/封面重写', () async {
+    expect(BangumiClient.normalizeMirrorBaseUrl(null), '');
+    expect(BangumiClient.normalizeMirrorBaseUrl('   '), '');
+    expect(
+      BangumiClient.normalizeMirrorBaseUrl('https://BGM.Example.TEST:443///'),
+      'https://bgm.example.test',
+    );
+    expect(
+      BangumiClient.normalizeMirrorBaseUrl('http://127.0.0.1:8080/bgm/'),
+      'http://127.0.0.1:8080/bgm',
+    );
+    for (final String bad in const <String>[
+      'bgm.example.test',
+      'ftp://bgm.example.test',
+      'https://user:pass@bgm.example.test',
+      'https://bgm.example.test?x=1',
+      'https://bgm.example.test#h',
+      'https://bgm.example.test/a b',
+    ]) {
+      expect(
+        () => BangumiClient.normalizeMirrorBaseUrl(bad),
+        throwsFormatException,
+        reason: '非法 Bangumi 镜像地址应被拒绝：$bad',
+      );
+    }
+
+    const String mirror = 'https://bgm.example.test';
+    expect(
+      BangumiClient.normalizePosterUrl(
+        'http://lain.bgm.tv/pic/cover/l/01/02/123.jpg',
+        mirrorBaseUrl: mirror,
+      ),
+      'https://bgm.example.test/pic/cover/l/01/02/123.jpg',
+    );
+    expect(
+      BangumiClient.normalizePosterUrl(
+        'https://lain.bgm.tv/r/800/pic/cover/l/01/02/456.jpg',
+        mirrorBaseUrl: mirror,
+      ),
+      'https://bgm.example.test/r/800/pic/cover/l/01/02/456.jpg',
+    );
+    expect(
+      BangumiClient.normalizePosterUrl(
+        'https://bgm.tv/img/no_icon_subject.png',
+        mirrorBaseUrl: mirror,
+      ),
+      'https://bgm.example.test/img/no_icon_subject.png',
+    );
+    // 非 bgm.tv 域名不被错误改写。
+    expect(
+      BangumiClient.normalizePosterUrl(
+        'https://other.example.test/pic/a.jpg',
+        mirrorBaseUrl: mirror,
+      ),
+      'https://other.example.test/pic/a.jpg',
+    );
+    // 重写后的镜像封面不匹配 *.bgm.tv，走直连而非元数据代理。
+    expect(
+      shouldProxyMetadataImage(
+        'https://bgm.example.test/pic/cover/l/01/02/123.jpg',
+      ),
+      isFalse,
+    );
+
+    final List<RequestOptions> requests = <RequestOptions>[];
+    final BangumiClient client = BangumiClient(
+      dio: mockDio((RequestOptions r) {
+        requests.add(r);
+        if (r.uri.path == '/calendar') {
+          return jsonBody(<Map<String, Object>>[
+            for (int day = 1; day <= 7; day++)
+              <String, Object>{
+                'weekday': <String, int>{'id': day},
+                'items': day == 1
+                    ? <Map<String, Object>>[
+                        <String, Object>{
+                          'id': 301,
+                          'name': 'Mirror Anime',
+                          'name_cn': '镜像新番',
+                          'air_date': '2026-04-01',
+                          'images': <String, String>{
+                            'large':
+                                'http://lain.bgm.tv/pic/cover/l/aa/bb/301.jpg',
+                          },
+                        },
+                      ]
+                    : const <Object>[],
+              },
+          ]);
+        }
+        return jsonBody(<String, Object>{
+          'total': 1,
+          'limit': 20,
+          'offset': 0,
+          'data': <Map<String, Object>>[
+            <String, Object>{
+              'id': 302,
+              'name': 'Catalog Mirror',
+              'name_cn': '镜像番剧库',
+              'date': '2026-01-01',
+              'score': 8.6,
+              'images': <String, String>{
+                'medium':
+                    'https://lain.bgm.tv/r/800/pic/cover/l/cc/dd/302.jpg',
+              },
+            },
+          ],
+        });
+      }),
+      baseUrl: mirror,
+      mirrorBaseUrl: mirror,
+    );
+
+    final String calRaw = await client.fetchCalendar();
+    final String catRaw = await client.fetchCatalog(feed: 'recent');
+    expect(requests.map((RequestOptions r) => '${r.method} ${r.uri.host}${r.uri.path}'), <String>[
+      'GET bgm.example.test/calendar',
+      'POST bgm.example.test/v0/search/subjects',
+    ]);
+
+    final AnimeCalendar cal = BangumiClient.parse(
+      calRaw,
+      mirrorBaseUrl: client.mirrorBaseUrl,
+    );
+    expect(
+      cal[1]!.single.posterUrl,
+      'https://bgm.example.test/pic/cover/l/aa/bb/301.jpg',
+    );
+
+    final BangumiCatalogPage page = BangumiClient.parseCatalog(
+      catRaw,
+      mirrorBaseUrl: client.mirrorBaseUrl,
+    );
+    expect(
+      page.items.single.posterUrl,
+      'https://bgm.example.test/r/800/pic/cover/l/cc/dd/302.jpg',
+    );
+  });
 }

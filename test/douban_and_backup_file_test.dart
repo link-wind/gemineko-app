@@ -15,6 +15,7 @@ import 'package:gemineko_app/features/settings/settings_page.dart';
 import 'package:gemineko_app/main.dart';
 import 'package:gemineko_app/protocols/maccms/maccms_client.dart';
 import 'package:gemineko_app/protocols/maccms/subscription_parser.dart';
+import 'package:gemineko_app/protocols/metadata/bangumi_client.dart';
 import 'package:gemineko_app/protocols/metadata/douban_client.dart';
 import 'package:gemineko_app/protocols/metadata/tmdb_client.dart';
 import 'package:gemineko_app/shared/widgets/backup_file_port.dart';
@@ -393,12 +394,13 @@ void main() {
       }
     });
 
-    test('v1 备份与 WebDAV 同步兼容 tmdbMirrorUrl（缺省兼容旧备份，跨端同步镜像但保持代理本地）', () {
+    test('v1 备份与 WebDAV 同步兼容 tmdbMirrorUrl 与 bangumiMirrorUrl（缺省兼容旧备份，跨端同步镜像但保持代理本地）', () {
       const LocalBackup backup = LocalBackup(
         theme: GemiNekoThemeConfig(),
         prefs: PlayerAndNetworkPrefs(
           metadataProxyUrl: 'http://127.0.0.1:7890',
           tmdbMirrorUrl: 'https://tmdb.example.test',
+          bangumiMirrorUrl: 'https://bgm.example.test',
         ),
         sources: <Source>[],
         favorites: <Favorite>[],
@@ -407,31 +409,42 @@ void main() {
       final String encoded = LocalBackupCodec.exportJson(backup);
       final LocalBackup decoded = LocalBackupCodec.importJson(encoded);
       expect(decoded.prefs.tmdbMirrorUrl, 'https://tmdb.example.test');
+      expect(decoded.prefs.bangumiMirrorUrl, 'https://bgm.example.test');
 
-      // 旧版 v1 备份不含 tmdbMirrorUrl 字段时兼容回落空串。
+      // 旧版 v1 备份不含镜像字段时兼容回落空串。
       final Map<String, dynamic> legacyMap =
           jsonDecode(encoded) as Map<String, dynamic>;
       (legacyMap['player'] as Map<String, dynamic>).remove('tmdbMirrorUrl');
+      (legacyMap['player'] as Map<String, dynamic>).remove('bangumiMirrorUrl');
       final LocalBackup legacy = LocalBackupCodec.importJson(
         jsonEncode(legacyMap),
       );
       expect(legacy.prefs.tmdbMirrorUrl, '');
+      expect(legacy.prefs.bangumiMirrorUrl, '');
 
-      // 非法 tmdbMirrorUrl 拒绝导入。
+      // 非法 tmdbMirrorUrl / bangumiMirrorUrl 拒绝导入。
       (legacyMap['player'] as Map<String, dynamic>)['tmdbMirrorUrl'] =
           'ftp://bad.example.test';
       expect(
         () => LocalBackupCodec.importJson(jsonEncode(legacyMap)),
         throwsFormatException,
       );
+      (legacyMap['player'] as Map<String, dynamic>).remove('tmdbMirrorUrl');
+      (legacyMap['player'] as Map<String, dynamic>)['bangumiMirrorUrl'] =
+          'ftp://bad.example.test';
+      expect(
+        () => LocalBackupCodec.importJson(jsonEncode(legacyMap)),
+        throwsFormatException,
+      );
 
-      // WebDAV 合并同步：远端较新的 tmdbMirrorUrl 同步到本机，同时保留本机 metadataProxyUrl。
+      // WebDAV 合并同步：远端较新的镜像地址同步到本机，同时保留本机 metadataProxyUrl。
       final SyncSnapshot localSnap = const SyncSnapshot(
         LocalBackup(
           theme: GemiNekoThemeConfig(),
           prefs: PlayerAndNetworkPrefs(
             metadataProxyUrl: 'http://127.0.0.1:7890',
             tmdbMirrorUrl: '',
+            bangumiMirrorUrl: '',
           ),
           sources: <Source>[],
           favorites: <Favorite>[],
@@ -445,6 +458,7 @@ void main() {
       );
       final SyncSnapshot merged = SyncMerger.merge(localSnap, remoteSnap);
       expect(merged.data.prefs.tmdbMirrorUrl, 'https://tmdb.example.test');
+      expect(merged.data.prefs.bangumiMirrorUrl, 'https://bgm.example.test');
       expect(merged.data.prefs.metadataProxyUrl, 'http://127.0.0.1:7890');
     });
 
@@ -578,6 +592,153 @@ void main() {
       expect(
         cached.data.items.single.posterUrl,
         'https://tmdb.example.test/t/p/w500/sg.jpg',
+      );
+    });
+
+    testWidgets('在设置页配置 Bangumi 镜像地址后，番剧发现页直连镜像加载时刻表与番剧片库并跳过失效代理', (
+      WidgetTester tester,
+    ) async {
+      final AppDatabase db = AppDatabase.memory();
+      addTearDown(db.close);
+      final List<Uri> directUris = <Uri>[];
+      final Dio directDio = mockDio((RequestOptions r) {
+        directUris.add(r.uri);
+        if (r.uri.host == 'bgm.example.test' && r.uri.path == '/calendar') {
+          return jsonBody(<Map<String, Object>>[
+            for (int day = 1; day <= 7; day++)
+              <String, Object>{
+                'weekday': <String, int>{'id': day},
+                'items': <Map<String, Object>>[
+                  <String, Object>{
+                    'id': 500 + day,
+                    'name': 'Mirror Day $day',
+                    'name_cn': '直连镜像新番$day',
+                    'air_date': '2026-04-0$day',
+                    'images': <String, String>{
+                      'large':
+                          'http://lain.bgm.tv/pic/cover/l/01/02/50$day.jpg',
+                    },
+                  },
+                ],
+              },
+          ]);
+        }
+        if (r.uri.host == 'bgm.example.test' &&
+            r.uri.path == '/v0/search/subjects') {
+          return jsonBody(<String, Object>{
+            'total': 1,
+            'limit': 20,
+            'offset': 0,
+            'data': <Map<String, Object>>[
+              <String, Object>{
+                'id': 601,
+                'name': 'Mirror Anime Catalog',
+                'name_cn': '直连镜像番剧库作品',
+                'date': '2026-01-01',
+                'score': 8.8,
+                'images': <String, String>{
+                  'medium':
+                      'https://lain.bgm.tv/r/800/pic/cover/l/03/04/601.jpg',
+                },
+              },
+            ],
+          });
+        }
+        if (r.uri.path == '/j/search_subjects') {
+          return jsonBody(<String, Object>{'subjects': const <Object>[]});
+        }
+        return ResponseBody.fromString('', 404);
+      });
+      final Dio brokenProxyDio = mockDio(
+        (_) => ResponseBody.fromString('', 503),
+      );
+
+      tester.view.physicalSize = const Size(1280, 800);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.reset);
+
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [
+            appDatabaseProvider.overrideWithValue(db),
+            directHttpDioProvider.overrideWithValue(directDio),
+            metadataDioProvider.overrideWithValue(brokenProxyDio),
+            macCmsClientProvider.overrideWithValue(
+              MacCmsClient(
+                dio: mockDio((_) => jsonBody({'code': 1, 'list': []})),
+              ),
+            ),
+          ],
+          child: const GemiNekoApp(),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      // 进入设置页配置 Bangumi 镜像地址。
+      await tester.tap(find.text('设置').last);
+      await tester.pumpAndSettle();
+      final Finder bgmMirrorTile = find.text('Bangumi 镜像反代地址（可选）');
+      await tester.scrollUntilVisible(
+        bgmMirrorTile,
+        240,
+        scrollable: find
+            .descendant(
+              of: find.byType(SettingsPage),
+              matching: find.byType(Scrollable),
+            )
+            .first,
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(bgmMirrorTile);
+      await tester.pumpAndSettle();
+
+      await tester.enterText(
+        find.byType(TextFormField),
+        'https://BGM.Example.TEST/',
+      );
+      await tester.tap(find.text('保存'));
+      await tester.pumpAndSettle();
+      await tester.runAsync(db.flush);
+
+      final ProviderContainer container = ProviderScope.containerOf(
+        tester.element(find.byType(GemiNekoApp)),
+      );
+      expect(
+        container.read(playerPrefsProvider).bangumiMirrorUrl,
+        'https://bgm.example.test',
+      );
+      expect(
+        find.text('https://bgm.example.test · 时刻表、片库与封面直连免梯子'),
+        findsOneWidget,
+      );
+
+      // 切回发现页 → 番剧，直接经由 directHttpDioProvider 访问镜像加载时刻表与番剧片库。
+      await tester.tap(find.text('发现').last);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('番剧').first);
+      await tester.pumpAndSettle();
+
+      expect(find.text('直连镜像番剧库作品'), findsOneWidget);
+      expect(
+        directUris.any(
+          (Uri u) => u.host == 'bgm.example.test' && u.path == '/calendar',
+        ),
+        isTrue,
+      );
+      expect(
+        directUris.any(
+          (Uri u) =>
+              u.host == 'bgm.example.test' && u.path == '/v0/search/subjects',
+        ),
+        isTrue,
+      );
+
+      final CacheResult<BangumiCatalogPage> cat = await container.read(
+        bangumiCatalogProvider(const BangumiCatalogQuery()).future,
+      );
+      expect(
+        cat.data.items.single.posterUrl,
+        'https://bgm.example.test/r/800/pic/cover/l/03/04/601.jpg',
       );
     });
   });

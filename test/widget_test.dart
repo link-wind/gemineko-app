@@ -1269,10 +1269,15 @@ void main() {
     await tester.pumpAndSettle();
     await tap(tester, find.text('设置'));
     final Finder list = find.byType(ListView).first;
-    for (int i = 0; i < 6; i++) {
-      await tester.drag(list, const Offset(0, -320));
-      await tester.pumpAndSettle();
-    }
+    final Finder listScroll = find
+        .descendant(of: list, matching: find.byType(Scrollable))
+        .first;
+    await tester.scrollUntilVisible(
+      find.text('WebDAV 跨端同步'),
+      240,
+      scrollable: listScroll,
+    );
+    await tester.pumpAndSettle();
     await tap(tester, find.text('WebDAV 跨端同步'));
     tester.view.viewInsets = const FakeViewPadding(bottom: 260);
     await tester.pumpAndSettle();
@@ -1282,9 +1287,6 @@ void main() {
     tester.view.viewInsets = FakeViewPadding.zero;
     await tester.pumpAndSettle();
 
-    final Finder listScroll = find
-        .descendant(of: list, matching: find.byType(Scrollable))
-        .first;
     await tester.scrollUntilVisible(
       find.text('TMDB 元数据 Key（可选）'),
       -120,
@@ -1307,6 +1309,21 @@ void main() {
     );
     await tester.pumpAndSettle();
     await tap(tester, find.text('TMDB 镜像反代地址（可选）'));
+    tester.view.viewInsets = const FakeViewPadding(bottom: 260);
+    await tester.pumpAndSettle();
+    expect(tester.takeException(), isNull);
+    await tester.ensureVisible(find.text('取消'));
+    await tap(tester, find.text('取消'));
+    tester.view.viewInsets = FakeViewPadding.zero;
+    await tester.pumpAndSettle();
+
+    await tester.scrollUntilVisible(
+      find.text('Bangumi 镜像反代地址（可选）'),
+      120,
+      scrollable: listScroll,
+    );
+    await tester.pumpAndSettle();
+    await tap(tester, find.text('Bangumi 镜像反代地址（可选）'));
     tester.view.viewInsets = const FakeViewPadding(bottom: 260);
     await tester.pumpAndSettle();
     expect(tester.takeException(), isNull);
@@ -2344,6 +2361,10 @@ void main() {
     expect(LocalBackupCodec.importJson(copy!).favorites.single.itemKey, 'b:2');
     await tester.pump(const Duration(seconds: 5));
     await tester.pumpAndSettle();
+    if (find.text('收藏').evaluate().isEmpty) {
+      await tester.drag(find.byType(ListView).first, const Offset(0, 80));
+      await tester.pumpAndSettle();
+    }
     await tap(tester, find.text('收藏'));
     await tap(tester, find.byTooltip('更多操作'));
     await tap(tester, find.text('取消收藏'));
@@ -2357,6 +2378,10 @@ void main() {
     await tap(tester, find.text('确认覆盖导入'));
     await tester.pump(const Duration(seconds: 5));
     await tester.pumpAndSettle();
+    if (find.text('收藏').evaluate().isEmpty) {
+      await tester.drag(find.byType(ListView).first, const Offset(0, 80));
+      await tester.pumpAndSettle();
+    }
     await tap(tester, find.text('收藏'));
     expect(find.text('星·河'), findsOneWidget);
     expect((await db.loadFavorites()).single.status, 'COMPLETED');

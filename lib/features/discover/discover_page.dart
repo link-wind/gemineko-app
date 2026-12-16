@@ -477,6 +477,16 @@ class _AnimeDiscoverViewState extends ConsumerState<_AnimeDiscoverView> {
 
   @override
   Widget build(BuildContext context) {
+    ref.listen<String>(
+      playerPrefsProvider.select(
+        (PlayerAndNetworkPrefs p) => p.bangumiMirrorUrl,
+      ),
+      (String? previousMirror, String nextMirror) {
+        if (previousMirror != null && previousMirror != nextMirror) {
+          setState(_resetCatalog);
+        }
+      },
+    );
     final TextTheme text = Theme.of(context).textTheme;
     final double sidePad = widget.sidePad;
 
