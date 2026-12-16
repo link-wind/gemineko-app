@@ -44,44 +44,85 @@ class DioNetworkImage extends ImageProvider<DioNetworkImage> {
     ImageDecoderCallback decode,
   ) => MultiFrameImageStreamCompleter(codec: key._load(decode), scale: 1);
 
-  Future<ui.Codec> _load(ImageDecoderCallback decode) async {
-    final token = CancelToken();
-    try {
-      final response = await dio.get<ResponseBody>(
-        url,
-        cancelToken: token,
-        options: Options(
-          headers: headers.isEmpty ? null : headers,
-          responseType: ResponseType.stream,
-          followRedirects: false,
-          validateStatus: (_) => true,
-        ),
-      );
-      final stream = response.data!.stream;
-      final length = int.tryParse(
-        response.headers.value('content-length') ?? '',
-      );
-      if (response.statusCode != 200 || (length ?? 0) > _limit) {
-        token.cancel();
-        unawaited(stream.listen(null, onError: (_) {}).cancel());
-        throw const FormatException('封面响应异常或超过 5 MiB');
-      }
-      final bytes = BytesBuilder(copy: false);
-      await for (final chunk in stream) {
-        if (bytes.length + chunk.length > _limit) {
-          token.cancel();
-          throw const FormatException('封面超过 5 MiB');
-        }
-        bytes.add(chunk);
-      }
-      if (bytes.isEmpty) throw const FormatException('封面内容为空');
-      return await decode(
-        await ui.ImmutableBuffer.fromUint8List(bytes.takeBytes()),
-      );
-    } catch (_) {
-      token.cancel();
-      throw const FormatException('无法加载元数据封面');
+  static String? _sameHostHttpsUpgrade(String currentUrl, String? rawLocation) {
+    final String location = rawLocation?.trim() ?? '';
+    if (location.isEmpty || RegExp(r'[\s\\]').hasMatch(location)) return null;
+    final Uri? current = Uri.tryParse(currentUrl);
+    if (current == null ||
+        current.scheme != 'http' ||
+        current.host.isEmpty ||
+        (current.hasPort && current.port != 80)) {
+      return null;
     }
+    final Uri? parsed = Uri.tryParse(location);
+    if (parsed == null) return null;
+    final Uri resolved = current.resolveUri(parsed);
+    if (resolved.scheme != 'https' ||
+        resolved.host.toLowerCase() != current.host.toLowerCase() ||
+        resolved.userInfo.isNotEmpty ||
+        (resolved.hasPort && resolved.port != 443)) {
+      return null;
+    }
+    return resolved.toString();
+  }
+
+  Future<ui.Codec> _load(ImageDecoderCallback decode) async {
+    String requestUrl = url;
+    for (int hop = 0; hop < 2; hop++) {
+      final token = CancelToken();
+      try {
+        final response = await dio.get<ResponseBody>(
+          requestUrl,
+          cancelToken: token,
+          options: Options(
+            headers: headers.isEmpty ? null : headers,
+            responseType: ResponseType.stream,
+            followRedirects: false,
+            validateStatus: (_) => true,
+          ),
+        );
+        final stream = response.data!.stream;
+        final int? status = response.statusCode;
+        // 仅允许单跳严格同主机 HTTP → HTTPS 升级（例如 HSTS 301）；其余一切重定向一律拒绝。
+        if (hop == 0 && const <int>{301, 302, 307, 308}.contains(status)) {
+          final String? upgraded = _sameHostHttpsUpgrade(
+            requestUrl,
+            response.headers.value('location'),
+          );
+          token.cancel();
+          unawaited(stream.listen(null, onError: (_) {}).cancel());
+          if (upgraded != null) {
+            requestUrl = upgraded;
+            continue;
+          }
+          throw const FormatException('封面响应异常或超过 5 MiB');
+        }
+        final length = int.tryParse(
+          response.headers.value('content-length') ?? '',
+        );
+        if (status != 200 || (length ?? 0) > _limit) {
+          token.cancel();
+          unawaited(stream.listen(null, onError: (_) {}).cancel());
+          throw const FormatException('封面响应异常或超过 5 MiB');
+        }
+        final bytes = BytesBuilder(copy: false);
+        await for (final chunk in stream) {
+          if (bytes.length + chunk.length > _limit) {
+            token.cancel();
+            throw const FormatException('封面超过 5 MiB');
+          }
+          bytes.add(chunk);
+        }
+        if (bytes.isEmpty) throw const FormatException('封面内容为空');
+        return await decode(
+          await ui.ImmutableBuffer.fromUint8List(bytes.takeBytes()),
+        );
+      } catch (_) {
+        token.cancel();
+        throw const FormatException('无法加载元数据封面');
+      }
+    }
+    throw const FormatException('无法加载元数据封面');
   }
 
   @override

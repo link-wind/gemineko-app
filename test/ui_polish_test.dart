@@ -4949,5 +4949,377 @@ void main() {
         expect(tester.takeException(), isNull);
       },
     );
+
+    testWidgets(
+      '番剧发现页：直拉动漫分类最近更新并支持翻页，Bangumi 番剧片库支持切换榜单/题材与继续浏览',
+      (WidgetTester tester) async {
+        final List<String> maccmsQueries = <String>[];
+        final List<Map<String, dynamic>> bgmCatalogBodies =
+            <Map<String, dynamic>>[];
+        final List<String> bgmCatalogOffsets = <String>[];
+        final Uint8List png1x1 = base64Decode(
+          'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=',
+        );
+
+        bool failPage2Once = true;
+        final ProviderContainer c = await launchPage(
+          tester,
+          size: const Size(1280, 800),
+          catalog: (RequestOptions r) {
+            final String ac = r.uri.queryParameters['ac'] ?? '';
+            final String? t = r.uri.queryParameters['t'];
+            final String pg = r.uri.queryParameters['pg'] ?? '1';
+            if (r.uri.host == 'movie-only.example.test') {
+              if (ac == 'list') {
+                return jsonBody({
+                  'code': 1,
+                  'class': [
+                    {'type_id': 1, 'type_name': '动作片', 'type_pid': 0},
+                  ],
+                  'list': const [],
+                });
+              }
+              return jsonBody({
+                'code': 1,
+                'page': 1,
+                'pagecount': 1,
+                'total': 1,
+                'list': [
+                  {
+                    'vod_id': 'm1',
+                    'vod_name': '纯影视电影',
+                    'type_name': '动作片',
+                    'vod_time': '2026-12-16 12:00:00',
+                  },
+                ],
+              });
+            }
+            if (ac == 'list') {
+              return jsonBody({
+                'code': 1,
+                'class': [
+                  {'type_id': 1, 'type_name': '电影', 'type_pid': 0},
+                  {'type_id': 4, 'type_name': '动漫', 'type_pid': 0},
+                  {'type_id': 41, 'type_name': '日漫', 'type_pid': 4},
+                ],
+                'list': const [],
+              });
+            }
+            maccmsQueries.add('t=${t ?? ''}&pg=$pg');
+            // 模拟现实站：不带 t 时全站第 1 页全是电影，没有动漫；带 t=4 时有两页番剧
+            if (t == null) {
+              return jsonBody({
+                'code': 1,
+                'page': 1,
+                'pagecount': 2,
+                'total': 2,
+                'list': [
+                  {
+                    'vod_id': 'c1',
+                    'vod_name': '全站最新电影',
+                    'type_name': '电影',
+                    'vod_time': '2026-12-16 12:00:00',
+                  },
+                ],
+              });
+            }
+            if (pg == '1') {
+              return jsonBody({
+                'code': 1,
+                'page': 1,
+                'pagecount': 2,
+                'total': 2,
+                'list': [
+                  {
+                    'vod_id': 'a1',
+                    'vod_name': '动漫直拉新番第一页',
+                    'type_name': '日漫',
+                    'vod_remarks': '更新至08集',
+                    'vod_time': '2026-12-16 11:00:00',
+                  },
+                ],
+              });
+            }
+            if (failPage2Once) {
+              failPage2Once = false;
+              return ResponseBody.fromString('', 503);
+            }
+            return jsonBody({
+              'code': 1,
+              'page': 2,
+              'pagecount': 2,
+              'total': 2,
+              'list': [
+                {
+                  'vod_id': 'a2',
+                  'vod_name': '动漫直拉新番第二页',
+                  'type_name': '国漫',
+                  'vod_remarks': '全12集',
+                  'vod_time': '2026-12-15 11:00:00',
+                },
+              ],
+            });
+          },
+          metadata: (RequestOptions r) {
+            if (r.uri.host == 'lain.bgm.tv') {
+              return ResponseBody.fromBytes(
+                png1x1,
+                200,
+                headers: const {
+                  'content-type': ['image/png'],
+                },
+              );
+            }
+            if (r.uri.path == '/calendar') {
+              return jsonBody([
+                for (int d = 1; d <= 7; d++)
+                  {
+                    'weekday': {'id': d},
+                    'items': [
+                      {
+                        'id': d,
+                        'name': 'Cal $d',
+                        'name_cn': '周历新番$d',
+                        'rating': {'score': 8.0},
+                        'images': {
+                          'large': 'http://lain.bgm.tv/pic/cover/l/$d.jpg',
+                        },
+                      },
+                    ],
+                  },
+              ]);
+            }
+            if (r.uri.path == '/v0/search/subjects') {
+              final String offset = r.uri.queryParameters['offset'] ?? '0';
+              bgmCatalogOffsets.add(offset);
+              final Map<String, dynamic> body =
+                  jsonDecode(r.data as String) as Map<String, dynamic>;
+              bgmCatalogBodies.add(body);
+              final String sort = body['sort'] as String? ?? 'heat';
+              final List<dynamic> tags =
+                  (body['filter'] as Map<String, dynamic>?)?['tag']
+                      as List<dynamic>? ??
+                  const [];
+              final String prefix = sort == 'rank'
+                  ? '殿堂'
+                  : (tags.contains('科幻') ? '科幻' : '热门');
+              final int offNum = int.tryParse(offset) ?? 0;
+              return jsonBody({
+                'total': 4,
+                'limit': 2,
+                'offset': offNum,
+                'data': offNum == 0
+                    ? [
+                        {
+                          'id': offNum + (sort == 'rank' ? 200 : 100),
+                          'name': 'A1',
+                          'name_cn': '$prefix片库一',
+                          'date': '2026-01-10',
+                          'rating': {'score': 9.1, 'rank': 1},
+                          'images': {
+                            'medium': 'https://lain.bgm.tv/r/800/pic/1.jpg',
+                          },
+                        },
+                        {
+                          'id': offNum + (sort == 'rank' ? 201 : 101),
+                          'name': 'A2',
+                          'name_cn': '$prefix片库二',
+                          'date': '2026-02-10',
+                          'rating': {'score': 8.5, 'rank': 2},
+                          'images': {
+                            'medium': 'https://lain.bgm.tv/r/800/pic/2.jpg',
+                          },
+                        },
+                      ]
+                    : [
+                        {
+                          'id': offNum + (sort == 'rank' ? 202 : 102),
+                          'name': 'A3',
+                          'name_cn': '$prefix片库三',
+                          'date': '2025-11-10',
+                          'rating': {'score': 8.3, 'rank': 3},
+                          'images': {
+                            'medium': 'https://lain.bgm.tv/r/800/pic/3.jpg',
+                          },
+                        },
+                        {
+                          'id': offNum + (sort == 'rank' ? 203 : 103),
+                          'name': 'A4',
+                          'name_cn': '$prefix片库四',
+                          'date': '2025-10-10',
+                          'rating': {'score': 8.1, 'rank': 4},
+                          'images': {
+                            'medium': 'https://lain.bgm.tv/r/800/pic/4.jpg',
+                          },
+                        },
+                      ],
+              });
+            }
+            return ResponseBody.fromString('', 404);
+          },
+        );
+
+        c.read(playerPrefsProvider.notifier)
+          ..setMetadataProxyUrl('http://proxy.example.test:8888')
+          ..toggleProxySplit(true);
+        c.read(importedSourcesProvider.notifier).importSites(const [
+          ParsedSourceSite(
+            sourceKey: 'movie_only',
+            name: '纯影视站',
+            apiUrl: 'https://movie-only.example.test/vod',
+          ),
+          ParsedSourceSite(
+            sourceKey: 'mix_anime',
+            name: '综合含漫站',
+            apiUrl: 'https://mix-anime.example.test/vod',
+          ),
+        ]);
+        await tester.pumpAndSettle();
+
+        await tap(tester, find.text('番剧'));
+        expect(find.text('每日新番时刻表'), findsOneWidget);
+        expect(find.text('最近更新'), findsOneWidget);
+        // 自动跳过纯影视站并直拉父动漫分类 t=4，不再因为全站首页全是电影而空白
+        expect(maccmsQueries, contains('t=4&pg=1'));
+        expect(find.text('动漫直拉新番第一页'), findsOneWidget);
+        expect(find.text('全站最新电影'), findsNothing);
+
+        final Finder mainScroll = find.descendant(
+          of: find.byType(CustomScrollView),
+          matching: find.byType(Scrollable),
+        );
+
+        // 点击「加载更多更新」：首次网络失败显式报错且不丢游标，点「重试」后成功加载第 2 页番剧
+        await tester.scrollUntilVisible(
+          find.byKey(const Key('anime-latest-load-more')),
+          200,
+          scrollable: mainScroll.first,
+        );
+        await tap(tester, find.byKey(const Key('anime-latest-load-more')));
+        expect(find.textContaining('加载更多更新失败'), findsOneWidget);
+        expect(find.text('动漫直拉新番第一页'), findsOneWidget);
+        await tap(tester, find.text('重试'));
+        expect(maccmsQueries, contains('t=4&pg=2'));
+        expect(find.text('动漫直拉新番第二页'), findsOneWidget);
+
+        // Bangumi 番剧片库：滚动到片库区域，初始近期热门并自动/手动加载第 2 页，再切换高分殿堂
+        await tester.scrollUntilVisible(
+          find.text('热门片库一'),
+          240,
+          scrollable: mainScroll.first,
+        );
+        await tester.pumpAndSettle();
+        expect(find.text('热门片库一'), findsOneWidget);
+
+        // 向下滚动到底触发无限分页（若大屏未触底则自动定位到按钮后点击）
+        await tester.drag(mainScroll.first, const Offset(0, -600));
+        await tester.pumpAndSettle();
+        final Finder moreBtn = find.byKey(const Key('bangumi-catalog-load-more'));
+        if (moreBtn.evaluate().isNotEmpty) {
+          await tap(tester, moreBtn);
+        }
+        expect(bgmCatalogOffsets, contains('2'));
+        expect(find.text('热门片库三'), findsOneWidget);
+
+        await tester.scrollUntilVisible(
+          find.text('高分殿堂'),
+          -240,
+          scrollable: mainScroll.first,
+        );
+        await tap(tester, find.text('高分殿堂'));
+        expect(bgmCatalogBodies.last['sort'], 'rank');
+        expect(find.text('殿堂片库一'), findsOneWidget);
+        expect(tester.takeException(), isNull);
+      },
+    );
+
+    testWidgets(
+      '漫画发现页与索引页：存量 offset/limit 规则支持翻页加载更多，重复页自动停机防空转',
+      (WidgetTester tester) async {
+        final List<String> seenOffsets = <String>[];
+        final ProviderContainer c = await launchPage(
+          tester,
+          size: const Size(1280, 800),
+          catalog: (RequestOptions r) {
+            if (r.uri.path == '/api/v3/comics') {
+              final String off = r.uri.queryParameters['offset'] ?? '0';
+              seenOffsets.add(off);
+              if (off == '0') {
+                return jsonBody({
+                  'code': 200,
+                  'results': {
+                    'total': 4,
+                    'list': [
+                      {'path_word': 'm1', 'name': '条漫第一卷'},
+                      {'path_word': 'm2', 'name': '条漫第二卷'},
+                    ],
+                  },
+                });
+              }
+              return jsonBody({
+                'code': 200,
+                'results': {
+                  'total': 4,
+                  'list': [
+                    {'path_word': 'm3', 'name': '条漫第三卷'},
+                    {'path_word': 'm4', 'name': '条漫第四卷'},
+                  ],
+                },
+              });
+            }
+            return ResponseBody.fromString('', 404);
+          },
+        );
+
+        final ParsedSourceSite mangaSite = SubscriptionParser.parseRaw(
+          jsonEncode({
+            'type': 'manga',
+            'mode': 'api',
+            'name': '分页漫源',
+            'baseURL': 'https://manga-page.example.test/api/v3',
+            'rankURL':
+                'https://manga-page.example.test/api/v3/comics?limit=2&offset=0&ordering=-popular',
+            'searchURL':
+                'https://manga-page.example.test/api/v3/search?q=@keyword',
+            'searchList': 'results.list',
+            'searchTitle': 'name',
+            'searchUrl': 'path_word',
+            'chapterList': 'results.list',
+            'chapterTitle': 'name',
+            'chapterUrl': 'uuid',
+            'pageList': 'results.contents',
+            'pageImage': 'url',
+          }),
+        ).sites.single;
+        c.read(importedSourcesProvider.notifier).importSites([mangaSite]);
+        await tester.pumpAndSettle();
+
+        // 1. 发现页漫画频道：首页显示前 2 本，点击「继续浏览」加载 offset=2 追加后 2 本并收敛
+        await tap(tester, find.text('漫画'));
+        expect(find.text('条漫第一卷'), findsOneWidget);
+        expect(find.text('条漫第三卷'), findsNothing);
+        await tester.ensureVisible(
+          find.byKey(const Key('manga-discover-load-more')),
+        );
+        await tap(tester, find.byKey(const Key('manga-discover-load-more')));
+        expect(find.text('条漫第三卷'), findsOneWidget);
+        expect(find.text('条漫第四卷'), findsOneWidget);
+        expect(find.text('已加载全部 4 部漫画'), findsOneWidget);
+        expect(seenOffsets, ['0', '2']);
+
+        // 2. 索引页漫画域：同样支持从第 1 页继续加载第 2 页
+        await tap(tester, find.text('索引'));
+        expect(find.text('条漫第一卷'), findsOneWidget);
+        expect(find.text('条漫第三卷'), findsNothing);
+        await tester.ensureVisible(
+          find.byKey(const Key('browse-manga-load-more')),
+        );
+        await tap(tester, find.byKey(const Key('browse-manga-load-more')));
+        expect(find.text('条漫第三卷'), findsOneWidget);
+        expect(find.text('条漫第四卷'), findsOneWidget);
+        expect(find.byKey(const Key('browse-manga-load-more')), findsNothing);
+        expect(tester.takeException(), isNull);
+      },
+    );
   });
 }

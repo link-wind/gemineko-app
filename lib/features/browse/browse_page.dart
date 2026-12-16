@@ -1151,54 +1151,84 @@ class _MangaSiteCatalog extends ConsumerStatefulWidget {
 
 class _MangaSiteCatalogState extends ConsumerState<_MangaSiteCatalog> {
   final List<MangaSummary> _items = <MangaSummary>[];
+  final Set<String> _seenKeys = <String>{};
+  final ScrollController _scroll = ScrollController(keepScrollOffset: false);
   CancelToken? _token;
+  int _page = 0;
+  int _offset = 0;
   bool _loading = false;
+  bool _loadingMore = false;
+  bool _hasMore = false;
+  bool _autoPaused = false;
   String? _error;
+  String? _loadMoreError;
 
   bool get _hasRank => widget.site.mangaRule.rankURL.isNotEmpty;
 
   @override
   void initState() {
     super.initState();
-    if (_hasRank) _load();
+    if (_hasRank) _loadFirstPage();
   }
 
   @override
   void dispose() {
     _token?.cancel();
+    _scroll.dispose();
     super.dispose();
   }
 
-  Future<void> _load() async {
+  Future<void> _loadFirstPage({bool preserveExisting = false}) async {
     if (!_hasRank) return;
     _token?.cancel();
     final CancelToken request = CancelToken();
     _token = request;
     setState(() {
       _loading = true;
+      _loadingMore = false;
+      _autoPaused = false;
       _error = null;
+      _loadMoreError = null;
+      if (!preserveExisting) {
+        _items.clear();
+        _seenKeys.clear();
+        _page = 0;
+        _offset = 0;
+        _hasMore = false;
+      }
     });
     try {
       final bool useProxy = widget.site.mangaRule.useProxy;
       final Dio dio = useProxy
           ? ref.read(metadataDioProvider)
           : ref.read(macCmsClientProvider).transport;
-      final List<MangaSummary> fetched = await MangaClient(
+      final MangaRankPage result = await MangaClient(
         dio: dio,
         sourceKey: widget.site.sourceKey,
-      ).fetchRank(widget.site.mangaRule, cancelToken: request);
+      ).fetchRankPage(
+        widget.site.mangaRule,
+        page: 1,
+        offset: 0,
+        cancelToken: request,
+      );
       if (request.isCancelled || !mounted || !identical(_token, request)) {
         return;
       }
       final Set<String> seen = <String>{};
       final List<MangaSummary> deduped = <MangaSummary>[
-        for (final MangaSummary item in fetched)
+        for (final MangaSummary item in result.items)
           if (seen.add(item.itemKey)) item,
       ];
       setState(() {
         _items
           ..clear()
           ..addAll(deduped);
+        _seenKeys
+          ..clear()
+          ..addAll(seen);
+        _page = result.page;
+        _offset = result.nextOffset;
+        _hasMore = result.hasMore;
       });
     } catch (e) {
       if (mounted && !request.isCancelled && identical(_token, request)) {
@@ -1207,6 +1237,56 @@ class _MangaSiteCatalogState extends ConsumerState<_MangaSiteCatalog> {
     } finally {
       if (mounted && !request.isCancelled && identical(_token, request)) {
         setState(() => _loading = false);
+      }
+    }
+  }
+
+  Future<void> _loadMore({bool manual = false}) async {
+    if (!_hasRank || _loading || _loadingMore || !_hasMore) return;
+    final CancelToken request = CancelToken();
+    _token = request;
+    setState(() {
+      _loadingMore = true;
+      _loadMoreError = null;
+      if (manual) _autoPaused = false;
+    });
+    try {
+      final bool useProxy = widget.site.mangaRule.useProxy;
+      final Dio dio = useProxy
+          ? ref.read(metadataDioProvider)
+          : ref.read(macCmsClientProvider).transport;
+      final MangaRankPage result = await MangaClient(
+        dio: dio,
+        sourceKey: widget.site.sourceKey,
+      ).fetchRankPage(
+        widget.site.mangaRule,
+        page: _page + 1,
+        offset: _offset,
+        cancelToken: request,
+      );
+      if (request.isCancelled || !mounted || !identical(_token, request)) {
+        return;
+      }
+      int added = 0;
+      for (final MangaSummary item in result.items) {
+        if (_seenKeys.add(item.itemKey)) {
+          _items.add(item);
+          added++;
+        }
+      }
+      setState(() {
+        _page = result.page;
+        _offset = result.nextOffset;
+        _hasMore = result.hasMore;
+        _autoPaused = _hasMore && added == 0;
+      });
+    } catch (e) {
+      if (mounted && !request.isCancelled && identical(_token, request)) {
+        _loadMoreError = MacCmsClient.safeErrorSummary(e);
+      }
+    } finally {
+      if (mounted && !request.isCancelled && identical(_token, request)) {
+        setState(() => _loadingMore = false);
       }
     }
   }
@@ -1224,7 +1304,7 @@ class _MangaSiteCatalogState extends ConsumerState<_MangaSiteCatalog> {
         ),
         (prev, next) {
           if (prev != next) {
-            _load();
+            _loadFirstPage(preserveExisting: _items.isNotEmpty);
           }
         },
       );
@@ -1237,170 +1317,206 @@ class _MangaSiteCatalogState extends ConsumerState<_MangaSiteCatalog> {
     final Dio proxyDio = ref.watch(metadataDioProvider);
     final PlayerAndNetworkPrefs prefs = ref.watch(playerPrefsProvider);
 
-    final Widget scrollView = CustomScrollView(
-      physics: const AlwaysScrollableScrollPhysics(),
-      slivers: [
-        SliverPersistentHeader(
-          pinned: true,
-          delegate: _FilterHeader(
-            rowHeight + 8,
-            Align(
-              alignment: Alignment.centerLeft,
-              child: SizedBox(height: rowHeight, child: widget.sourceRow),
+    final Widget scrollView = NotificationListener<ScrollNotification>(
+      onNotification: (ScrollNotification event) {
+        if (_hasRank &&
+            _hasMore &&
+            !_loading &&
+            !_loadingMore &&
+            !_autoPaused &&
+            _loadMoreError == null &&
+            approachingCatalogEnd(event)) {
+          _loadMore();
+        }
+        return false;
+      },
+      child: CustomScrollView(
+        controller: _scroll,
+        physics: const AlwaysScrollableScrollPhysics(),
+        slivers: [
+          SliverPersistentHeader(
+            pinned: true,
+            delegate: _FilterHeader(
+              rowHeight + 8,
+              Align(
+                alignment: Alignment.centerLeft,
+                child: SizedBox(height: rowHeight, child: widget.sourceRow),
+              ),
             ),
           ),
-        ),
-        if (!_hasRank)
-          SliverPadding(
-            padding: EdgeInsets.fromLTRB(16, 12, 16, wide ? 32 : 120),
-            sliver: SliverToBoxAdapter(
-              child: GemiSectionCard(
-                padding: const EdgeInsets.symmetric(
-                  horizontal: 14,
-                  vertical: 14,
-                ),
-                children: [
-                  Text(
-                    '${widget.site.name} 仅支持按关键词搜索',
-                    style: Theme.of(context).textTheme.titleSmall,
-                  ),
-                  const SizedBox(height: 6),
-                  Text(
-                    wide
-                        ? '该漫画规则未配置排行榜地址，可使用左侧搜索或 ⌘K 查找漫画，或切换至支持榜单的漫画源。'
-                        : '该漫画规则未配置排行榜地址，可直接点击下方按钮搜索漫画，或切换至支持榜单的漫画源。',
-                    style: Theme.of(context).textTheme.bodySmall,
-                  ),
-                  const SizedBox(height: 14),
-                  Wrap(
-                    spacing: 10,
-                    runSpacing: 8,
-                    children: [
-                      FilledButton.tonalIcon(
-                        onPressed: () => GemiNekoShell.searchOf(
-                          context,
-                        ).open(domain: SearchDomain.manga),
-                        icon: const Icon(FLucideIcons.search, size: 15),
-                        label: const Text('搜索漫画'),
-                      ),
-                      if (widget.hasMultipleSources)
-                        OutlinedButton.icon(
-                          onPressed: widget.switchSource,
-                          icon: const Icon(
-                            FLucideIcons.chevronsUpDown,
-                            size: 15,
-                          ),
-                          label: const Text('切换漫画源'),
-                        ),
-                    ],
-                  ),
-                ],
-              ),
-            ),
-          )
-        else ...[
-          // 已有长榜单刷新失败时，将错误恢复条置顶展示在吸顶栏下方，同时保留旧内容。
-          if (_items.isNotEmpty && _error != null)
+          if (!_hasRank)
             SliverPadding(
-              padding: const EdgeInsets.fromLTRB(16, 6, 16, 0),
+              padding: EdgeInsets.fromLTRB(16, 12, 16, wide ? 32 : 120),
               sliver: SliverToBoxAdapter(
-                child: Recovery(
-                  '漫画列表刷新失败：$_error',
-                  retry: _load,
-                  switchSource: widget.switchSource,
-                  switchLabel: '切换漫画源',
-                ),
-              ),
-            ),
-          if (_items.isNotEmpty)
-            SliverPadding(
-              padding: const EdgeInsets.fromLTRB(16, 12, 16, 0),
-              sliver: AdaptivePosterGrid(
-                itemCount: _items.length,
-                itemBuilder: (BuildContext context, int i) {
-                  final MangaSummary item = _items[i];
-                  final Dio coverDio = item.useProxy ? proxyDio : directDio;
-                  final String coverKey =
-                      item.useProxy && prefs.proxySplitEnabled
-                      ? 'manga-cover-proxy-${prefs.metadataProxyUrl}'
-                      : 'manga-cover';
-                  final String heroTag =
-                      'browse-manga:${item.sourceKey}:${item.mangaId}:$i';
-                  return MediaPosterCard(
-                    title: item.title,
-                    subtitle: item.author,
-                    coverUrl: item.coverUrl,
-                    dio: coverDio,
-                    proxyKey: coverKey,
-                    headers: item.headers,
-                    placeholderIcon: FLucideIcons.bookOpen,
-                    heroTag: heroTag,
-                    onTap: () => context.push(
-                      Uri(
-                        pathSegments: [
-                          '',
-                          'manga',
-                          'detail',
-                          item.sourceKey,
-                          item.mangaId,
-                        ],
-                        queryParameters: {'hero': heroTag},
-                      ).toString(),
+                child: GemiSectionCard(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 14,
+                    vertical: 14,
+                  ),
+                  children: [
+                    Text(
+                      '${widget.site.name} 仅支持按关键词搜索',
+                      style: Theme.of(context).textTheme.titleSmall,
                     ),
-                  );
-                },
+                    const SizedBox(height: 6),
+                    Text(
+                      wide
+                          ? '该漫画规则未配置排行榜地址，可使用左侧搜索或 ⌘K 查找漫画，或切换至支持榜单的漫画源。'
+                          : '该漫画规则未配置排行榜地址，可直接点击下方按钮搜索漫画，或切换至支持榜单的漫画源。',
+                      style: Theme.of(context).textTheme.bodySmall,
+                    ),
+                    const SizedBox(height: 14),
+                    Wrap(
+                      spacing: 10,
+                      runSpacing: 8,
+                      children: [
+                        FilledButton.tonalIcon(
+                          onPressed: () => GemiNekoShell.searchOf(
+                            context,
+                          ).open(domain: SearchDomain.manga),
+                          icon: const Icon(FLucideIcons.search, size: 15),
+                          label: const Text('搜索漫画'),
+                        ),
+                        if (widget.hasMultipleSources)
+                          OutlinedButton.icon(
+                            onPressed: widget.switchSource,
+                            icon: const Icon(
+                              FLucideIcons.chevronsUpDown,
+                              size: 15,
+                            ),
+                            label: const Text('切换漫画源'),
+                          ),
+                      ],
+                    ),
+                  ],
+                ),
               ),
             )
-          else if (_loading)
-            const SliverPadding(
-              padding: EdgeInsets.all(16),
-              sliver: SliverPosterGridSkeleton(itemCount: 8),
-            ),
-          SliverPadding(
-            padding: EdgeInsets.fromLTRB(16, 12, 16, wide ? 32 : 120),
-            sliver: SliverToBoxAdapter(
-              child: _items.isEmpty && _error != null
-                  ? Recovery(
-                      '漫画列表加载失败：$_error',
-                      retry: _load,
-                      switchSource: widget.switchSource,
-                      switchLabel: '切换漫画源',
-                    )
-                  : _loading
-                  ? const CatalogLoading('正在加载漫画榜')
-                  : _items.isEmpty
-                  ? GemiSectionCard(
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 14,
-                        vertical: 14,
+          else ...[
+            // 已有长榜单刷新失败时，将错误恢复条置顶展示在吸顶栏下方，同时保留旧内容。
+            if (_items.isNotEmpty && _error != null)
+              SliverPadding(
+                padding: const EdgeInsets.fromLTRB(16, 6, 16, 0),
+                sliver: SliverToBoxAdapter(
+                  child: Recovery(
+                    '漫画列表刷新失败：$_error',
+                    retry: () => _loadFirstPage(preserveExisting: true),
+                    switchSource: widget.switchSource,
+                    switchLabel: '切换漫画源',
+                  ),
+                ),
+              ),
+            if (_items.isNotEmpty)
+              SliverPadding(
+                padding: const EdgeInsets.fromLTRB(16, 12, 16, 0),
+                sliver: AdaptivePosterGrid(
+                  itemCount: _items.length,
+                  itemBuilder: (BuildContext context, int i) {
+                    final MangaSummary item = _items[i];
+                    final Dio coverDio = item.useProxy ? proxyDio : directDio;
+                    final String coverKey =
+                        item.useProxy && prefs.proxySplitEnabled
+                        ? 'manga-cover-proxy-${prefs.metadataProxyUrl}'
+                        : 'manga-cover';
+                    final String heroTag =
+                        'browse-manga:${item.sourceKey}:${item.mangaId}:$i';
+                    return MediaPosterCard(
+                      title: item.title,
+                      subtitle: item.author,
+                      coverUrl: item.coverUrl,
+                      dio: coverDio,
+                      proxyKey: coverKey,
+                      headers: item.headers,
+                      placeholderIcon: FLucideIcons.bookOpen,
+                      heroTag: heroTag,
+                      onTap: () => context.push(
+                        Uri(
+                          pathSegments: [
+                            '',
+                            'manga',
+                            'detail',
+                            item.sourceKey,
+                            item.mangaId,
+                          ],
+                          queryParameters: {'hero': heroTag},
+                        ).toString(),
                       ),
-                      children: [
-                        Text(
-                          '当前漫画源热门榜暂无内容，可下拉刷新或直接搜索作品。',
-                          style: Theme.of(context).textTheme.bodySmall,
+                    );
+                  },
+                ),
+              )
+            else if (_loading)
+              const SliverPadding(
+                padding: EdgeInsets.all(16),
+                sliver: SliverPosterGridSkeleton(itemCount: 8),
+              ),
+            SliverPadding(
+              padding: EdgeInsets.fromLTRB(16, 12, 16, wide ? 32 : 120),
+              sliver: SliverToBoxAdapter(
+                child: _items.isEmpty && _error != null
+                    ? Recovery(
+                        '漫画列表加载失败：$_error',
+                        retry: _loadFirstPage,
+                        switchSource: widget.switchSource,
+                        switchLabel: '切换漫画源',
+                      )
+                    : _loading
+                    ? const CatalogLoading('正在加载漫画榜')
+                    : _loadingMore
+                    ? const CatalogLoading('正在加载更多漫画')
+                    : _loadMoreError != null
+                    ? Recovery(
+                        '继续加载失败：$_loadMoreError',
+                        retry: () => _loadMore(manual: true),
+                        switchSource: widget.switchSource,
+                        switchLabel: '切换漫画源',
+                      )
+                    : _hasMore
+                    ? Center(
+                        child: TextButton.icon(
+                          key: const Key('browse-manga-load-more'),
+                          onPressed: () => _loadMore(manual: true),
+                          icon: const Icon(FLucideIcons.chevronDown, size: 15),
+                          label: Text(_autoPaused ? '尝试加载下一页' : '继续浏览'),
                         ),
-                        const SizedBox(height: 12),
-                        Align(
-                          alignment: Alignment.centerLeft,
-                          child: FilledButton.tonalIcon(
-                            onPressed: () => GemiNekoShell.searchOf(
-                              context,
-                            ).open(domain: SearchDomain.manga),
-                            icon: const Icon(FLucideIcons.search, size: 15),
-                            label: const Text('搜索漫画'),
+                      )
+                    : _items.isEmpty
+                    ? GemiSectionCard(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 14,
+                          vertical: 14,
+                        ),
+                        children: [
+                          Text(
+                            '当前漫画源热门榜暂无内容，可下拉刷新或直接搜索作品。',
+                            style: Theme.of(context).textTheme.bodySmall,
                           ),
-                        ),
-                      ],
-                    )
-                  : const SizedBox.shrink(),
+                          const SizedBox(height: 12),
+                          Align(
+                            alignment: Alignment.centerLeft,
+                            child: FilledButton.tonalIcon(
+                              onPressed: () => GemiNekoShell.searchOf(
+                                context,
+                              ).open(domain: SearchDomain.manga),
+                              icon: const Icon(FLucideIcons.search, size: 15),
+                              label: const Text('搜索漫画'),
+                            ),
+                          ),
+                        ],
+                      )
+                    : const SizedBox.shrink(),
+              ),
             ),
-          ),
+          ],
         ],
-      ],
+      ),
     );
 
     if (!_hasRank) return scrollView;
-    return RefreshIndicator(onRefresh: _load, child: scrollView);
+    return RefreshIndicator(
+      onRefresh: () => _loadFirstPage(preserveExisting: _items.isNotEmpty),
+      child: scrollView,
+    );
   }
 }
 

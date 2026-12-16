@@ -26,6 +26,7 @@ class MangaSourceRule {
     required this.pageImage,
     this.mode = MangaRuleMode.html,
     this.rankURL = '',
+    this.rankTotalPath = '',
     this.rankList = '',
     this.rankTitle = '',
     this.rankUrl = '',
@@ -64,6 +65,7 @@ class MangaSourceRule {
   final String pageImage;
   final MangaRuleMode mode;
   final String rankURL;
+  final String rankTotalPath;
   final String rankList;
   final String rankTitle;
   final String rankUrl;
@@ -206,7 +208,11 @@ class MangaRuleParser {
 
     final String rankURL = opt('rankURL');
     if (rankURL.isNotEmpty &&
-        KazumiRuleParser.httpUri(rankURL, base: baseUri) == null) {
+        KazumiRuleParser.httpUri(
+              rankURL.replaceAll('{page}', '1').replaceAll('{offset}', '0'),
+              base: baseUri,
+            ) ==
+            null) {
       throw const FormatException('漫画规则 rankURL 不是合法的 HTTP(S) 地址');
     }
 
@@ -299,6 +305,7 @@ class MangaRuleParser {
 
     final String searchCover = opt('searchCover');
     final String searchAuthor = opt('searchAuthor');
+    final String rankTotalPath = opt('rankTotalPath');
     final String rankList = opt('rankList');
     final String rankTitle = opt('rankTitle');
     final String rankUrl = opt('rankUrl');
@@ -318,6 +325,7 @@ class MangaRuleParser {
       'version': version,
       'baseURL': baseUri.toString(),
       if (rankURL.isNotEmpty) 'rankURL': rankURL,
+      if (rankTotalPath.isNotEmpty) 'rankTotalPath': rankTotalPath,
       if (rankList.isNotEmpty) 'rankList': rankList,
       if (rankTitle.isNotEmpty) 'rankTitle': rankTitle,
       if (rankUrl.isNotEmpty) 'rankUrl': rankUrl,
@@ -367,6 +375,7 @@ class MangaRuleParser {
       pageImage: pageImage,
       mode: ruleMode,
       rankURL: rankURL,
+      rankTotalPath: rankTotalPath,
       rankList: rankList,
       rankTitle: rankTitle,
       rankUrl: rankUrl,

@@ -516,4 +516,159 @@ void main() {
     expect(proxyHit, isTrue);
     expect(directHit, isFalse);
   });
+
+  test('MangaClient 榜单分页支持显式占位符、存量 query/path 自动识别、total 收敛与静默静态源停机', () async {
+    final HttpServer server = await HttpServer.bind(
+      InternetAddress.loopbackIPv4,
+      0,
+    );
+    addTearDown(() => server.close(force: true));
+    final String base = 'http://127.0.0.1:${server.port}/api/v3';
+    final List<String> seenOffsets = <String>[];
+    final List<String> seenPages = <String>[];
+
+    server.listen((HttpRequest req) async {
+      final HttpResponse res = req.response;
+      res.headers.contentType = ContentType.json;
+      if (req.uri.path == '/api/v3/comics') {
+        final String offsetStr = req.uri.queryParameters['offset'] ?? '0';
+        seenOffsets.add(offsetStr);
+        final int offset = int.tryParse(offsetStr) ?? 0;
+        final List<Map<String, dynamic>> batch = switch (offset) {
+          0 => [
+            {'path_word': 'm1', 'name': '第一部'},
+            {'path_word': 'm2', 'name': '第二部'},
+          ],
+          2 => [
+            {'path_word': 'm3', 'name': '第三部'},
+          ],
+          _ => const <Map<String, dynamic>>[],
+        };
+        res.write(
+          jsonEncode({
+            'code': 200,
+            'results': {'total': 3, 'list': batch},
+          }),
+        );
+      } else if (req.uri.path == '/api/v3/paged') {
+        final String pg = req.uri.queryParameters['page'] ?? '1';
+        seenPages.add(pg);
+        final List<Map<String, dynamic>> batch = pg == '1'
+            ? [
+                {'path_word': 'p1', 'name': '分页漫画一'},
+              ]
+            : [
+                {'path_word': 'p2', 'name': '分页漫画二'},
+              ];
+        res.write(
+          jsonEncode({
+            'code': 200,
+            'totalPages': 2,
+            'results': {'list': batch},
+          }),
+        );
+      } else {
+        res.statusCode = HttpStatus.notFound;
+      }
+      await res.close();
+    });
+
+    Map<String, dynamic> buildApiRule(
+      String rankUrl, {
+      String rankTotalPath = '',
+    }) => <String, dynamic>{
+      'type': 'manga',
+      'mode': 'api',
+      'name': '分页测试漫源',
+      'baseURL': base,
+      'rankURL': rankUrl,
+      if (rankTotalPath.isNotEmpty) 'rankTotalPath': rankTotalPath,
+      'searchURL': '$base/search?q=@keyword',
+      'searchList': 'results.list',
+      'searchTitle': 'name',
+      'searchUrl': 'path_word',
+      'chapterList': 'results.list',
+      'chapterTitle': 'name',
+      'chapterUrl': 'uuid',
+      'pageList': 'results.contents',
+      'pageImage': 'url',
+    };
+
+    // 1. 存量无占位符 offset/limit 规则自动推导下一页 URI 并依据 results.total 精准收敛
+    final MangaSourceRule implicitOffsetRule = MangaRuleParser.parseRule(
+      buildApiRule('$base/comics?limit=2&offset=0&ordering=-popular&platform=2'),
+    );
+    expect(
+      MangaClient.detectRankPagingKind(implicitOffsetRule.rankURL),
+      MangaRankPagingKind.offset,
+    );
+    expect(
+      MangaClient.buildRankUri(implicitOffsetRule, page: 2, offset: 2)?.queryParameters['offset'],
+      '2',
+    );
+    expect(
+      MangaClient.buildRankUri(implicitOffsetRule, page: 2, offset: 2)?.queryParameters['ordering'],
+      '-popular',
+    );
+
+    final Dio dio = DioFactory.create();
+    addTearDown(() => dio.close(force: true));
+    final MangaClient client = MangaClient(dio: dio, sourceKey: 'm_paging');
+
+    final MangaRankPage p1 = await client.fetchRankPage(
+      implicitOffsetRule,
+      page: 1,
+      offset: 0,
+    );
+    expect(p1.items.map((e) => e.title).toList(), ['第一部', '第二部']);
+    expect(p1.nextOffset, 2);
+    expect(p1.hasMore, isTrue);
+
+    final MangaRankPage p2 = await client.fetchRankPage(
+      implicitOffsetRule,
+      page: 2,
+      offset: p1.nextOffset,
+    );
+    expect(p2.items.map((e) => e.title).toList(), ['第三部']);
+    expect(p2.nextOffset, 3);
+    expect(p2.hasMore, isFalse);
+    expect(seenOffsets, ['0', '2']);
+
+    // 2. 显式 {page} 占位符 + rankTotalPath 序列化往返、ping 与翻页收敛
+    final MangaSourceRule explicitPageRule = MangaRuleParser.parseRule(
+      buildApiRule('$base/paged?page={page}', rankTotalPath: 'totalPages'),
+    );
+    expect(explicitPageRule.rankTotalPath, 'totalPages');
+    expect(
+      MangaRuleParser.fromJson(explicitPageRule.toCanonicalJson()).rankTotalPath,
+      'totalPages',
+    );
+    expect(await client.ping(explicitPageRule), greaterThanOrEqualTo(0));
+    final MangaRankPage pg1 = await client.fetchRankPage(
+      explicitPageRule,
+      page: 1,
+    );
+    expect(pg1.hasMore, isTrue);
+    final MangaRankPage pg2 = await client.fetchRankPage(
+      explicitPageRule,
+      page: 2,
+    );
+    expect(pg2.items.single.title, '分页漫画二');
+    expect(pg2.hasMore, isFalse);
+    expect(seenPages, ['1', '1', '2']);
+
+    // 3. 路径 /page/1 自动递增，静态 URL 不支持分页（防止空转）
+    final MangaSourceRule pathRule = MangaRuleParser.parseRule(
+      buildApiRule('$base/hot/page/1'),
+    );
+    expect(
+      MangaClient.buildRankUri(pathRule, page: 3)?.path,
+      '/api/v3/hot/page/3',
+    );
+    final MangaSourceRule staticRule = MangaRuleParser.parseRule(
+      buildApiRule('$base/popular'),
+    );
+    expect(MangaClient.supportsRankPagination(staticRule), isFalse);
+    expect(MangaClient.buildRankUri(staticRule, page: 2), isNull);
+  });
 }

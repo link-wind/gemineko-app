@@ -829,6 +829,72 @@ final calendarProvider = FutureProvider.autoDispose
           );
     }, retry: (_, _) => null);
 
+class BangumiCatalogQuery {
+  const BangumiCatalogQuery({
+    this.feed = 'recent',
+    this.tag = '',
+    this.offset = 0,
+    this.limit = BangumiClient.defaultCatalogLimit,
+    this.recentSinceYear,
+    this.revision = 0,
+  });
+
+  final String feed;
+  final String tag;
+  final int offset;
+  final int limit;
+  final int? recentSinceYear;
+  final int revision;
+
+  int? get effectiveRecentSinceYear =>
+      feed == 'recent' ? (recentSinceYear ?? DateTime.now().year - 1) : null;
+
+  // 刷新次数只区分 Riverpod 请求，磁盘上同一偏移始终覆盖原记录；近期热门按年份隔离防跨年污染。
+  String get cacheKey =>
+      'bangumi:catalog:v1:${jsonEncode([feed, tag, offset, limit, effectiveRecentSinceYear])}';
+
+  @override
+  bool operator ==(Object other) =>
+      other is BangumiCatalogQuery &&
+      feed == other.feed &&
+      tag == other.tag &&
+      offset == other.offset &&
+      limit == other.limit &&
+      recentSinceYear == other.recentSinceYear &&
+      revision == other.revision;
+
+  @override
+  int get hashCode =>
+      Object.hash(feed, tag, offset, limit, recentSinceYear, revision);
+}
+
+final bangumiCatalogProvider = FutureProvider.autoDispose
+    .family<CacheResult<BangumiCatalogPage>, BangumiCatalogQuery>((ref, query) {
+      final BangumiClient client = BangumiClient(
+        dio: ref.watch(metadataDioProvider),
+      );
+      final CancelToken token = CancelToken();
+      ref.onDispose(token.cancel);
+      final int? sinceYear = query.effectiveRecentSinceYear;
+      return ref
+          .watch(metaCacheProvider)
+          .getOrFetch(
+            cacheKey: query.cacheKey,
+            ttl: const Duration(minutes: 30),
+            staleTtl: const Duration(days: 7),
+            forceRefresh: query.revision > 0,
+            fetcher: () => client.fetchCatalog(
+              feed: query.feed,
+              tag: query.tag.isEmpty ? null : query.tag,
+              offset: query.offset,
+              limit: query.limit,
+              recentSinceYear: sinceYear,
+              cancelToken: token,
+            ),
+            parse: BangumiClient.parseCatalog,
+          );
+    }, retry: (_, _) => null);
+
 final tmdbProvider = FutureProvider.autoDispose
     .family<TmdbEnrichment?, (String, String)>((ref, item) async {
       final key = ref.watch(secretsProvider).value?.tmdbApiKey.trim() ?? '';

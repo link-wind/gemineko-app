@@ -14,8 +14,17 @@ void main() {
     expect(isAnimeTypeName('日本动漫'), isTrue);
     expect(isAnimeTypeName('国产番剧'), isTrue);
     expect(isAnimeTypeName('动画片'), isTrue);
+    expect(isAnimeTypeName('国漫'), isTrue);
+    expect(isAnimeTypeName('日漫'), isTrue);
+    expect(isAnimeTypeName('欧美漫'), isTrue);
+    expect(isAnimeTypeName('新番'), isTrue);
+    expect(isAnimeTypeName('二次元'), isTrue);
     expect(isAnimeTypeName('科幻片'), isFalse);
     expect(isAnimeTypeName('国产剧'), isFalse);
+    expect(isAnimeTypeName('漫剧'), isFalse);
+    expect(isAnimeTypeName('漫画'), isFalse);
+    expect(isAnimeTypeName('浪漫爱情'), isFalse);
+    expect(isAnimeTypeName('漫威电影'), isFalse);
 
     // Kazumi 规则源无论分类名如何一律归为番剧
     expect(

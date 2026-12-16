@@ -1002,11 +1002,44 @@ void main() {
   });
 
   testWidgets('M2 番剧按星期切换、刷新失败回退缓存，空源引导与导入后自动搜片', (tester) async {
-    int calls = 0, searches = 0;
+    int calendarCalls = 0, searches = 0;
+    final List<String> coverRequests = <String>[];
+    final Uint8List png1x1 = base64Decode(
+      'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=',
+    );
     final c = await launchM2(
       tester,
-      metadata: (_) {
-        if (++calls > 1) return ResponseBody.fromString('', 503);
+      metadata: (r) {
+        if (r.uri.host == 'lain.bgm.tv') {
+          coverRequests.add(r.uri.toString());
+          return ResponseBody.fromBytes(
+            png1x1,
+            200,
+            headers: const {
+              'content-type': ['image/png'],
+            },
+          );
+        }
+        if (r.uri.path == '/v0/search/subjects') {
+          return jsonBody({
+            'total': 1,
+            'limit': 20,
+            'offset': 0,
+            'data': [
+              {
+                'id': 99,
+                'name': 'Catalog Anime',
+                'name_cn': '银河片库番',
+                'date': '2026-01-01',
+                'rating': {'score': 8.8, 'rank': 5},
+                'images': {
+                  'medium': 'http://lain.bgm.tv/r/800/pic/cover/l/99.jpg',
+                },
+              },
+            ],
+          });
+        }
+        if (++calendarCalls > 1) return ResponseBody.fromString('', 503);
         return jsonBody([
           for (int i = 1; i <= 7; i++)
             {
@@ -1017,6 +1050,9 @@ void main() {
                   'name': '原名',
                   'name_cn': '星河$i',
                   'rating': {'score': 8.2},
+                  'images': {
+                    'large': 'http://lain.bgm.tv/pic/cover/l/$i.jpg',
+                  },
                 },
               ],
             },
@@ -1027,9 +1063,22 @@ void main() {
         return catalogResponse(r);
       },
     );
+    c.read(playerPrefsProvider.notifier)
+      ..setMetadataProxyUrl('http://proxy.example.test:8888')
+      ..toggleProxySplit(true);
     await tap(tester, find.text('番剧'));
     expect(find.text('每日新番时刻表'), findsOneWidget);
     expect(find.text('星河${DateTime.now().weekday}'), findsOneWidget);
+    expect(find.text('银河片库番'), findsOneWidget);
+    // Bangumi 明文 HTTP 封面经解析升级为 HTTPS 后通过元数据代理正常加载
+    expect(
+      coverRequests.any((u) => u.startsWith('https://lain.bgm.tv/')),
+      isTrue,
+    );
+    expect(
+      coverRequests.any((u) => u.startsWith('http://lain.bgm.tv/')),
+      isFalse,
+    );
     await tap(tester, find.text('周一'));
     await tap(tester, find.text('星河1'));
     expect(find.text('尚未导入外部片源'), findsOneWidget);
@@ -1812,6 +1861,80 @@ void main() {
       expect(errors.last, isA<FormatException>());
       expect(cancelled, contains(index));
     }
+
+    // 同主机 HTTP → HTTPS 单跳升级（例如 Bangumi HSTS 301）正常成功；跨主机与降级一律拒绝
+    final Uint8List png1x1 = base64Decode(
+      'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=',
+    );
+    final List<String> seenUrls = <String>[];
+    final upgradeDio = cancelAwareMockDio((options, cancel) {
+      expect(options.followRedirects, isFalse);
+      seenUrls.add(options.uri.toString());
+      if (options.uri.scheme == 'http') {
+        return ResponseBody.fromString(
+          '',
+          301,
+          headers: <String, List<String>>{
+            'location': <String>['https://lain.bgm.tv/pic/cover/l/demo.png'],
+          },
+        );
+      }
+      return ResponseBody.fromBytes(
+        png1x1,
+        200,
+        headers: <String, List<String>>{
+          'content-type': <String>['image/png'],
+        },
+      );
+    });
+    Object? upgradeErr;
+    await tester.pumpWidget(
+      Image(
+        key: const ValueKey<String>('upgrade-img'),
+        image: DioNetworkImage(
+          'http://lain.bgm.tv/pic/cover/l/demo.png',
+          dio: upgradeDio,
+          proxyKey: 'upgrade',
+        ),
+        errorBuilder: (_, error, _) {
+          upgradeErr = error;
+          return const SizedBox.shrink();
+        },
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(seenUrls, [
+      'http://lain.bgm.tv/pic/cover/l/demo.png',
+      'https://lain.bgm.tv/pic/cover/l/demo.png',
+    ]);
+    expect(upgradeErr, isNull);
+
+    final crossHostDio = cancelAwareMockDio((options, cancel) {
+      return ResponseBody.fromString(
+        '',
+        301,
+        headers: <String, List<String>>{
+          'location': <String>['https://evil.example.test/steal.png'],
+        },
+      );
+    });
+    Object? crossErr;
+    await tester.pumpWidget(
+      Image(
+        key: const ValueKey<String>('cross-img'),
+        image: DioNetworkImage(
+          'http://lain.bgm.tv/pic/cover/l/x.png',
+          dio: crossHostDio,
+          proxyKey: 'cross',
+        ),
+        errorBuilder: (_, error, _) {
+          crossErr = error;
+          return const SizedBox.shrink();
+        },
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(crossErr, isA<FormatException>());
   });
 
   testWidgets('发现页部分片源失败不展示错误，最近更新只取六个源并去重', (tester) async {

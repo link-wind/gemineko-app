@@ -90,6 +90,25 @@ class MangaPageImage {
   final bool useProxy;
 }
 
+/// 漫画热门/榜单分页方式：显式占位符或常见分页查询/路径参数自动识别。
+enum MangaRankPagingKind { none, offset, page }
+
+class MangaRankPage {
+  const MangaRankPage({
+    required this.items,
+    required this.rawCount,
+    required this.page,
+    required this.nextOffset,
+    required this.hasMore,
+  });
+
+  final List<MangaSummary> items;
+  final int rawCount;
+  final int page;
+  final int nextOffset;
+  final bool hasMore;
+}
+
 class MangaClient {
   const MangaClient({
     required this.dio,
@@ -102,9 +121,166 @@ class MangaClient {
   final Duration timeout;
 
   static const int maxSearchResults = 100;
+  static const int maxRankPages = 50;
   static const int maxChapters = 2000;
   static const int maxChapterPages = 10;
   static const int maxPages = 500;
+
+  static const Set<String> _offsetQueryKeys = <String>{
+    'offset',
+    'start',
+    'skip',
+    'from',
+  };
+  static const Set<String> _pageQueryKeys = <String>{
+    'page',
+    'pg',
+    'p',
+    'pagenum',
+    'page_num',
+    'pn',
+    'pageno',
+    'page_no',
+  };
+  static final RegExp _pathPageRe = RegExp(
+    r'(/(?:page|p)/)(\d+)(?=/|$)',
+    caseSensitive: false,
+  );
+
+  /// 检测漫画规则 `rankURL` 是否支持分页及分页类型（显式占位符优先，其次识别常见 query/path 参数）。
+  static MangaRankPagingKind detectRankPagingKind(String rankUrl) {
+    final String trimmed = rankUrl.trim();
+    if (trimmed.isEmpty) return MangaRankPagingKind.none;
+    if (trimmed.contains('{offset}')) return MangaRankPagingKind.offset;
+    if (trimmed.contains('{page}')) return MangaRankPagingKind.page;
+    final Uri? parsed = Uri.tryParse(trimmed);
+    if (parsed == null) return MangaRankPagingKind.none;
+    for (final MapEntry<String, String> entry
+        in parsed.queryParameters.entries) {
+      final String lower = entry.key.toLowerCase();
+      if (_offsetQueryKeys.contains(lower)) {
+        final int? value = int.tryParse(entry.value.trim());
+        if (value != null && value >= 0) return MangaRankPagingKind.offset;
+      }
+    }
+    for (final MapEntry<String, String> entry
+        in parsed.queryParameters.entries) {
+      final String lower = entry.key.toLowerCase();
+      if (_pageQueryKeys.contains(lower)) {
+        final int? value = int.tryParse(entry.value.trim());
+        if (value != null && value >= 0) return MangaRankPagingKind.page;
+      }
+    }
+    if (_pathPageRe.hasMatch(parsed.path)) {
+      return MangaRankPagingKind.page;
+    }
+    return MangaRankPagingKind.none;
+  }
+
+  /// 是否支持翻页拉取更多热门漫画。
+  static bool supportsRankPagination(MangaSourceRule rule) =>
+      detectRankPagingKind(rule.rankURL) != MangaRankPagingKind.none;
+
+  /// 按页码或偏移量构造榜单请求地址；不支持继续翻页时返回 `null`。
+  static Uri? buildRankUri(
+    MangaSourceRule rule, {
+    int page = 1,
+    int offset = 0,
+  }) {
+    if (rule.rankURL.isEmpty || page < 1 || offset < 0) return null;
+    final Uri baseUri = Uri.parse(rule.baseURL);
+    final String raw = rule.rankURL;
+    if (raw.contains('{offset}') || raw.contains('{page}')) {
+      final String rendered = raw
+          .replaceAll('{offset}', '$offset')
+          .replaceAll('{page}', '$page');
+      return _resolveTargetUri(baseUri, rendered);
+    }
+    final Uri firstUri = _resolveTargetUri(baseUri, raw);
+    if (page == 1 && offset == 0) return firstUri;
+
+    final Map<String, List<String>> allParams = <String, List<String>>{
+      for (final MapEntry<String, List<String>> entry
+          in firstUri.queryParametersAll.entries)
+        entry.key: List<String>.of(entry.value),
+    };
+    for (final MapEntry<String, List<String>> entry in allParams.entries) {
+      if (!_offsetQueryKeys.contains(entry.key.toLowerCase())) continue;
+      final int? baseOffset = entry.value.isNotEmpty
+          ? int.tryParse(entry.value.first.trim())
+          : null;
+      if (baseOffset != null && baseOffset >= 0) {
+        allParams[entry.key] = <String>['${baseOffset + offset}'];
+        return firstUri.replace(queryParameters: allParams);
+      }
+    }
+    for (final MapEntry<String, List<String>> entry in allParams.entries) {
+      if (!_pageQueryKeys.contains(entry.key.toLowerCase())) continue;
+      final int? basePage = entry.value.isNotEmpty
+          ? int.tryParse(entry.value.first.trim())
+          : null;
+      if (basePage != null && basePage >= 0) {
+        allParams[entry.key] = <String>['${basePage + (page - 1)}'];
+        return firstUri.replace(queryParameters: allParams);
+      }
+    }
+    final RegExpMatch? match = _pathPageRe.firstMatch(firstUri.path);
+    if (match != null) {
+      final int? basePage = int.tryParse(match.group(2)!);
+      if (basePage != null && basePage >= 0) {
+        final String nextPath = firstUri.path.replaceRange(
+          match.start,
+          match.end,
+          '${match.group(1)}${basePage + (page - 1)}',
+        );
+        return firstUri.replace(path: nextPath);
+      }
+    }
+    return null;
+  }
+
+  static int _extractBaseOffset(String rankUrl) {
+    if (rankUrl.contains('{offset}')) return 0;
+    final Uri? parsed = Uri.tryParse(rankUrl);
+    if (parsed == null) return 0;
+    for (final MapEntry<String, String> entry
+        in parsed.queryParameters.entries) {
+      if (_offsetQueryKeys.contains(entry.key.toLowerCase())) {
+        final int? value = int.tryParse(entry.value.trim());
+        if (value != null && value >= 0) return value;
+      }
+    }
+    return 0;
+  }
+
+  static int? _inferApiTotal(
+    Object? decoded,
+    String listPath,
+    String explicitTotalPath,
+  ) {
+    if (explicitTotalPath.isNotEmpty) {
+      return _JsonPath.selectInt(decoded, explicitTotalPath);
+    }
+    final String normalized = listPath
+        .trim()
+        .replaceFirst(RegExp(r'^\$\.?'), '')
+        .replaceAll(RegExp(r'\[\*?\]$'), '');
+    final int lastDot = normalized.lastIndexOf('.');
+    final String prefix = lastDot >= 0 ? normalized.substring(0, lastDot) : '';
+    final List<String> candidates = <String>[
+      if (prefix.isNotEmpty) '$prefix.total',
+      if (prefix.isNotEmpty) '$prefix.totalCount',
+      if (prefix.isNotEmpty) '$prefix.total_count',
+      'total',
+      'totalCount',
+      'total_count',
+    ];
+    for (final String path in candidates) {
+      final int? total = _JsonPath.selectInt(decoded, path);
+      if (total != null && total >= 0) return total;
+    }
+    return null;
+  }
 
   static String encodeMangaId(String url) =>
       base64Url.encode(utf8.encode(url)).replaceAll('=', '');
@@ -121,7 +297,7 @@ class MangaClient {
     final Stopwatch sw = Stopwatch()..start();
     final Uri baseUri = Uri.parse(rule.baseURL);
     final Uri target = rule.rankURL.isNotEmpty
-        ? _resolveTargetUri(baseUri, rule.rankURL)
+        ? (buildRankUri(rule, page: 1, offset: 0) ?? baseUri)
         : baseUri;
     await _load(rule, target, cancelToken: cancelToken);
     return sw.elapsedMilliseconds;
@@ -130,11 +306,36 @@ class MangaClient {
   Future<List<MangaSummary>> fetchRank(
     MangaSourceRule rule, {
     CancelToken? cancelToken,
+  }) async => (await fetchRankPage(rule, cancelToken: cancelToken)).items;
+
+  /// 分页拉取漫画热门榜/目录，返回当前页条目、原始计数、下一页偏移及是否仍可继续加载。
+  Future<MangaRankPage> fetchRankPage(
+    MangaSourceRule rule, {
+    int page = 1,
+    int offset = 0,
+    CancelToken? cancelToken,
   }) async {
-    if (rule.rankURL.isEmpty) return const <MangaSummary>[];
+    if (rule.rankURL.isEmpty) {
+      return MangaRankPage(
+        items: const <MangaSummary>[],
+        rawCount: 0,
+        page: page,
+        nextOffset: offset,
+        hasMore: false,
+      );
+    }
+    final Uri? target = buildRankUri(rule, page: page, offset: offset);
+    if (target == null) {
+      return MangaRankPage(
+        items: const <MangaSummary>[],
+        rawCount: 0,
+        page: page,
+        nextOffset: offset,
+        hasMore: false,
+      );
+    }
     final Uri baseUri = Uri.parse(rule.baseURL);
-    final Uri target = _resolveTargetUri(baseUri, rule.rankURL);
-    final ({String body, Uri finalUri}) page = await _load(
+    final ({String body, Uri finalUri}) response = await _load(
       rule,
       target,
       cancelToken: cancelToken,
@@ -154,28 +355,63 @@ class MangaClient {
     final String authorRule = rule.rankAuthor.isNotEmpty
         ? rule.rankAuthor
         : rule.searchAuthor;
-    return rule.isApi
-        ? _parseSummaryListApi(
-            rule,
-            baseUri: baseUri,
-            finalUri: page.finalUri,
-            body: page.body,
-            listPath: listRule,
-            titlePath: titleRule,
-            urlPath: urlRule,
-            coverPath: coverRule,
-            authorPath: authorRule,
-          )
-        : _parseSummaryListHtml(
-            rule,
-            finalUri: page.finalUri,
-            body: page.body,
-            listXpath: listRule,
-            titleXpath: titleRule,
-            urlXpath: urlRule,
-            coverXpath: coverRule,
-            authorXpath: authorRule,
-          );
+    final MangaRankPagingKind pagingKind = detectRankPagingKind(rule.rankURL);
+    final List<MangaSummary> items;
+    final int rawCount;
+    int? apiTotal;
+    if (rule.isApi) {
+      final Object? decoded = _decodeJson(response.body);
+      rawCount = _JsonPath.selectList(decoded, listRule).length;
+      items = _parseSummaryListFromDecoded(
+        rule,
+        baseUri: baseUri,
+        finalUri: response.finalUri,
+        decoded: decoded,
+        listPath: listRule,
+        titlePath: titleRule,
+        urlPath: urlRule,
+        coverPath: coverRule,
+        authorPath: authorRule,
+      );
+      if (pagingKind == MangaRankPagingKind.offset) {
+        apiTotal = _inferApiTotal(decoded, listRule, rule.rankTotalPath);
+      } else if (pagingKind == MangaRankPagingKind.page &&
+          rule.rankTotalPath.isNotEmpty) {
+        apiTotal = _JsonPath.selectInt(decoded, rule.rankTotalPath);
+      }
+    } else {
+      items = _parseSummaryListHtml(
+        rule,
+        finalUri: response.finalUri,
+        body: response.body,
+        listXpath: listRule,
+        titleXpath: titleRule,
+        urlXpath: urlRule,
+        coverXpath: coverRule,
+        authorXpath: authorRule,
+      );
+      rawCount = items.length;
+    }
+
+    final int step = rawCount > 0 ? rawCount : items.length;
+    final int nextOffset = offset + step;
+    final int baseOffset = _extractBaseOffset(rule.rankURL);
+    bool hasMore =
+        items.isNotEmpty &&
+        pagingKind != MangaRankPagingKind.none &&
+        page < maxRankPages;
+    if (hasMore && apiTotal != null) {
+      hasMore = pagingKind == MangaRankPagingKind.offset
+          ? (baseOffset + nextOffset) < apiTotal
+          : page < apiTotal;
+    }
+    return MangaRankPage(
+      items: items,
+      rawCount: step,
+      page: page,
+      nextOffset: nextOffset,
+      hasMore: hasMore,
+    );
   }
 
   Future<List<MangaSummary>> search(
@@ -302,8 +538,29 @@ class MangaClient {
     required String urlPath,
     required String coverPath,
     required String authorPath,
+  }) => _parseSummaryListFromDecoded(
+    rule,
+    baseUri: baseUri,
+    finalUri: finalUri,
+    decoded: _decodeJson(body),
+    listPath: listPath,
+    titlePath: titlePath,
+    urlPath: urlPath,
+    coverPath: coverPath,
+    authorPath: authorPath,
+  );
+
+  List<MangaSummary> _parseSummaryListFromDecoded(
+    MangaSourceRule rule, {
+    required Uri baseUri,
+    required Uri finalUri,
+    required Object? decoded,
+    required String listPath,
+    required String titlePath,
+    required String urlPath,
+    required String coverPath,
+    required String authorPath,
   }) {
-    final Object? decoded = _decodeJson(body);
     final List<Object?> items = _JsonPath.selectList(decoded, listPath);
     final List<MangaSummary> out = <MangaSummary>[];
     final Set<String> seenIds = <String>{};

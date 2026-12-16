@@ -15,7 +15,9 @@ enum MediaDomain {
 }
 
 /// 番剧 / 动漫 / 动画分类识别正则（供发现页、索引页、全局搜索与收藏归类共享）。
-final RegExp animeCategoryRe = RegExp('番剧|动漫|动画|卡通');
+final RegExp animeCategoryRe = RegExp(
+  '番剧|动漫|动画|卡通|国漫|日漫|美漫|欧美漫|港台漫|日韩漫|新番|里番|二次元',
+);
 
 /// 判定给定分类名是否属于动漫/番剧分类。
 bool isAnimeTypeName(String typeName) =>

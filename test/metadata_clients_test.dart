@@ -142,6 +142,137 @@ void main() {
       ['星河', 55, 8.1, '2025-05-05', 'https://img.example.test/poster'],
     );
     expect(() => BangumiClient.parse('[]'), throwsFormatException);
+
+    // Bangumi 明文 HTTP 封面自动升级为 HTTPS，拒绝内嵌 userInfo 与非法端口
+    expect(
+      BangumiClient.normalizePosterUrl('http://lain.bgm.tv/pic/cover/l/1.jpg'),
+      'https://lain.bgm.tv/pic/cover/l/1.jpg',
+    );
+    expect(
+      BangumiClient.normalizePosterUrl('http://bgm.tv/pic/cover/c/2.jpg?x=1'),
+      'https://bgm.tv/pic/cover/c/2.jpg?x=1',
+    );
+    expect(
+      BangumiClient.normalizePosterUrl(
+        'http://user:pass@lain.bgm.tv/pic/cover/l/1.jpg',
+      ),
+      isEmpty,
+    );
+    expect(
+      BangumiClient.normalizePosterUrl('http://lain.bgm.tv:8080/pic/1.jpg'),
+      'http://lain.bgm.tv:8080/pic/1.jpg',
+    );
+  });
+
+  test('Bangumi 番剧片库支持三档榜单、题材筛选、分页与安全拦截', () async {
+    final List<RequestOptions> requests = <RequestOptions>[];
+    final BangumiClient client = BangumiClient(
+      baseUrl: base,
+      dio: mockDio((RequestOptions r) {
+        requests.add(r);
+        return jsonBody({
+          'total': 42,
+          'limit': 20,
+          'offset': int.parse(r.uri.queryParameters['offset'] ?? '0'),
+          'data': [
+            {
+              'id': 101,
+              'name': 'Original Name',
+              'name_cn': '星海物语',
+              'date': '2026-01-15',
+              'rating': {'score': 8.7, 'rank': 12},
+              'images': {
+                'large': 'http://lain.bgm.tv/pic/cover/l/101.jpg',
+                'medium': 'http://lain.bgm.tv/r/800/pic/cover/l/101.jpg',
+              },
+            },
+            {
+              'id': 102,
+              'name': 'Fallback Only',
+              'name_cn': '',
+              'date': '2025-10-01',
+              'rating': {'score': 0, 'rank': 0},
+              'images': {'common': 'https://lain.bgm.tv/r/400/pic/102.jpg'},
+            },
+          ],
+        });
+      }),
+    );
+
+    final BangumiCatalogPage page1 = BangumiClient.parseCatalog(
+      await client.fetchCatalog(
+        feed: 'recent',
+        tag: '科幻',
+        offset: 0,
+        limit: 20,
+        recentSinceYear: 2025,
+      ),
+    );
+    expect(requests.last.method, 'POST');
+    expect(requests.last.uri.path, '/v0/search/subjects');
+    expect(requests.last.uri.queryParameters, {'limit': '20', 'offset': '0'});
+    final Map<String, dynamic> body1 =
+        jsonDecode(requests.last.data as String) as Map<String, dynamic>;
+    expect(body1['sort'], 'heat');
+    expect(body1['filter'], {
+      'type': [2],
+      'air_date': ['>=2025-01-01'],
+      'tag': ['科幻'],
+    });
+    expect(page1.total, 42);
+    expect(page1.hasMore, isTrue);
+    expect(page1.items, hasLength(2));
+    expect(page1.items.first.title, '星海物语');
+    expect(page1.items.first.year, '2026');
+    expect(page1.items.first.rank, 12);
+    expect(page1.items.first.score, 8.7);
+    // 优先使用 800px medium 并升级为 https
+    expect(
+      page1.items.first.posterUrl,
+      'https://lain.bgm.tv/r/800/pic/cover/l/101.jpg',
+    );
+    expect(page1.items.last.title, 'Fallback Only');
+    expect(page1.items.last.score, isNull);
+    expect(page1.items.last.rank, isNull);
+
+    await client.fetchCatalog(feed: 'rank', offset: 20);
+    final Map<String, dynamic> body2 =
+        jsonDecode(requests.last.data as String) as Map<String, dynamic>;
+    expect(body2['sort'], 'rank');
+    expect(body2['filter'], {
+      'type': [2],
+      'rank': ['>0'],
+    });
+
+    await client.fetchCatalog(feed: 'popular', offset: 40);
+    final Map<String, dynamic> body3 =
+        jsonDecode(requests.last.data as String) as Map<String, dynamic>;
+    expect(body3['sort'], 'heat');
+    expect(body3['filter'], {
+      'type': [2],
+    });
+
+    // 非法参数本地直接拒绝，不发起请求
+    final int before = requests.length;
+    await expectLater(client.fetchCatalog(feed: 'bad'), throwsFormatException);
+    await expectLater(client.fetchCatalog(offset: -1), throwsFormatException);
+    await expectLater(client.fetchCatalog(limit: 0), throwsFormatException);
+    await expectLater(
+      client.fetchCatalog(tag: 'a' * 33),
+      throwsFormatException,
+    );
+    expect(requests.length, before);
+
+    // 近期热门缓存键按年份隔离，避免跨年污染
+    const BangumiCatalogQuery q2025 = BangumiCatalogQuery(
+      feed: 'recent',
+      recentSinceYear: 2025,
+    );
+    const BangumiCatalogQuery q2026 = BangumiCatalogQuery(
+      feed: 'recent',
+      recentSinceYear: 2026,
+    );
+    expect(q2025.cacheKey, isNot(q2026.cacheKey));
   });
 
   test('Bangumi 取消、2 MiB 上限与 HTTP 错误脱敏', () async {

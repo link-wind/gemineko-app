@@ -56,9 +56,9 @@ class SourceSearchEvent {
 }
 
 /// 每个空闲工作槽取下一项，取消订阅时同时终止在途请求。
-Stream<T> concurrentSources<T>(
-  List<ParsedSourceSite> sources,
-  Future<T> Function(ParsedSourceSite, CancelToken) run, {
+Stream<T> concurrentMap<S, T>(
+  List<S> items,
+  Future<T> Function(S, CancelToken) run, {
   int maxConcurrency = 4,
   CancelToken? cancelToken,
 }) {
@@ -76,12 +76,12 @@ Stream<T> concurrentSources<T>(
   }
 
   Future<void> worker() async {
-    while (next < sources.length && !controller.isClosed) {
-      final site = sources[next++];
+    while (next < items.length && !controller.isClosed) {
+      final S item = items[next++];
       final token = CancelToken();
       active.add(token);
       try {
-        final value = await run(site, token);
+        final value = await run(item, token);
         if (!controller.isClosed) controller.add(value);
       } catch (e, st) {
         if (!controller.isClosed) controller.addError(e, st);
@@ -99,12 +99,25 @@ Stream<T> concurrentSources<T>(
     }
     cancelToken?.whenCancel.then((_) => stop());
     await Future.wait(
-      List.generate(min(maxConcurrency, sources.length), (_) => worker()),
+      List.generate(min(maxConcurrency, items.length), (_) => worker()),
     );
     await controller.close();
   };
   return controller.stream;
 }
+
+/// 每个空闲工作槽取下一项，取消订阅时同时终止在途请求。
+Stream<T> concurrentSources<T>(
+  List<ParsedSourceSite> sources,
+  Future<T> Function(ParsedSourceSite, CancelToken) run, {
+  int maxConcurrency = 4,
+  CancelToken? cancelToken,
+}) => concurrentMap<ParsedSourceSite, T>(
+  sources,
+  run,
+  maxConcurrency: maxConcurrency,
+  cancelToken: cancelToken,
+);
 
 class CinemaAggregator {
   const CinemaAggregator(this.client, {this.proxyDio});
