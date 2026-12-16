@@ -19,9 +19,16 @@
 
 前往 [Releases](../../releases) 下载对应平台安装包：
 
-- **Android**：推荐 `android-arm64-v8a.apk`（主流设备），或 `android-universal.apk`
-- **macOS**：`macos-universal.dmg` / `macos-universal.zip`（或 `macos-arm64`，未签名公证时若系统拦截，可执行 `xattr -cr /Applications/GemiNeko.app`）
-- **Windows (x64)**：`windows-x64.zip`（解压后运行 `gemineko_app.exe`）
+- **Android**：推荐 `GemiNeko-*-android-arm64-v8a.apk`（主流设备），或 `android-universal.apk`（自 `v0.1.4` 起启用固定正式密钥签名，支持平滑覆盖升级）
+- **macOS**：`macos-universal.dmg` / `macos-universal.zip`（未签名公证时若系统拦截，可执行 `xattr -cr /Applications/GemiNeko.app`）
+- **Windows (x64)**：推荐下载 `GemiNeko-*-windows-x64-setup.exe` 一键安装（已内置 MSVC 运行库、SQLite 与 libmpv），也可下载 `windows-x64-portable.zip` 完整解压后运行 `GemiNeko.exe`
+
+## 代码签名与开源协议（Code Signing Policy & License）
+
+- **License**：[MIT License](LICENSE)
+- **Code Signing Policy**：详见 [CODE_SIGNING_POLICY.md](CODE_SIGNING_POLICY.md)
+  - Free code signing provided by [SignPath.io](https://signpath.io), certificate by [SignPath Foundation](https://signpath.org).
+  - 纯本地离线优先客户端，零遥测、零内置内容源，详见隐私声明：[CODE_SIGNING_POLICY.md](CODE_SIGNING_POLICY.md#privacy-policy--隐私政策)。
 
 ## 本地验证与构建
 

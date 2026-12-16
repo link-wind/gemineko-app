@@ -111,11 +111,35 @@ jobs:
       - name: Install dependencies
         run: flutter pub get
 
+      - name: Prepare Android release keystore
+        id: android-signing
+        env:
+          KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          if [ -n "${KEYSTORE_B64}" ] && [ -n "${KEYSTORE_PASSWORD}" ] && [ -n "${KEY_ALIAS}" ] && [ -n "${KEY_PASSWORD}" ]; then
+            KEYSTORE_FILE="${RUNNER_TEMP}/gemineko-release.jks"
+            printf '%s' "${KEYSTORE_B64}" | base64 --decode > "${KEYSTORE_FILE}"
+            chmod 600 "${KEYSTORE_FILE}"
+            echo "ANDROID_KEYSTORE_PATH=${KEYSTORE_FILE}" >> "$GITHUB_ENV"
+            echo "signed=true" >> "$GITHUB_OUTPUT"
+            echo "Android release keystore prepared."
+          else
+            echo "signed=false" >> "$GITHUB_OUTPUT"
+            echo "Android release secrets not configured; falling back to debug signing."
+          fi
+
       - name: Build Android APKs (universal + split-per-abi)
         env:
           TAG: ${{ needs.verify.outputs.tag }}
           BUILD_NAME: ${{ needs.verify.outputs.build_name }}
           BUILD_NUMBER: ${{ needs.verify.outputs.build_number }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: |
           set -euo pipefail
           mkdir -p dist
@@ -130,6 +154,26 @@ jobs:
             cp build/app/outputs/flutter-apk/app-armeabi-v7a-release.apk "dist/GemiNeko-${TAG}-android-armeabi-v7a.apk"
           fi
           ls -lh dist/
+
+      - name: Verify Android APK release signature
+        if: steps.android-signing.outputs.signed == 'true'
+        env:
+          TAG: ${{ needs.verify.outputs.tag }}
+        run: |
+          set -euo pipefail
+          for apk in dist/*.apk; do
+            echo "Verifying ${apk}..."
+            CERT_INFO=$(keytool -printcert -jarfile "${apk}")
+            echo "${CERT_INFO}" | grep -E "Owner:|SHA256:"
+            if echo "${CERT_INFO}" | grep -q "CN=Android Debug"; then
+              echo "ERROR: ${apk} was signed with debug key instead of release keystore!"
+              exit 1
+            fi
+          done
+
+      - name: Clean up temporary Android keystore
+        if: always()
+        run: rm -f "${RUNNER_TEMP}/gemineko-release.jks"
 
       - name: Upload Android artifacts
         uses: actions/upload-artifact@v4
@@ -286,6 +330,55 @@ jobs:
           }
           Get-ChildItem $releaseDir | Select-Object Name, Length
 
+      - name: Detect SignPath Windows code signing configuration
+        id: signpath-config
+        shell: pwsh
+        env:
+          SP_TOKEN: ${{ secrets.SIGNPATH_API_TOKEN }}
+          SP_ORG_ID: ${{ secrets.SIGNPATH_ORGANIZATION_ID }}
+          SP_APP_SLUG: ${{ vars.SIGNPATH_APP_ARTIFACT_SLUG }}
+        run: |
+          $enabled = (-not [string]::IsNullOrWhiteSpace($env:SP_TOKEN)) -and (-not [string]::IsNullOrWhiteSpace($env:SP_ORG_ID))
+          $signApp = $enabled -and (-not [string]::IsNullOrWhiteSpace($env:SP_APP_SLUG))
+          "enabled=$($enabled.ToString().ToLowerInvariant())" >> $env:GITHUB_OUTPUT
+          "sign_app=$($signApp.ToString().ToLowerInvariant())" >> $env:GITHUB_OUTPUT
+          Write-Host "SignPath Windows signing enabled=$enabled sign_app=$signApp"
+
+      - name: Upload unsigned GemiNeko.exe for SignPath (optional stage 1)
+        if: steps.signpath-config.outputs.sign_app == 'true'
+        id: upload-unsigned-app
+        uses: actions/upload-artifact@v4
+        with:
+          name: unsigned-windows-app
+          path: build/windows/x64/runner/Release/GemiNeko.exe
+          retention-days: 1
+          if-no-files-found: error
+
+      - name: Sign GemiNeko.exe via SignPath Foundation (optional stage 1)
+        if: steps.signpath-config.outputs.sign_app == 'true'
+        uses: signpath/github-action-submit-signing-request@v3
+        with:
+          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
+          organization-id: ${{ secrets.SIGNPATH_ORGANIZATION_ID }}
+          project-slug: ${{ vars.SIGNPATH_PROJECT_SLUG || 'gemineko-app' }}
+          signing-policy-slug: ${{ vars.SIGNPATH_SIGNING_POLICY_SLUG || 'release-signing' }}
+          artifact-configuration-slug: ${{ vars.SIGNPATH_APP_ARTIFACT_SLUG }}
+          github-artifact-id: ${{ steps.upload-unsigned-app.outputs.artifact-id }}
+          wait-for-completion: true
+          output-artifact-directory: signed-windows-app
+
+      - name: Apply & verify signed GemiNeko.exe
+        if: steps.signpath-config.outputs.sign_app == 'true'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $signed = Get-ChildItem -Path "signed-windows-app" -Recurse -Filter "GemiNeko.exe" | Select-Object -First 1
+          if (-not $signed) { throw "Signed GemiNeko.exe not found in SignPath output." }
+          $sig = Get-AuthenticodeSignature -FilePath $signed.FullName
+          Write-Host "GemiNeko.exe signature status: $($sig.Status) signer=$($sig.SignerCertificate.Subject)"
+          if ($sig.Status -ne 'Valid') { throw "Invalid Authenticode signature on GemiNeko.exe: $($sig.Status)" }
+          Copy-Item -Path $signed.FullName -Destination "build\windows\x64\runner\Release\GemiNeko.exe" -Force
+
       - name: Package Windows EXE installer (Inno Setup) and portable ZIP
         env:
           TAG: ${{ needs.verify.outputs.tag }}
@@ -333,6 +426,44 @@ jobs:
           }
 
           Get-ChildItem $distDir | Select-Object Name, Length
+
+      - name: Upload unsigned Windows installer for SignPath
+        if: steps.signpath-config.outputs.enabled == 'true'
+        id: upload-unsigned-installer
+        uses: actions/upload-artifact@v4
+        with:
+          name: unsigned-windows-installer
+          path: dist/GemiNeko-*-windows-x64-setup.exe
+          retention-days: 1
+          if-no-files-found: error
+
+      - name: Sign Windows EXE installer via SignPath Foundation
+        if: steps.signpath-config.outputs.enabled == 'true'
+        uses: signpath/github-action-submit-signing-request@v3
+        with:
+          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
+          organization-id: ${{ secrets.SIGNPATH_ORGANIZATION_ID }}
+          project-slug: ${{ vars.SIGNPATH_PROJECT_SLUG || 'gemineko-app' }}
+          signing-policy-slug: ${{ vars.SIGNPATH_SIGNING_POLICY_SLUG || 'release-signing' }}
+          artifact-configuration-slug: ${{ vars.SIGNPATH_INSTALLER_ARTIFACT_SLUG || 'windows-installer' }}
+          github-artifact-id: ${{ steps.upload-unsigned-installer.outputs.artifact-id }}
+          wait-for-completion: true
+          output-artifact-directory: signed-windows-installer
+
+      - name: Apply & verify signed Windows EXE installer
+        if: steps.signpath-config.outputs.enabled == 'true'
+        env:
+          TAG: ${{ needs.verify.outputs.tag }}
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $expectedName = "GemiNeko-$env:TAG-windows-x64-setup.exe"
+          $signed = Get-ChildItem -Path "signed-windows-installer" -Recurse -Filter "*.exe" | Select-Object -First 1
+          if (-not $signed) { throw "Signed Windows setup EXE not found in SignPath output." }
+          $sig = Get-AuthenticodeSignature -FilePath $signed.FullName
+          Write-Host "Installer signature status: $($sig.Status) signer=$($sig.SignerCertificate.Subject)"
+          if ($sig.Status -ne 'Valid') { throw "Invalid Authenticode signature on installer: $($sig.Status)" }
+          Copy-Item -Path $signed.FullName -Destination "dist\$expectedName" -Force
 
       - name: Smoke test Windows EXE installer (silent install, launch & uninstall)
         env:
@@ -392,6 +523,7 @@ jobs:
       - name: Download all artifacts
         uses: actions/download-artifact@v4
         with:
+          pattern: release-*
           path: dist
           merge-multiple: true
 
@@ -418,12 +550,13 @@ jobs:
           纯本地跨平台多媒体客户端（**Android / macOS / Windows**），严格遵循**零内置内容源**原则，不依赖自建后端。
 
           ### 下载说明
-          - **Android**：现代手机推荐 `GemiNeko-{tag}-android-arm64-v8a.apk`（体积更小）；不确定设备架构请下载 `GemiNeko-{tag}-android-universal.apk`。
+          - **Android**：现代手机推荐 `GemiNeko-{tag}-android-arm64-v8a.apk`（体积更小）；不确定设备架构请下载 `GemiNeko-{tag}-android-universal.apk`。（已使用固定正式密钥签名，后续版本支持直接覆盖升级；如从 `v0.1.3` 及更早测试签名版升级，先备份导出 `.json` 后卸载旧版再安装一次即可。）
           - **macOS**：下载 `.dmg`（拖拽至「应用程序」）或免挂载 `.zip`（支持 Apple Silicon；Universal 构建同时兼容 Intel Mac）。当前未签名公证，若系统提示「已损坏」或无法验证开发者，可在终端执行：
             ```bash
             xattr -cr /Applications/GemiNeko.app
             ```
           - **Windows (x64)**：推荐直接下载安装程序 `GemiNeko-{tag}-windows-x64-setup.exe`（已内置 Visual C++ 运行库、SQLite 与 libmpv，双击一键安装并创建桌面/开始菜单快捷方式，支持标准卸载与覆盖升级）；绿色免安装用户也可下载 `GemiNeko-{tag}-windows-x64-portable.zip` 完整解压后运行 `GemiNeko.exe`。
+          - **代码签名与隐私策略**：详见 [CODE_SIGNING_POLICY.md](https://github.com/link-wind/gemineko-app/blob/main/CODE_SIGNING_POLICY.md)（Free code signing provided by SignPath.io, certificate by SignPath Foundation）。
 
           ### 核心能力
           - **零内置源 & 自配规则仓库**：支持手动粘贴或导入 `.json` 配置文件（MoonTV / TVBox / LibreTV / Kazumi 规则 / 声明式漫画规则 / Base58 / Base64），并在「设置 → 规则仓库」中支持添加 Kazumi `index.json` 仓库与远程订阅链接，在线搜索、按需安装与版本更新检测。
