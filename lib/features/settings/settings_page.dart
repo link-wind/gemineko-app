@@ -225,7 +225,7 @@ class SettingsPage extends ConsumerWidget {
           GemiSwitchTile(
             icon: FLucideIcons.split,
             title: '元数据 / 视频流代理分流',
-            subtitle: '仅元数据、勾选代理的漫画源与规则仓库使用下方代理，视频流直连。',
+            subtitle: '仅元数据、勾选代理的漫画源与规则仓库使用下方代理，代理失效自动直连重试，视频流始终直连。',
             value: prefs.proxySplitEnabled,
             onChanged: ref.read(playerPrefsProvider.notifier).toggleProxySplit,
           ),

@@ -66,7 +66,7 @@
 | **形变搜索与 `⌘K` 命令面板** | `lib/shared/widgets/morphing_top_search.dart` | 窄屏右上玻璃球原地展开；桌面端居中 `cmdk` 命令面板，支持 `⌘K`/`Ctrl+K`、影视 / 番剧 / 漫画三档检索（影视排除 Kazumi 与动漫命中，番剧聚合 Kazumi 与动漫命中）、最近 10 条历史、三类本地源按域对称直达 `/browse` 与 `Esc` 恢复原焦点 |
 | **影院海报与续播体系** | `lib/shared/widgets/catalog.dart` | `MediaPosterCard` 统一 `10px` 圆角、`0.6px` 内镜面边框、仅缩放海报画面（标题固定）、高对比评分丸子；`ResumeTile` 历史续看行带三类媒体发丝微标与永不截断进度数字 |
 | **沉浸详情共享组件** | `lib/shared/widgets/detail_components.dart` | `DetailImmersiveBackdrop` 全页铺满海报沉浸舞台（横版剧照清澈铺满、竖版海报柔焦铺满、5 段纵向影院光幕 + 轻视差 + 滚动护眼薄纱；OLED 严格零模糊零渐变改用实色纯黑遮罩）、`DetailImmersiveSection` 轻透承托面、`DetailBackdropSliverAppBar` 通透呼吸开篇与折叠实色顶栏、`DetailPoster` 10px 圆角、`DetailRangeChunkBar` 50 集/话虚拟分段 |
-| **NipaPlay 沉浸播放与阅读** | `lib/features/player/*`<br>`lib/features/manga/manga_reader_page.dart` | `14–16px` 扁平磨砂顶/底 HUD 与 Specular Rim（全屏按钮统一置于底部右下角、精简细轨音量条与无冗余侧栏）、macOS 原生全屏空间双向同步、Android/iOS 重力感应自动横屏全屏与 `shortEdges` 挖孔延伸、全屏右侧玻璃选集/换源抽屉、10px 剧集网格、Lucide 图标、平直细轨进度条、双击累加反馈（OLED 改实色胶囊）、Canvas 弹幕与 Anime4K 超清抽屉；漫画支持四阅读模式、双页中缝（OLED 实色黑线）、三档阅读底色与高对比章末过渡卡 |
+| **NipaPlay 沉浸播放与阅读** | `lib/features/player/*`<br>`lib/features/manga/manga_reader_page.dart` | `14–16px` 扁平纯柔光磨砂顶/底 HUD 与 Specular Rim（禁用液态折射避免反射字幕、全屏按钮统一置于底部右下角、精简细轨音量条与无冗余侧栏）、macOS 原生全屏空间双向同步、Android/iOS 重力感应自动横屏全屏与 `shortEdges` 挖孔延伸、全屏右侧磨砂选集/换源抽屉、10px 剧集网格、Lucide 图标、平直细轨进度条、双击累加反馈（OLED 改实色胶囊）、Canvas 弹幕与 Anime4K 超清抽屉；漫画支持四阅读模式、双页中缝（OLED 实色黑线）、三档阅读底色与高对比章末过渡卡 |
 
 ---
 

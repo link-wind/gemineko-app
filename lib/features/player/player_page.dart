@@ -1132,6 +1132,7 @@ class _PlayerPageState extends ConsumerState<PlayerPage>
                                 data: drawerForui,
                                 child: GlassPanel(
                                   forceDark: true,
+                                  refractionStrength: 0,
                                   radius: 16,
                                   rimStrength: 0.85,
                                   child: Material(

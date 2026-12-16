@@ -14,6 +14,7 @@ import 'package:gemineko_app/protocols/maccms/maccms_client.dart';
 import 'package:gemineko_app/protocols/maccms/subscription_parser.dart';
 import 'package:gemineko_app/protocols/metadata/douban_client.dart';
 import 'package:gemineko_app/shared/widgets/backup_file_port.dart';
+import 'package:gemineko_app/shared/widgets/floating_glass_dock.dart';
 import 'package:gemineko_app/shared/widgets/wavy_progress_bar.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -320,6 +321,40 @@ void main() {
       await tester.pumpAndSettle();
       expect(latest, closeTo(0.5, 0.05));
       expect(committed, closeTo(0.5, 0.05));
+    });
+
+    testWidgets('播放器所有悬浮 HUD GlassPanel 禁用液态光学折射（refractionStrength == 0）', (
+      WidgetTester tester,
+    ) async {
+      final AppDatabase db = AppDatabase.memory();
+      addTearDown(db.close);
+      tester.view.physicalSize = const Size(1280, 800);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.reset);
+
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [
+            appDatabaseProvider.overrideWithValue(db),
+            directHttpDioProvider.overrideWithValue(
+              mockDio((_) => jsonBody({'subjects': []})),
+            ),
+          ],
+          child: const GemiNekoApp(),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.text('体验播放器交互'));
+      await tester.pumpAndSettle();
+
+      final List<GlassPanel> panels = tester
+          .widgetList<GlassPanel>(find.byType(GlassPanel))
+          .toList();
+      expect(panels, isNotEmpty);
+      for (final GlassPanel panel in panels) {
+        expect(panel.refractionStrength, 0);
+      }
     });
   });
 }

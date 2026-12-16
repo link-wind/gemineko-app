@@ -546,7 +546,10 @@ final metadataDioProvider = Provider<Dio>((ref) {
       (prefs) => prefs.proxySplitEnabled ? prefs.metadataProxyUrl : null,
     ),
   );
-  final dio = DioFactory.create(proxyUrl: proxy);
+  final dio = DioFactory.create(
+    proxyUrl: proxy,
+    fallbackDirectOnFailure: true,
+  );
   ref.onDispose(() => dio.close(force: true));
   return dio;
 });

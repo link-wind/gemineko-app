@@ -240,7 +240,9 @@ class _GlassPanelState extends State<GlassPanel> {
   @override
   void initState() {
     super.initState();
-    _ensureShader();
+    if (widget.refractionStrength > 0.01) {
+      _ensureShader();
+    }
   }
 
   void _ensureShader() {
@@ -283,7 +285,7 @@ class _GlassPanelState extends State<GlassPanel> {
     final BorderRadius corners = BorderRadius.circular(widget.radius);
     final double dpr = MediaQuery.devicePixelRatioOf(context);
 
-    if (!opaque && _shader == null) {
+    if (!opaque && widget.refractionStrength > 0.01 && _shader == null) {
       _ensureShader();
     }
 
@@ -317,7 +319,10 @@ class _GlassPanelState extends State<GlassPanel> {
         : null;
 
     final bool useLensShader =
-        !opaque && _shader != null && strength >= 0.55;
+        !opaque &&
+        widget.refractionStrength > 0.01 &&
+        _shader != null &&
+        strength >= 0.55;
 
     final ui.ImageFilter backdropFilter;
     final Color veilColor;

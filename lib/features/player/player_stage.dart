@@ -161,6 +161,7 @@ class _PlayerStageState extends State<_PlayerStage> {
   Widget capsule(String label, {IconData? icon, double? progress}) =>
       GlassPanel(
         forceDark: true,
+        refractionStrength: 0,
         radius: 14,
         rimStrength: 0.78,
         child: Padding(
@@ -495,6 +496,7 @@ class _PlayerStageState extends State<_PlayerStage> {
                             : safePad.top),
                     child: GlassPanel(
                       forceDark: true,
+                      refractionStrength: 0,
                       radius: 14,
                       child: IconButton(
                         tooltip: '解锁',
@@ -647,6 +649,7 @@ class _PlayerStageState extends State<_PlayerStage> {
         : VisualDensity.standard;
     return GlassPanel(
       forceDark: true,
+      refractionStrength: 0,
       radius: compact ? 14 : 16,
       rimStrength: 0.82,
       child: Row(
@@ -747,6 +750,7 @@ class _PlayerStageState extends State<_PlayerStage> {
         : VisualDensity.standard;
     return GlassPanel(
       forceDark: true,
+      refractionStrength: 0,
       radius: compact ? 14 : 16,
       rimStrength: 0.82,
       child: ValueListenableBuilder<Duration?>(
