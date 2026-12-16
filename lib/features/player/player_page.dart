@@ -1207,16 +1207,28 @@ class _PlayerPageState extends ConsumerState<PlayerPage>
         return const AdShieldSwitch(
           labelOverride: 'MP4 直连',
           activeOverride: false,
+          iconOnly: true,
         );
       }
       if (clean && target?.proxied == false) {
-        return const AdShieldSwitch(
-          labelOverride: '偏好已开 · 当前直连',
+        final String label = target?.mode.startsWith('离线') == true
+            ? target!.mode
+            : '偏好已开 · 当前直连';
+        return AdShieldSwitch(
+          labelOverride: label,
           activeOverride: false,
+          iconOnly: true,
+        );
+      }
+      if (target?.mode.isNotEmpty == true) {
+        return AdShieldSwitch(
+          labelOverride: target!.mode,
+          activeOverride: target!.proxied,
+          iconOnly: true,
         );
       }
     }
-    return const AdShieldSwitch();
+    return const AdShieldSwitch(iconOnly: true);
   }
 
   Widget panel(
@@ -1239,7 +1251,6 @@ class _PlayerPageState extends ConsumerState<PlayerPage>
       letterSpacing: 0.3,
     );
     final count = episodes?.length ?? 12;
-    final String? modeBadge = args == null ? '线路 $line' : target?.mode;
     return CustomScrollView(
       primary: false,
       slivers: [
@@ -1260,55 +1271,12 @@ class _PlayerPageState extends ConsumerState<PlayerPage>
                 ),
                 const SizedBox(height: 6),
               ],
-              Wrap(
-                alignment: WrapAlignment.spaceBetween,
-                crossAxisAlignment: WrapCrossAlignment.center,
-                spacing: 8,
-                runSpacing: 8,
-                children: [
-                  if (modeBadge != null && modeBadge.isNotEmpty)
-                    Container(
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 9,
-                        vertical: 4,
-                      ),
-                      decoration: BoxDecoration(
-                        color: gemi.subtleSurface,
-                        borderRadius: BorderRadius.circular(8),
-                        border: Border.all(
-                          color: gemi.glassBorder,
-                          width: 0.55,
-                        ),
-                      ),
-                      child: Text(
-                        modeBadge,
-                        style: textTheme.labelSmall?.copyWith(
-                          color: gemi.mutedText,
-                          fontWeight: FontWeight.w500,
-                        ),
-                      ),
-                    ),
-                  _shield(clean),
-                ],
-              ),
-              if (args != null && info != null) ...[
-                const SizedBox(height: 8),
-                Text(
-                  info.guardAborted
-                      ? '护栏保护 · 原样透传'
-                      : '已拦截 ${info.removedSegments} 段广告 · ${info.removedDurationSec}s',
-                  style: textTheme.bodySmall?.copyWith(
-                    color: gemi.readableAccent,
-                  ),
-                ),
-              ],
               if (args != null) ...[
                 if (switching != null) ...[
-                  const SizedBox(height: 10),
                   const LinearProgressIndicator(minHeight: 2),
+                  const SizedBox(height: 10),
                 ],
                 if (sources.length > 1) ...[
-                  const SizedBox(height: 12),
                   Text('片源', style: sectionCaption),
                   const SizedBox(height: 6),
                   Wrap(
@@ -1327,9 +1295,9 @@ class _PlayerPageState extends ConsumerState<PlayerPage>
                         ),
                     ],
                   ),
+                  const SizedBox(height: 12),
                 ],
                 if (args.lines.length > 1) ...[
-                  const SizedBox(height: 12),
                   Text('线路', style: sectionCaption),
                   const SizedBox(height: 6),
                   Wrap(
@@ -1344,8 +1312,36 @@ class _PlayerPageState extends ConsumerState<PlayerPage>
                         ),
                     ],
                   ),
+                  const SizedBox(height: 12),
                 ],
               ] else ...[
+                Row(
+                  children: [
+                    Container(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 9,
+                        vertical: 4,
+                      ),
+                      decoration: BoxDecoration(
+                        color: gemi.subtleSurface,
+                        borderRadius: BorderRadius.circular(8),
+                        border: Border.all(
+                          color: gemi.glassBorder,
+                          width: 0.55,
+                        ),
+                      ),
+                      child: Text(
+                        '线路 $line',
+                        style: textTheme.labelSmall?.copyWith(
+                          color: gemi.mutedText,
+                          fontWeight: FontWeight.w500,
+                        ),
+                      ),
+                    ),
+                    const Spacer(),
+                    _shield(clean),
+                  ],
+                ),
                 const SizedBox(height: 10),
                 GemiSwitchTile(
                   icon: FLucideIcons.triangleAlert,
@@ -1353,19 +1349,37 @@ class _PlayerPageState extends ConsumerState<PlayerPage>
                   value: failed,
                   onChanged: simulate,
                 ),
+                const SizedBox(height: 12),
               ],
-              const SizedBox(height: 14),
               Row(
-                crossAxisAlignment: CrossAxisAlignment.baseline,
-                textBaseline: TextBaseline.alphabetic,
                 children: [
-                  Text('选集', style: heading),
-                  if (args != null) ...[
-                    const SizedBox(width: 8),
-                    Text('共 $count 集', style: sectionCaption),
-                  ],
+                  Expanded(
+                    child: Row(
+                      crossAxisAlignment: CrossAxisAlignment.baseline,
+                      textBaseline: TextBaseline.alphabetic,
+                      children: [
+                        Text('选集', style: heading),
+                        if (args != null) ...[
+                          const SizedBox(width: 8),
+                          Text('共 $count 集', style: sectionCaption),
+                        ],
+                      ],
+                    ),
+                  ),
+                  if (args != null) _shield(clean),
                 ],
               ),
+              if (args != null && info != null) ...[
+                const SizedBox(height: 6),
+                Text(
+                  info.guardAborted
+                      ? '护栏保护 · 原样透传'
+                      : '已拦截 ${info.removedSegments} 段广告 · ${info.removedDurationSec}s',
+                  style: textTheme.bodySmall?.copyWith(
+                    color: gemi.readableAccent,
+                  ),
+                ),
+              ],
               const SizedBox(height: 10),
             ],
           ),

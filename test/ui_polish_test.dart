@@ -31,6 +31,7 @@ import 'package:gemineko_app/protocols/maccms/subscription_parser.dart';
 import 'package:gemineko_app/protocols/manga/manga_client.dart';
 import 'package:gemineko_app/protocols/manga/manga_rule.dart';
 import 'package:gemineko_app/shared/theme/cover_palette.dart';
+import 'package:gemineko_app/shared/widgets/ad_shield_switch.dart';
 import 'package:gemineko_app/shared/widgets/ambient_canvas.dart';
 import 'package:gemineko_app/shared/widgets/catalog.dart';
 import 'package:gemineko_app/shared/widgets/detail_components.dart';
@@ -5557,10 +5558,12 @@ void main() {
         await tester.pumpAndSettle();
         await tap(tester, find.text('第1集'));
 
-        // 1. 精简侧栏：无冗余「当前片源」和「正在解析播放地址…」，单线路不显示无意义的线路切换胶囊
+        // 1. 精简侧栏：无冗余「当前片源」「正在解析播放地址…」与 127. 文本，单线路不显示无意义的线路切换胶囊，仅用纯图标护盾
         expect(find.textContaining('当前片源'), findsNothing);
         expect(find.text('正在解析播放地址…'), findsNothing);
+        expect(find.textContaining('127.'), findsNothing);
         expect(find.widgetWithText(GemiFilterPill, '唯一线路'), findsNothing);
+        expect(find.byType(AdShieldSwitch), findsOneWidget);
         expect(find.text('选集'), findsOneWidget);
         expect(find.text('共 2 集'), findsOneWidget);
 

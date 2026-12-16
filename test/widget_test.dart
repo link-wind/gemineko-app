@@ -1321,7 +1321,8 @@ void main() {
     expect(e.url!.queryParameters, isEmpty);
     final proxy = c.read(hlsLocalProxyProvider) as WidgetProxy;
     expect(proxy.upstreamFor(e.url), raw);
-    expect(find.text('HLS · 127.0.0.1 去广告清洗'), findsOneWidget);
+    expect(find.textContaining('127.'), findsNothing);
+    expect(find.byTooltip('HLS · 去广告'), findsOneWidget);
     final String reqId = proxy.requestIdFor(e.url)!;
     proxy.events.add(
       HlsAdCleanStats(
@@ -1405,7 +1406,7 @@ void main() {
     expect(engines, hasLength(2));
     expect(engines.last.url!.host, 'v.example.test');
     expect(find.textContaining('自动回退'), findsOneWidget);
-    expect(find.text('偏好已开 · 当前直连'), findsOneWidget);
+    expect(find.byTooltip('偏好已开 · 当前直连'), findsOneWidget);
     expect(c.read(playerPrefsProvider).hlsAdCleanEnabled, isTrue);
     engines.last.errors.add('HTTP 403 https://secret.example.test/q');
     await tester.pumpAndSettle();
@@ -1454,7 +1455,7 @@ void main() {
     fail = false;
     await tap(tester, find.widgetWithText(GemiFilterPill, '乙站'));
     expect(engines.last.url!.path, '/film.mp4');
-    expect(find.text('MP4 直连'), findsOneWidget);
+    expect(find.byTooltip('MP4 直连'), findsOneWidget);
     expect(engines.last.start, const Duration(seconds: 33));
     engines.last.emitFirstFrame();
     engines.last.bufferEvents.add(false);
@@ -2198,8 +2199,8 @@ void main() {
     expect(find.textContaining('合法 JSON'), findsOneWidget);
     await tap(tester, find.text('切换其他片源'));
     await tap(tester, find.text('播放'));
-    expect(find.textContaining('HLS ·'), findsOneWidget);
-    expect(find.text('127.0.0.1 清洗'), findsOneWidget);
+    expect(find.textContaining('127.'), findsNothing);
+    expect(find.byTooltip('HLS · 去广告'), findsOneWidget);
     expect(tester.takeException(), isNull);
     await tap(tester, find.byTooltip('返回'));
     await tap(tester, find.byTooltip('返回'));
@@ -2207,7 +2208,7 @@ void main() {
     await tap(tester, find.text('收藏'));
     await tap(tester, find.text('历史'));
     await tap(tester, find.text('星河'));
-    expect(find.textContaining('HLS ·'), findsOneWidget);
+    expect(find.byTooltip('HLS · 去广告'), findsOneWidget);
   });
   testWidgets('代理地址拒绝无效输入，合法值在本地设置中可恢复', (tester) async {
     await launch(tester);
@@ -2340,7 +2341,7 @@ void main() {
     expect(find.text('星河'), findsOneWidget);
     await tap(tester, find.text('星河'));
     await tap(tester, find.text('第2集'));
-    expect(find.textContaining('MP4 ·'), findsOneWidget);
+    expect(find.byTooltip('MP4 直连'), findsOneWidget);
     expect(find.byType(GlassPanel), findsAtLeastNWidgets(2));
     await tap(tester, find.byType(WavyProgressBar));
     final db = container.read(appDatabaseProvider);
@@ -2709,7 +2710,7 @@ void main() {
     await tap(tester, find.text('模拟流异常'));
     await tester.tap(find.text('直连原流重试'));
     await tester.pump();
-    expect(find.text('原流直连'), findsOneWidget);
+    expect(find.byTooltip('原流直连'), findsOneWidget);
     expect(find.textContaining('清单请求超时'), findsNothing);
     await tap(tester, find.byTooltip('返回'));
     expect(find.byType(FloatingGlassDock), findsOneWidget);

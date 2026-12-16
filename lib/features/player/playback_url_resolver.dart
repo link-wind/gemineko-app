@@ -58,7 +58,7 @@ class PlaybackUrlResolver {
       );
       return PlaybackTarget(
         proxyUri,
-        'HLS · 127.0.0.1 去广告清洗',
+        'HLS · 去广告',
         proxied: true,
         requestId: reqId,
       );
