@@ -89,6 +89,16 @@ abstract final class MacOsWindowBridge {
     }
   }
 
+  static Future<void> setFullScreen(bool enabled) async {
+    try {
+      await _channel.invokeMethod<void>('setFullScreen', enabled);
+    } on MissingPluginException {
+      // 单元测试或非 macOS 平台安全忽略。
+    } on PlatformException {
+      // 忽略偶发系统全屏切换拒绝。
+    }
+  }
+
   static void attachFullScreenHandler(ValueChanged<bool> onChanged) {
     _channel.setMethodCallHandler((MethodCall call) async {
       if (call.method == 'onFullScreenChanged' && call.arguments is bool) {

@@ -47,6 +47,7 @@ class Cover extends ConsumerWidget {
     this.radius = 10,
     this.cacheWidth = 480,
     this.aspectRatio = 2 / 3,
+    this.alignment = Alignment.center,
     this.placeholderIcon = FLucideIcons.film,
     this.innerBorder = true,
     this.dio,
@@ -57,7 +58,8 @@ class Cover extends ConsumerWidget {
   final String url;
   final double radius;
   final int cacheWidth;
-  final double aspectRatio;
+  final double? aspectRatio;
+  final AlignmentGeometry alignment;
   final IconData placeholderIcon;
   final bool innerBorder;
   final Dio? dio;
@@ -135,6 +137,7 @@ class Cover extends ConsumerWidget {
             ),
           ),
           fit: BoxFit.cover,
+          alignment: alignment,
           gaplessPlayback: true,
           frameBuilder: frameBuilder,
           errorBuilder: errorBuilder,
@@ -156,6 +159,7 @@ class Cover extends ConsumerWidget {
               ),
             ),
             fit: BoxFit.cover,
+            alignment: alignment,
             gaplessPlayback: true,
             frameBuilder: frameBuilder,
             errorBuilder: errorBuilder,
@@ -165,6 +169,7 @@ class Cover extends ConsumerWidget {
       return Image.network(
         url,
         fit: BoxFit.cover,
+        alignment: alignment,
         cacheWidth: cacheWidth,
         gaplessPlayback: true,
         frameBuilder: frameBuilder,
@@ -172,10 +177,12 @@ class Cover extends ConsumerWidget {
       );
     }
 
-    final Widget clipped = ClipRRect(
-      borderRadius: BorderRadius.circular(radius),
-      child: AspectRatio(aspectRatio: aspectRatio, child: buildImage()),
-    );
+    final Widget content = aspectRatio == null
+        ? SizedBox.expand(child: buildImage())
+        : AspectRatio(aspectRatio: aspectRatio!, child: buildImage());
+    final Widget clipped = radius > 0
+        ? ClipRRect(borderRadius: BorderRadius.circular(radius), child: content)
+        : content;
     if (!innerBorder || radius <= 0) {
       return clipped;
     }

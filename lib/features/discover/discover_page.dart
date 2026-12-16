@@ -669,9 +669,14 @@ class _AnimeDiscoverViewState extends ConsumerState<_AnimeDiscoverView> {
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: <Widget>[
+                    Divider(
+                      height: 18,
+                      thickness: 0.55,
+                      color: context.gemiColors.glassBorder,
+                    ),
                     GemiSectionHeader(
                       '番剧片库',
-                      padding: const EdgeInsets.fromLTRB(0, 4, 0, 10),
+                      padding: const EdgeInsets.fromLTRB(0, 6, 0, 10),
                       trailing: Row(
                         mainAxisSize: MainAxisSize.min,
                         children: <Widget>[
@@ -917,7 +922,7 @@ class _TmdbCatalogState extends ConsumerState<_TmdbCatalog> {
     final bool keepHeroSlot =
         heroes.isEmpty && catalog.isLoading && _hadHero;
     final bool wide = MediaQuery.sizeOf(context).width >= 840;
-    final double heroHeight = wide ? 410 : 330;
+    final double heroHeight = wide ? 430 : 330;
     final Set<int> heroIds = heroes.map((TmdbCatalogItem item) => item.id).toSet();
     final List<TmdbCatalogItem> grid = items
         .where((TmdbCatalogItem item) => !heroIds.contains(item.id))
@@ -1197,7 +1202,7 @@ class _TmdbCatalogState extends ConsumerState<_TmdbCatalog> {
                 ),
               ),
             ),
-            // 6. 本地片源「最近更新」
+            // 6. 尾部扩展插槽
             ...widget.trailing,
           ],
         ),
@@ -1552,7 +1557,7 @@ class _HeroCarouselState extends State<_HeroCarousel> {
   Widget build(BuildContext context) {
     final bool wide = MediaQuery.sizeOf(context).width >= 840;
     final int count = widget.items.length;
-    final double height = wide ? 410 : 330;
+    final double height = wide ? 430 : 330;
     return MouseRegion(
       onEnter: (_) => setState(() => hovering = true),
       onExit: (_) => setState(() => hovering = false),

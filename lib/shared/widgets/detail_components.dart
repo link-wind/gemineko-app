@@ -4,6 +4,7 @@ library;
 import 'dart:ui' as ui;
 
 import 'package:dio/dio.dart';
+import 'package:flutter/foundation.dart' show ValueListenable;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:forui/forui.dart';
 import 'package:material_ui/material_ui.dart';
@@ -72,6 +73,166 @@ class DetailPoster extends StatelessWidget {
   }
 }
 
+/// 详情页全页海报沉浸背景舞台（影视 / 番剧 / 漫画共享）。
+///
+/// - 海报铺满整页视口，支持微妙滚动视差与下拉微幅呼吸放大；
+/// - 非 OLED 模式：横版剧照清晰铺满、竖版海报柔焦铺满，叠 5 段影院级纵向光幕与随滚动渐深的护眼薄纱；
+/// - OLED 纯黑模式：严格零 `ImageFiltered`、零 `BackdropFilter`、零渐变，仅用清晰海报 + 实色半透纯黑遮罩。
+class DetailImmersiveBackdrop extends StatelessWidget {
+  const DetailImmersiveBackdrop({
+    super.key,
+    required this.child,
+    this.backdropUrl = '',
+    this.isLandscapeBackdrop = false,
+    this.scrollOffset,
+    this.dio,
+    this.proxyKey,
+    this.headers = const <String, String>{},
+  });
+
+  final Widget child;
+  final String backdropUrl;
+  final bool isLandscapeBackdrop;
+  final ValueListenable<double>? scrollOffset;
+  final Dio? dio;
+  final String? proxyKey;
+  final Map<String, String> headers;
+
+  @override
+  Widget build(BuildContext context) {
+    final String cleanUrl = MacCmsClient.sanitizeHttpUrl(backdropUrl);
+    if (cleanUrl.isEmpty) return child;
+
+    final GemiNekoSemanticColors gemi = context.gemiColors;
+    final bool isDark = Theme.of(context).brightness == Brightness.dark;
+    final bool reduced = GemiNekoMotion.reduced(context);
+
+    Widget rawCover = Cover(
+      cleanUrl,
+      radius: 0,
+      aspectRatio: null,
+      alignment: const Alignment(0, -0.35),
+      cacheWidth: 960,
+      innerBorder: false,
+      dio: dio,
+      proxyKey: proxyKey,
+      headers: headers,
+    );
+    if (!isLandscapeBackdrop && !gemi.isOled) {
+      rawCover = ImageFiltered(
+        imageFilter: ui.ImageFilter.blur(sigmaX: 11, sigmaY: 11),
+        child: Transform.scale(scale: 1.08, child: rawCover),
+      );
+    }
+
+    Widget buildLayer(double offset, Widget coverLayer) {
+      final double parallaxY = reduced
+          ? 0.0
+          : -(offset.clamp(0.0, 640.0) * 0.08);
+      final double stretchScale = reduced
+          ? 1.04
+          : offset < 0
+          ? 1.04 + ((-offset) / 640.0).clamp(0.0, 0.14)
+          : 1.04;
+      final double scrollDepthT = (offset / 360.0).clamp(0.0, 1.0);
+
+      return Stack(
+        fit: StackFit.expand,
+        children: [
+          ClipRect(
+            key: const ValueKey<String>('detail-immersive-backdrop'),
+            child: Transform.translate(
+              offset: Offset(0, parallaxY),
+              child: Transform.scale(
+                scale: stretchScale,
+                alignment: Alignment.topCenter,
+                child: coverLayer,
+              ),
+            ),
+          ),
+          if (!gemi.isOled) ...[
+            DecoratedBox(
+              decoration: BoxDecoration(
+                gradient: LinearGradient(
+                  begin: Alignment.topCenter,
+                  end: Alignment.bottomCenter,
+                  colors: <Color>[
+                    gemi.canvas.withValues(alpha: isDark ? 0.12 : 0.14),
+                    gemi.canvas.withValues(alpha: isDark ? 0.36 : 0.46),
+                    gemi.canvas.withValues(alpha: isDark ? 0.68 : 0.78),
+                    gemi.canvas.withValues(alpha: isDark ? 0.80 : 0.88),
+                    gemi.canvas.withValues(alpha: isDark ? 0.88 : 0.93),
+                  ],
+                  stops: const <double>[0.0, 0.24, 0.50, 0.76, 1.0],
+                ),
+              ),
+            ),
+            if (scrollDepthT > 0.01)
+              ColoredBox(
+                color: gemi.canvas.withValues(
+                  alpha: scrollDepthT * (isDark ? 0.12 : 0.08),
+                ),
+              ),
+          ] else
+            ColoredBox(
+              color: Colors.black.withValues(
+                alpha: 0.74 + scrollDepthT * 0.18,
+              ),
+            ),
+        ],
+      );
+    }
+
+    return Stack(
+      fit: StackFit.expand,
+      children: [
+        Positioned.fill(
+          child: IgnorePointer(
+            child: scrollOffset == null
+                ? buildLayer(0.0, rawCover)
+                : ValueListenableBuilder<double>(
+                    valueListenable: scrollOffset!,
+                    child: rawCover,
+                    builder: (_, double offset, Widget? coverLayer) =>
+                        buildLayer(offset, coverLayer!),
+                  ),
+          ),
+        ),
+        child,
+      ],
+    );
+  }
+}
+
+/// 沉浸详情页轻透承托面板（保证全页海报之上简介、选集等文本始终具备高对比可读性）。
+class DetailImmersiveSection extends StatelessWidget {
+  const DetailImmersiveSection({
+    super.key,
+    required this.child,
+    this.padding = const EdgeInsets.all(14),
+  });
+
+  final Widget child;
+  final EdgeInsetsGeometry padding;
+
+  @override
+  Widget build(BuildContext context) {
+    final GemiNekoSemanticColors gemi = context.gemiColors;
+    final bool isDark = Theme.of(context).brightness == Brightness.dark;
+    final Color fill = gemi.isOled
+        ? gemi.elevatedSurface
+        : gemi.elevatedSurface.withValues(alpha: isDark ? 0.60 : 0.80);
+    return DecoratedBox(
+      decoration: BoxDecoration(
+        color: fill,
+        borderRadius: BorderRadius.circular(14),
+        border: Border.all(color: gemi.glassBorder, width: 0.6),
+      ),
+      child: Padding(padding: padding, child: child),
+    );
+  }
+}
+
 /// 沉浸详情页固定顶栏 + 全出血 Backdrop 头图（滚动收起时自动显现片名与实色背板）。
 class DetailBackdropSliverAppBar extends ConsumerWidget {
   const DetailBackdropSliverAppBar({
@@ -80,6 +241,7 @@ class DetailBackdropSliverAppBar extends ConsumerWidget {
     required this.onBack,
     this.backdropUrl = '',
     this.isLandscapeBackdrop = false,
+    this.immersiveFullPage = false,
     this.dio,
     this.proxyKey,
     this.headers = const <String, String>{},
@@ -89,6 +251,7 @@ class DetailBackdropSliverAppBar extends ConsumerWidget {
   final VoidCallback onBack;
   final String backdropUrl;
   final bool isLandscapeBackdrop;
+  final bool immersiveFullPage;
   final Dio? dio;
   final String? proxyKey;
   final Map<String, String> headers;
@@ -150,6 +313,96 @@ class DetailBackdropSliverAppBar extends ConsumerWidget {
         leadingWidth: leadingLeftInset + 56,
         leading: backButton,
         flexibleSpace: const MacOsWindowDragRegion(child: SizedBox.expand()),
+      );
+    }
+
+    if (immersiveFullPage) {
+      final double expandedHeight = wide ? 200 : 148;
+      return SliverAppBar(
+        pinned: true,
+        stretch: true,
+        elevation: 0,
+        scrolledUnderElevation: 0,
+        expandedHeight: expandedHeight,
+        backgroundColor: Colors.transparent,
+        surfaceTintColor: Colors.transparent,
+        leadingWidth: leadingLeftInset + 56,
+        leading: backButton,
+        flexibleSpace: LayoutBuilder(
+          builder: (BuildContext context, BoxConstraints constraints) {
+            final FlexibleSpaceBarSettings? settings = context
+                .dependOnInheritedWidgetOfExactType<FlexibleSpaceBarSettings>();
+            final double minExtent = settings?.minExtent ?? kToolbarHeight;
+            final double maxExtent = settings?.maxExtent ?? expandedHeight;
+            final double current = settings?.currentExtent ?? maxExtent;
+            final double collapseT = maxExtent > minExtent
+                ? (1.0 - (current - minExtent) / (maxExtent - minExtent)).clamp(
+                    0.0,
+                    1.0,
+                  )
+                : 1.0;
+            final double collapsedVeil = ((collapseT - 0.25) / 0.40).clamp(
+              0.0,
+              1.0,
+            );
+            final double titleOpacity = ((collapseT - 0.65) / 0.35).clamp(
+              0.0,
+              1.0,
+            );
+
+            return Stack(
+              fit: StackFit.expand,
+              children: [
+                if (collapsedVeil > 0.01)
+                  Positioned.fill(
+                    child: DecoratedBox(
+                      decoration: BoxDecoration(
+                        color: gemi.canvas.withValues(
+                          alpha: gemi.isOled
+                              ? collapsedVeil
+                              : collapsedVeil * 0.94,
+                        ),
+                        border: Border(
+                          bottom: BorderSide(
+                            color: gemi.glassBorder.withValues(
+                              alpha: collapsedVeil * 0.85,
+                            ),
+                            width: 0.55,
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+                if (title.isNotEmpty && titleOpacity > 0.02)
+                  Positioned(
+                    left: leadingLeftInset + 56,
+                    right: 18,
+                    bottom: 14,
+                    child: IgnorePointer(
+                      child: Opacity(
+                        opacity: titleOpacity,
+                        child: Text(
+                          title,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: Theme.of(context).textTheme.titleMedium
+                              ?.copyWith(fontWeight: FontWeight.w600),
+                        ),
+                      ),
+                    ),
+                  ),
+                if (trafficLights)
+                  const Positioned(
+                    top: 0,
+                    left: 0,
+                    right: 0,
+                    height: kToolbarHeight,
+                    child: MacOsWindowDragRegion(child: SizedBox.expand()),
+                  ),
+              ],
+            );
+          },
+        ),
       );
     }
 

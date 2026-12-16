@@ -65,8 +65,8 @@
 | **对称底岛与原生侧栏** | `lib/shared/widgets/floating_glass_dock.dart`<br>`lib/app/app_shell.dart` | 窄屏 4 等分光学液态底岛 + 滚动自动收拢胶囊；宽屏原生毛玻璃 `GemiDesktopSidebar` 支持展开/折叠与键盘焦点可达 |
 | **形变搜索与 `⌘K` 命令面板** | `lib/shared/widgets/morphing_top_search.dart` | 窄屏右上玻璃球原地展开；桌面端居中 `cmdk` 命令面板，支持 `⌘K`/`Ctrl+K`、影视 / 番剧 / 漫画三档检索（影视排除 Kazumi 与动漫命中，番剧聚合 Kazumi 与动漫命中）、最近 10 条历史、三类本地源按域对称直达 `/browse` 与 `Esc` 恢复原焦点 |
 | **影院海报与续播体系** | `lib/shared/widgets/catalog.dart` | `MediaPosterCard` 统一 `10px` 圆角、`0.6px` 内镜面边框、仅缩放海报画面（标题固定）、高对比评分丸子；`ResumeTile` 历史续看行带三类媒体发丝微标与永不截断进度数字 |
-| **沉浸详情共享组件** | `lib/shared/widgets/detail_components.dart` | `DetailBackdropSliverAppBar` 5 段溶入画布、折叠前 65% 即铺满实色 canvas 保障标题全程 ≥ 15:1、`DetailPoster` 10px 圆角、`DetailRangeChunkBar` 50 集/话虚拟分段与字号缩放自适应 |
-| **NipaPlay 沉浸播放与阅读** | `lib/features/player/*`<br>`lib/features/manga/manga_reader_page.dart` | `16px` 扁平磨砂顶/底 HUD 与 Specular Rim、全屏右侧玻璃选集/换源抽屉、10px 剧集网格、Lucide 图标、波浪进度条、双击累加反馈（OLED 改实色胶囊）、Canvas 弹幕与 Anime4K 超清抽屉；漫画支持四阅读模式、双页中缝（OLED 实色黑线）、三档阅读底色与高对比章末过渡卡 |
+| **沉浸详情共享组件** | `lib/shared/widgets/detail_components.dart` | `DetailImmersiveBackdrop` 全页铺满海报沉浸舞台（横版剧照清澈铺满、竖版海报柔焦铺满、5 段纵向影院光幕 + 轻视差 + 滚动护眼薄纱；OLED 严格零模糊零渐变改用实色纯黑遮罩）、`DetailImmersiveSection` 轻透承托面、`DetailBackdropSliverAppBar` 通透呼吸开篇与折叠实色顶栏、`DetailPoster` 10px 圆角、`DetailRangeChunkBar` 50 集/话虚拟分段 |
+| **NipaPlay 沉浸播放与阅读** | `lib/features/player/*`<br>`lib/features/manga/manga_reader_page.dart` | `14–16px` 扁平磨砂顶/底 HUD 与 Specular Rim（全屏按钮统一置于底部右下角、精简细轨音量条与无冗余侧栏）、macOS 原生全屏空间双向同步、Android/iOS 重力感应自动横屏全屏与 `shortEdges` 挖孔延伸、全屏右侧玻璃选集/换源抽屉、10px 剧集网格、Lucide 图标、波浪进度条、双击累加反馈（OLED 改实色胶囊）、Canvas 弹幕与 Anime4K 超清抽屉；漫画支持四阅读模式、双页中缝（OLED 实色黑线）、三档阅读底色与高对比章末过渡卡 |
 
 ---
 
@@ -80,8 +80,8 @@
 | `/browse` | 索引 | 顶部「影视 / 番剧 / 漫画」三域胶囊切换（自动适配当前频道与可用源）；影视域展示 MacCMS 源并剔除动漫分类，番剧域聚合 Kazumi 规则源与 MacCMS 动漫分类，漫画域展示单源分页排行榜（显式占位符或存量 query/path 自动翻页）与纯搜索引导；实色 `gemi.canvas` 吸顶筛选栏 + shadcn 选源器（按测活延迟排序搜索） | 同左，网格列数随窗口宽度自适应 |
 | `/shelf` | 收藏 | 稳定常驻「全部 / 影视 / 番剧 / 漫画」跨分段保持的媒体筛选（带分段实时计数，会话内切换状态分段不重置）；动态分段标签（全部/影视/番剧为在追/看完，漫画自动切为在读/读完）与动态菜单动作；收藏三列 `10px` 海报墙带高对比进度条，历史行带三类发丝媒体微标且支持左滑删除，离线缓存按影视/番剧精准过滤，漫画筛选给出清晰规划提示与一键切回 | 收藏海报墙按内容宽度自适应 4–6 列，历史与离线支持双列 |
 | `/settings` | 设置 | 单列 `GemiSectionCard` 分组、`28×28` Lucide 图标徽章、`GemiSettingsTile` 与 `FSwitch` 开关行、真实顶光玻璃预览与 HSL 取色器 | 内容区 `≥ 1040px` 启用 1180px 居中双栏（共用单条 `Scrollable` 轴，零嵌套滚动），窄于 `1040px` 自动单列 760px |
-| `/detail/:sourceKey/:vodId`<br>`/manga/detail/:sourceKey/:mangaId` | 详情页 | `Hero` 封面飞入 + 全出血头图 + 统一 `SquishPlayButton` / `42px` `GemiActionButton` 动作栏 + `10px` 选集/章节网格与 `2.5px` 底部实绘进度丝线 + 异步离屉仍可达的离线缓存吐司 | 边缘到边缘全宽头图 + `940px` 居中排版 |
-| `/player` | 视频播放 | `14–16px` NipaPlay 风格悬浮磨砂 HUD、矮屏紧凑进度条、左右双击 ±10s 累加、左亮右音与长按 2x 涡轮倍速、锁屏防误触、真全屏沉浸 | 8:4 影院双栏、全屏右侧玻璃选集/切线/换源抽屉、播放隐针与移动唤醒、完整键盘快捷键 |
+| `/detail/:sourceKey/:vodId`<br>`/manga/detail/:sourceKey/:mangaId` | 详情页 | `Hero` 封面飞入 + 全页海报沉浸舞台与轻透简介承托 + 统一 `SquishPlayButton` / `42px` `GemiActionButton` 动作栏 + `10px` 选集/章节网格与 `2.5px` 底部实绘进度丝线 + 异步离屉仍可达的离线缓存吐司 | 全页沉浸海报舞台 + `940px` 居中排版与通透折叠顶栏 |
+| `/player` | 视频播放 | `14–16px` NipaPlay 风格悬浮磨砂 HUD（右下角全屏键）、挖孔铺满真全屏、手机横握自动进横屏全屏 / 竖握自动退回、左右双击 ±10s 累加、左亮右音与长按 2x 涡轮倍速、锁屏防误触、精简单行状态栏与按需展示片源/线路 | 8:4 影院双栏、精简无冗余控制栏、macOS 原生全屏空间双向同步、全屏右侧玻璃选集/切线/换源抽屉、播放隐针与移动唤醒、完整键盘快捷键 |
 | `/manga/read` | 漫画阅读 | 沉浸系统栏与底角微状态角标、条漫 2.0x / 翻页 2.2x 双击缩放、日漫 RTL 镜像翻页、高对比章末过渡卡与无框 `GemiFilterPill` 模式抽屉 | 滚轮与方向键翻页、双页拼接中缝阴影、三档阅读底色与 `Ctrl`/`⌘` 缩放快捷键 |
 
 ---

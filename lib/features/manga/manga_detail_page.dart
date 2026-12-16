@@ -56,6 +56,28 @@ class MangaDetailPage extends ConsumerStatefulWidget {
 class _MangaDetailPageState extends ConsumerState<MangaDetailPage> {
   bool _reversed = false;
   int? _chunk;
+  final ScrollController _scrollController = ScrollController();
+  final ValueNotifier<double> _scrollOffset = ValueNotifier<double>(0.0);
+
+  @override
+  void initState() {
+    super.initState();
+    _scrollController.addListener(_onScroll);
+  }
+
+  void _onScroll() {
+    if (!_scrollController.hasClients) return;
+    _scrollOffset.value = _scrollController.offset;
+  }
+
+  @override
+  void dispose() {
+    _scrollController
+      ..removeListener(_onScroll)
+      ..dispose();
+    _scrollOffset.dispose();
+    super.dispose();
+  }
 
   void _openReader(
     MangaDetail detail,
@@ -113,21 +135,30 @@ class _MangaDetailPageState extends ConsumerState<MangaDetailPage> {
         dio: coverDio,
         proxyKey: proxyTag,
         headers: loaded?.headers ?? const <String, String>{},
-        child: CustomScrollView(
-          physics: const BouncingScrollPhysics(
-            parent: AlwaysScrollableScrollPhysics(),
-          ),
-          slivers: [
-            DetailBackdropSliverAppBar(
-              title: loaded?.title ?? '',
-              backdropUrl: loaded?.coverUrl ?? '',
-              isLandscapeBackdrop: false,
-              dio: coverDio,
-              proxyKey: proxyTag,
-              headers: loaded?.headers ?? const <String, String>{},
-              onBack: () =>
-                  context.canPop() ? context.pop() : context.go('/discover'),
+        child: DetailImmersiveBackdrop(
+          backdropUrl: loaded?.coverUrl ?? '',
+          isLandscapeBackdrop: false,
+          scrollOffset: _scrollOffset,
+          dio: coverDio,
+          proxyKey: proxyTag,
+          headers: loaded?.headers ?? const <String, String>{},
+          child: CustomScrollView(
+            controller: _scrollController,
+            physics: const BouncingScrollPhysics(
+              parent: AlwaysScrollableScrollPhysics(),
             ),
+            slivers: [
+              DetailBackdropSliverAppBar(
+                title: loaded?.title ?? '',
+                backdropUrl: loaded?.coverUrl ?? '',
+                isLandscapeBackdrop: false,
+                immersiveFullPage: true,
+                dio: coverDio,
+                proxyKey: proxyTag,
+                headers: loaded?.headers ?? const <String, String>{},
+                onBack: () =>
+                    context.canPop() ? context.pop() : context.go('/discover'),
+              ),
             if (provider == null)
               SliverPadding(
                 padding: EdgeInsets.fromLTRB(hPad, 12, hPad, 32),
@@ -171,6 +202,7 @@ class _MangaDetailPageState extends ConsumerState<MangaDetailPage> {
               ),
             const SliverToBoxAdapter(child: SizedBox(height: 36)),
           ],
+        ),
         ),
       ),
     );
@@ -258,7 +290,23 @@ class _MangaDetailPageState extends ConsumerState<MangaDetailPage> {
                         Text(
                           detail.title,
                           style: Theme.of(context).textTheme.headlineSmall
-                              ?.copyWith(fontWeight: FontWeight.w700),
+                              ?.copyWith(
+                                fontWeight: FontWeight.w700,
+                                shadows:
+                                    Theme.of(context).brightness ==
+                                            Brightness.dark &&
+                                        !gemi.isOled
+                                    ? <Shadow>[
+                                        Shadow(
+                                          color: Colors.black.withValues(
+                                            alpha: 0.45,
+                                          ),
+                                          blurRadius: 12,
+                                          offset: const Offset(0, 2),
+                                        ),
+                                      ]
+                                    : null,
+                              ),
                         ),
                         const SizedBox(height: 8),
                         if (detail.author.isNotEmpty)
@@ -322,7 +370,9 @@ class _MangaDetailPageState extends ConsumerState<MangaDetailPage> {
               ),
               if (detail.summary.trim().isNotEmpty) ...[
                 const SizedBox(height: 16),
-                ExpandableSummaryText(detail.summary),
+                DetailImmersiveSection(
+                  child: ExpandableSummaryText(detail.summary),
+                ),
               ],
               const SizedBox(height: 18),
               Row(
@@ -385,10 +435,19 @@ class _MangaDetailPageState extends ConsumerState<MangaDetailPage> {
                       isCurrent && prev != null && prev.fraction > 0
                       ? prev.fraction.clamp(0.08, 1.0)
                       : 0.0;
+                  final bool isDark =
+                      Theme.of(context).brightness == Brightness.dark;
+                  final Color cellFill = gemi.isOled
+                      ? (isCurrent ? gemi.elevatedSurface : gemi.subtleSurface)
+                      : (isCurrent
+                            ? gemi.elevatedSurface.withValues(
+                                alpha: isDark ? 0.90 : 0.96,
+                              )
+                            : gemi.elevatedSurface.withValues(
+                                alpha: isDark ? 0.64 : 0.84,
+                              ));
                   return Material(
-                    color: isCurrent
-                        ? gemi.elevatedSurface
-                        : gemi.subtleSurface,
+                    color: cellFill,
                     surfaceTintColor: Colors.transparent,
                     clipBehavior: Clip.antiAlias,
                     shape: RoundedRectangleBorder(

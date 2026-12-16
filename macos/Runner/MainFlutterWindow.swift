@@ -43,6 +43,14 @@ class MainFlutterWindow: NSWindow {
         result(nil)
       case "isFullScreen":
         result(self.styleMask.contains(.fullScreen))
+      case "setFullScreen":
+        if let target = call.arguments as? Bool {
+          let currentlyFullScreen = self.styleMask.contains(.fullScreen)
+          if target != currentlyFullScreen {
+            self.toggleFullScreen(nil)
+          }
+        }
+        result(nil)
       case "setTheme":
         if let args = call.arguments as? [String: Any] {
           if let isDark = args["isDark"] as? Bool {
@@ -65,6 +73,13 @@ class MainFlutterWindow: NSWindow {
     fullScreenObservers = [
       center.addObserver(
         forName: NSWindow.willEnterFullScreenNotification,
+        object: self,
+        queue: .main
+      ) { [weak self] _ in
+        self?.windowChannel?.invokeMethod("onFullScreenChanged", arguments: true)
+      },
+      center.addObserver(
+        forName: NSWindow.didEnterFullScreenNotification,
         object: self,
         queue: .main
       ) { [weak self] _ in

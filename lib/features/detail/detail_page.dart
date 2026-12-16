@@ -58,6 +58,28 @@ class _DetailPageState extends ConsumerState<DetailPage> {
   int? _chunk;
   bool _reversed = false;
   late bool autoResume = widget.resume;
+  final ScrollController _scrollController = ScrollController();
+  final ValueNotifier<double> _scrollOffset = ValueNotifier<double>(0.0);
+
+  @override
+  void initState() {
+    super.initState();
+    _scrollController.addListener(_onScroll);
+  }
+
+  void _onScroll() {
+    if (!_scrollController.hasClients) return;
+    _scrollOffset.value = _scrollController.offset;
+  }
+
+  @override
+  void dispose() {
+    _scrollController
+      ..removeListener(_onScroll)
+      ..dispose();
+    _scrollOffset.dispose();
+    super.dispose();
+  }
 
   void select(VodSummary item) => setState(() {
     key = item.sourceKey;
@@ -196,18 +218,24 @@ class _DetailPageState extends ConsumerState<DetailPage> {
     return Scaffold(
       body: CoverAmbientBackdrop(
         coverUrl: coverUrl,
-        child: CustomScrollView(
-          physics: const BouncingScrollPhysics(
-            parent: AlwaysScrollableScrollPhysics(),
-          ),
-          slivers: [
-            DetailBackdropSliverAppBar(
-              title: loadedDetail?.title ?? '',
-              backdropUrl: backdropUrl,
-              isLandscapeBackdrop: isLandscapeBackdrop,
-              onBack: () =>
-                  context.canPop() ? context.pop() : context.go('/discover'),
+        child: DetailImmersiveBackdrop(
+          backdropUrl: backdropUrl,
+          isLandscapeBackdrop: isLandscapeBackdrop,
+          scrollOffset: _scrollOffset,
+          child: CustomScrollView(
+            controller: _scrollController,
+            physics: const BouncingScrollPhysics(
+              parent: AlwaysScrollableScrollPhysics(),
             ),
+            slivers: [
+              DetailBackdropSliverAppBar(
+                title: loadedDetail?.title ?? '',
+                backdropUrl: backdropUrl,
+                isLandscapeBackdrop: isLandscapeBackdrop,
+                immersiveFullPage: true,
+                onBack: () =>
+                    context.canPop() ? context.pop() : context.go('/discover'),
+              ),
             if (provider == null)
               SliverPadding(
                 padding: EdgeInsets.fromLTRB(hPad, 12, hPad, 32),
@@ -283,6 +311,7 @@ class _DetailPageState extends ConsumerState<DetailPage> {
               ),
             const SliverToBoxAdapter(child: SizedBox(height: 36)),
           ],
+        ),
         ),
       ),
     );
@@ -432,6 +461,20 @@ class _DetailPageState extends ConsumerState<DetailPage> {
                           d.title,
                           style: theme.headlineSmall?.copyWith(
                             fontWeight: FontWeight.w700,
+                            shadows:
+                                Theme.of(context).brightness ==
+                                        Brightness.dark &&
+                                    !gemi.isOled
+                                ? <Shadow>[
+                                    Shadow(
+                                      color: Colors.black.withValues(
+                                        alpha: 0.45,
+                                      ),
+                                      blurRadius: 12,
+                                      offset: const Offset(0, 2),
+                                    ),
+                                  ]
+                                : null,
                           ),
                         ),
                         if (extra != null &&
@@ -587,17 +630,29 @@ class _DetailPageState extends ConsumerState<DetailPage> {
                   ),
                 ],
               ),
-              if (d.summary.trim().isNotEmpty) ...[
+              if (d.summary.trim().isNotEmpty ||
+                  (extra != null &&
+                      extra.overview.trim().isNotEmpty &&
+                      extra.overview.trim() != d.summary.trim())) ...[
                 const SizedBox(height: 16),
-                ExpandableSummaryText(d.summary),
-              ],
-              if (extra != null &&
-                  extra.overview.trim().isNotEmpty &&
-                  extra.overview.trim() != d.summary.trim()) ...[
-                const SizedBox(height: 10),
-                ExpandableSummaryText(
-                  extra.overview,
-                  label: d.summary.trim().isNotEmpty ? 'TMDB 简介' : null,
+                DetailImmersiveSection(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      if (d.summary.trim().isNotEmpty)
+                        ExpandableSummaryText(d.summary),
+                      if (extra != null &&
+                          extra.overview.trim().isNotEmpty &&
+                          extra.overview.trim() != d.summary.trim()) ...[
+                        if (d.summary.trim().isNotEmpty)
+                          const SizedBox(height: 10),
+                        ExpandableSummaryText(
+                          extra.overview,
+                          label: d.summary.trim().isNotEmpty ? 'TMDB 简介' : null,
+                        ),
+                      ],
+                    ],
+                  ),
                 ),
               ],
               if (widget.resume &&
@@ -905,11 +960,17 @@ class _EpisodeGridCell extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final GemiNekoSemanticColors gemi = context.gemiColors;
+    final bool isDark = Theme.of(context).brightness == Brightness.dark;
     final double barFraction = watchedFraction > 0
         ? watchedFraction.clamp(0.08, 1.0)
         : 0.0;
+    final Color cellFill = gemi.isOled
+        ? (selected ? gemi.elevatedSurface : gemi.subtleSurface)
+        : (selected
+              ? gemi.elevatedSurface.withValues(alpha: isDark ? 0.90 : 0.96)
+              : gemi.elevatedSurface.withValues(alpha: isDark ? 0.64 : 0.84));
     return Material(
-      color: selected ? gemi.elevatedSurface : gemi.subtleSurface,
+      color: cellFill,
       surfaceTintColor: Colors.transparent,
       clipBehavior: Clip.antiAlias,
       shape: RoundedRectangleBorder(

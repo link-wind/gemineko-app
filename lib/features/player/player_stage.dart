@@ -231,7 +231,19 @@ class _PlayerStageState extends State<_PlayerStage> {
       onPointerCancel: (_) => scheduleHide(),
       child: LayoutBuilder(
         builder: (context, box) {
-          final bool compact = box.maxHeight < 340 || box.maxWidth < 350;
+          final bool compact = box.maxHeight < 340 || box.maxWidth < 380;
+          final EdgeInsets safePad = p.fullscreen
+              ? MediaQuery.paddingOf(context)
+              : EdgeInsets.zero;
+          final bool showMacOsLights = hasMacOsTrafficLights(p.ref);
+          final double topHudOffset =
+              (compact ? 4 : 6) +
+              (showMacOsLights ? kMacOsOverlayHudTopInset : safePad.top);
+          final double leftHudInset = (compact ? 6 : 8) + safePad.left;
+          final double rightHudInset = (compact ? 8 : 12) + safePad.right;
+          final double bottomLeftInset = (compact ? 8 : 18) + safePad.left;
+          final double bottomRightInset = (compact ? 8 : 18) + safePad.right;
+          final double bottomHudOffset = (compact ? 4 : 6) + safePad.bottom;
           return Stack(
             fit: StackFit.expand,
             children: [
@@ -419,7 +431,7 @@ class _PlayerStageState extends State<_PlayerStage> {
                     ),
                   ),
                 ),
-              if (hasMacOsTrafficLights(p.ref))
+              if (showMacOsLights)
                 const Positioned(
                   top: 0,
                   left: 0,
@@ -428,13 +440,9 @@ class _PlayerStageState extends State<_PlayerStage> {
                   child: MacOsWindowDragRegion(child: SizedBox.expand()),
                 ),
               Positioned(
-                top:
-                    (compact ? 4 : 6) +
-                    (hasMacOsTrafficLights(p.ref)
-                        ? kMacOsOverlayHudTopInset
-                        : 0),
-                left: compact ? 6 : 8,
-                right: compact ? 8 : 12,
+                top: topHudOffset,
+                left: leftHudInset,
+                right: rightHudInset,
                 child: ExcludeFocus(
                   excluding: !hud && !p.failed,
                   child: IgnorePointer(
@@ -472,16 +480,19 @@ class _PlayerStageState extends State<_PlayerStage> {
                 ),
               ),
               if (p.failed)
-                Positioned.fill(top: compact ? 48 : 60, child: failure())
+                Positioned.fill(
+                  top: topHudOffset + (compact ? 44 : 54),
+                  child: failure(),
+                )
               else ...[
                 if (p.locked)
                   Positioned(
-                    right: 10,
+                    right: 10 + safePad.right,
                     top:
                         12 +
-                        (hasMacOsTrafficLights(p.ref)
+                        (showMacOsLights
                             ? kMacOsOverlayHudTopInset
-                            : 0),
+                            : safePad.top),
                     child: GlassPanel(
                       forceDark: true,
                       radius: 14,
@@ -501,9 +512,9 @@ class _PlayerStageState extends State<_PlayerStage> {
                     ),
                   ),
                 Positioned(
-                  left: compact ? 10 : 18,
-                  right: compact ? 10 : 18,
-                  bottom: compact ? 4 : 6,
+                  left: bottomLeftInset,
+                  right: bottomRightInset,
+                  bottom: bottomHudOffset,
                   child: ExcludeFocus(
                     excluding: !hud,
                     child: IgnorePointer(
@@ -546,8 +557,10 @@ class _PlayerStageState extends State<_PlayerStage> {
                   AnimatedPositioned(
                     duration: hudDuration,
                     curve: GemiNekoMotion.smoothOut,
-                    left: 12,
-                    bottom: hud ? (compact ? 94 : 116) : 12,
+                    left: 12 + safePad.left,
+                    bottom: hud
+                        ? (compact ? 94 : 116) + safePad.bottom
+                        : 12 + safePad.bottom,
                     child: ValueListenableBuilder(
                       valueListenable: p.clock,
                       builder: (_, time, _) {
@@ -712,16 +725,17 @@ class _PlayerStageState extends State<_PlayerStage> {
                 color: Colors.white,
               ),
             ),
-          IconButton(
-            visualDensity: density,
-            tooltip: p.fullscreen ? '退出剧场全屏' : '剧场全屏',
-            onPressed: p.toggleFullscreen,
-            icon: Icon(
-              p.fullscreen ? FLucideIcons.minimize2 : FLucideIcons.maximize2,
-              size: 17,
-              color: Colors.white,
+          if (p.failed && p.fullscreen)
+            IconButton(
+              visualDensity: density,
+              tooltip: '退出全屏',
+              onPressed: p.toggleFullscreen,
+              icon: const Icon(
+                FLucideIcons.minimize2,
+                size: 17,
+                color: Colors.white,
+              ),
             ),
-          ),
         ],
       ),
     );
@@ -813,8 +827,10 @@ class _PlayerStageState extends State<_PlayerStage> {
                     TextButton(
                       style: TextButton.styleFrom(
                         foregroundColor: Colors.white,
-                        minimumSize: Size(40, compact ? 34 : 40),
-                        padding: const EdgeInsets.symmetric(horizontal: 6),
+                        minimumSize: Size(compact ? 36 : 40, compact ? 34 : 40),
+                        padding: EdgeInsets.symmetric(
+                          horizontal: compact ? 4 : 6,
+                        ),
                       ),
                       onPressed: () => showAnime4kSheet(
                         context,
@@ -843,19 +859,36 @@ class _PlayerStageState extends State<_PlayerStage> {
                     ),
                     if (MediaQuery.sizeOf(context).width >= 840)
                       SizedBox(
-                        width: 110,
-                        child: Slider(
-                          activeColor: Colors.white,
-                          value: p.volume,
-                          max: 100,
-                          onChanged: p.setVolume,
+                        width: 92,
+                        child: SliderTheme(
+                          data: SliderTheme.of(context).copyWith(
+                            trackHeight: 2.5,
+                            activeTrackColor: Colors.white,
+                            inactiveTrackColor: Colors.white.withValues(
+                              alpha: 0.24,
+                            ),
+                            thumbColor: Colors.white,
+                            thumbShape: const RoundSliderThumbShape(
+                              enabledThumbRadius: 5,
+                            ),
+                            overlayShape: const RoundSliderOverlayShape(
+                              overlayRadius: 11,
+                            ),
+                          ),
+                          child: Slider(
+                            value: p.volume,
+                            max: 100,
+                            onChanged: p.setVolume,
+                          ),
                         ),
                       ),
                     TextButton(
                       style: TextButton.styleFrom(
                         foregroundColor: Colors.white,
-                        minimumSize: Size(42, compact ? 34 : 40),
-                        padding: const EdgeInsets.symmetric(horizontal: 6),
+                        minimumSize: Size(compact ? 38 : 42, compact ? 34 : 40),
+                        padding: EdgeInsets.symmetric(
+                          horizontal: compact ? 4 : 6,
+                        ),
                       ),
                       onPressed: () {
                         const rates = [.75, 1.0, 1.25, 1.5, 2.0];
@@ -866,6 +899,18 @@ class _PlayerStageState extends State<_PlayerStage> {
                       child: Text(
                         '${p.rate}x',
                         style: const TextStyle(color: Colors.white),
+                      ),
+                    ),
+                    IconButton(
+                      visualDensity: density,
+                      tooltip: p.fullscreen ? '退出全屏' : '全屏',
+                      onPressed: p.toggleFullscreen,
+                      icon: Icon(
+                        p.fullscreen
+                            ? FLucideIcons.minimize2
+                            : FLucideIcons.maximize2,
+                        size: 17,
+                        color: Colors.white,
                       ),
                     ),
                   ],

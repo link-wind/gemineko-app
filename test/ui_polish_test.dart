@@ -4,6 +4,7 @@ import 'dart:io';
 import 'dart:ui' show PointerDeviceKind;
 
 import 'package:dio/dio.dart';
+import 'package:flutter/foundation.dart' show debugDefaultTargetPlatformOverride;
 import 'package:flutter/semantics.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -20,6 +21,7 @@ import 'package:gemineko_app/data/backup/local_backup.dart';
 import 'package:gemineko_app/data/db/app_database.dart';
 import 'package:gemineko_app/data/sync/webdav_sync.dart';
 import 'package:gemineko_app/features/detail/detail_page.dart';
+import 'package:gemineko_app/features/manga/manga_detail_page.dart';
 import 'package:gemineko_app/features/manga/manga_reader_page.dart';
 import 'package:gemineko_app/features/player/player_page.dart';
 import 'package:gemineko_app/features/settings/settings_page.dart';
@@ -511,7 +513,7 @@ void main() {
       await tester.pump(const Duration(milliseconds: 320));
       await tester.tap(find.byTooltip('暂停'));
       await tester.pumpAndSettle();
-      await tap(tester, find.byTooltip('剧场全屏'));
+      await tap(tester, find.byTooltip('全屏'));
       await tap(tester, find.byTooltip('选集与换源'));
       expect(find.byTooltip('关闭选集'), findsOneWidget);
       expect(tester.getCenter(find.text('选集')).dx, greaterThan(600));
@@ -522,7 +524,7 @@ void main() {
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 500));
       expect(find.byTooltip('关闭选集'), findsNothing);
-      expect(find.byTooltip('退出剧场全屏'), findsOneWidget);
+      expect(find.byTooltip('退出全屏'), findsOneWidget);
       expect(find.byTooltip('下一集'), findsNothing);
       await tester.tap(find.byTooltip('暂停'));
       await tester.pumpAndSettle();
@@ -532,7 +534,7 @@ void main() {
       await tester.tapAt(const Offset(40, 240));
       await tester.pumpAndSettle();
       expect(find.byTooltip('关闭选集'), findsNothing);
-      expect(find.byTooltip('退出剧场全屏'), findsOneWidget);
+      expect(find.byTooltip('退出全屏'), findsOneWidget);
     });
 
     testWidgets('75 集播放页与全屏抽屉自动定位第二段、支持网格切集', (tester) async {
@@ -561,7 +563,7 @@ void main() {
       expect(find.byType(SliverGrid), findsOneWidget);
       await tap(tester, find.text('1-50'));
       expect(find.text('第1集'), findsOneWidget);
-      await tap(tester, find.byTooltip('剧场全屏'));
+      await tap(tester, find.byTooltip('全屏'));
       await tap(tester, find.byTooltip('选集与换源'));
       expect(find.text('第51集'), findsOneWidget);
       await tap(tester, find.text('第52集'));
@@ -596,7 +598,7 @@ void main() {
       await tap(tester, find.text('2 源'));
       await tap(tester, find.text('第1集'));
       final fromA = engines.single.url!.host == 'a.example.test';
-      await tap(tester, find.byTooltip('剧场全屏'));
+      await tap(tester, find.byTooltip('全屏'));
       await tap(tester, find.byTooltip('选集与换源'));
       await tap(tester, find.widgetWithText(GemiFilterPill, '备用'));
       expect(engines.last.url!.path, '/backup.mp4');
@@ -3256,7 +3258,7 @@ void main() {
         );
         await tester.pumpAndSettle();
         await tap(tester, find.text('播放器交互预览'));
-        await tap(tester, find.byTooltip('剧场全屏'));
+        await tap(tester, find.byTooltip('全屏'));
         await tap(tester, find.byTooltip('选集与换源'));
         final Element drawerSwitchEl = tester.element(
           find.descendant(
@@ -3266,7 +3268,7 @@ void main() {
         );
         expect(FTheme.of(drawerSwitchEl).colors.brightness, Brightness.dark);
         await tap(tester, find.byTooltip('关闭选集'));
-        await tap(tester, find.byTooltip('退出剧场全屏'));
+        await tap(tester, find.byTooltip('退出全屏'));
 
         // 3. 矮屏横屏 640x360 + 1.3x 播放器无溢出，且切 OLED 纯黑后验证全部实际色值（纯黑、零阴影、零滤镜）
         tester.view.physicalSize = const Size(640, 360);
@@ -5309,6 +5311,386 @@ void main() {
         expect(find.text('条漫第三卷'), findsOneWidget);
         expect(find.text('条漫第四卷'), findsOneWidget);
         expect(find.byKey(const Key('browse-manga-load-more')), findsNothing);
+        expect(tester.takeException(), isNull);
+      },
+    );
+
+    testWidgets(
+      '详情页全页海报沉浸式：影视与漫画详情铺满全页背景，OLED 严禁模糊与渐变',
+      (WidgetTester tester) async {
+        final ProviderContainer c = await launchPage(
+          tester,
+          size: const Size(1280, 800),
+          catalog: (RequestOptions r) {
+            if (r.uri.host == 'a.example.test') {
+              return jsonBody({
+                'list': [
+                  {
+                    'vod_id': '1',
+                    'vod_name': '海风回响',
+                    'vod_pic': 'https://img.example.test/vod-poster.jpg',
+                    'vod_content': '全页海报沉浸式详情页简介文本展示测试。',
+                    'vod_play_from': '主线',
+                    'vod_play_url': '第1集\$https://v.example.test/1.mp4',
+                  },
+                ],
+              });
+            }
+            if (r.uri.host == 'comic.example.test') {
+              if (r.uri.path.endsWith('/chapters')) {
+                return jsonBody({
+                  'list': [
+                    {'name': '第1话', 'id': 'ch-1'},
+                  ],
+                });
+              }
+              if (r.uri.path.contains('/comic/')) {
+                return jsonBody({
+                  'name': '星辰画卷',
+                  'cover': 'https://img.example.test/manga-poster.jpg',
+                  'summary': '全页沉浸漫画简介展示测试。',
+                  'author': '作者甲',
+                });
+              }
+            }
+            return ResponseBody.fromBytes(png1x1, 200);
+          },
+        );
+        final ParsedSourceSite mangaSite = SubscriptionParser.parseRaw(
+          jsonEncode({
+            'type': 'manga',
+            'mode': 'api',
+            'name': '绘本馆',
+            'baseURL': 'https://comic.example.test',
+            'searchURL': '/search?q=@keyword',
+            'rankURL': '/rank',
+            'searchList': 'list',
+            'searchTitle': 'name',
+            'searchUrl': 'id',
+            'detailURL': '/comic/{id}',
+            'detailTitle': 'name',
+            'detailCover': 'cover',
+            'detailSummary': 'summary',
+            'chaptersURL': '/comic/{id}/chapters',
+            'chapterList': 'list',
+            'chapterTitle': 'name',
+            'chapterUrl': 'id',
+            'pagesURL': '/comic/{mangaId}/{chapterId}',
+            'pageList': 'pages',
+            'pageImage': 'url',
+          }),
+        ).sites.single;
+        c.read(importedSourcesProvider.notifier).importSites([
+          const ParsedSourceSite(
+            sourceKey: 'a',
+            name: '甲站',
+            apiUrl: 'https://a.example.test/vod',
+          ),
+          mangaSite,
+        ]);
+        await tester.pumpAndSettle();
+
+        // 1. 影视详情页全页海报铺满视口（宽 1280 / 高 800）
+        tester.element(find.byType(FloatingGlassDock).evaluate().isNotEmpty
+                ? find.byType(FloatingGlassDock)
+                : find.text('发现').first)
+            .push('/detail/a/1');
+        await tester.pumpAndSettle();
+        expect(find.byType(DetailImmersiveBackdrop), findsOneWidget);
+        expect(find.byType(DetailImmersiveSection), findsOneWidget);
+        final Size vodBgSize = tester.getSize(
+          find.byKey(const ValueKey<String>('detail-immersive-backdrop')),
+        );
+        expect(vodBgSize.width, closeTo(1280, 1));
+        expect(vodBgSize.height, closeTo(800, 1));
+
+        // 2. 切 OLED 纯黑：整个 DetailPage 零 ImageFiltered、零启用 BackdropFilter、零渐变
+        c
+            .read(themeConfigProvider.notifier)
+            .setSurfaceMode(GemiNekoSurfaceMode.oledBlack);
+        await tester.pumpAndSettle();
+        expect(
+          find.descendant(
+            of: find.byType(DetailPage),
+            matching: find.byType(ImageFiltered),
+          ),
+          findsNothing,
+        );
+        expect(
+          find.descendant(
+            of: find.byType(DetailPage),
+            matching: find.byWidgetPredicate(
+              (Widget w) => w is BackdropFilter && w.enabled,
+            ),
+          ),
+          findsNothing,
+        );
+        expect(
+          find.descendant(
+            of: find.byType(DetailImmersiveBackdrop),
+            matching: find.byWidgetPredicate(
+              (Widget w) =>
+                  w is DecoratedBox &&
+                  w.decoration is BoxDecoration &&
+                  (w.decoration as BoxDecoration).gradient != null,
+            ),
+          ),
+          findsNothing,
+        );
+
+        // 3. 漫画详情页全页海报铺满视口，OLED 下同样零模糊零渐变
+        final String mangaKey = mangaSite.sourceKey;
+        final String encodedMangaId = MangaClient.encodeMangaId('m1');
+        tester
+            .element(find.byType(DetailPage))
+            .push('/manga/detail/$mangaKey/$encodedMangaId');
+        await tester.pumpAndSettle();
+        expect(find.byType(MangaDetailPage), findsOneWidget);
+        expect(
+          find.descendant(
+            of: find.byType(MangaDetailPage),
+            matching: find.byType(DetailImmersiveSection),
+          ),
+          findsOneWidget,
+        );
+        final Size mangaBgSize = tester.getSize(
+          find.descendant(
+            of: find.byType(MangaDetailPage),
+            matching: find.byKey(
+              const ValueKey<String>('detail-immersive-backdrop'),
+            ),
+          ),
+        );
+        expect(mangaBgSize.width, closeTo(1280, 1));
+        expect(mangaBgSize.height, closeTo(800, 1));
+        expect(
+          find.descendant(
+            of: find.byType(MangaDetailPage),
+            matching: find.byType(ImageFiltered),
+          ),
+          findsNothing,
+        );
+        expect(
+          find.descendant(
+            of: find.byType(MangaDetailPage),
+            matching: find.byWidgetPredicate(
+              (Widget w) => w is BackdropFilter && w.enabled,
+            ),
+          ),
+          findsNothing,
+        );
+        expect(tester.takeException(), isNull);
+      },
+    );
+
+    testWidgets(
+      '播放页精简优化与 macOS 原生全屏双向联动',
+      (WidgetTester tester) async {
+        final List<bool> nativeFullScreenCalls = <bool>[];
+        const MethodChannel windowChannel = MethodChannel('com.gemineko/window');
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+            .setMockMethodCallHandler(windowChannel, (MethodCall call) async {
+              if (call.method == 'isFullScreen') return false;
+              if (call.method == 'setFullScreen' && call.arguments is bool) {
+                nativeFullScreenCalls.add(call.arguments as bool);
+              }
+              return null;
+            });
+        addTearDown(
+          () => TestDefaultBinaryMessengerBinding
+              .instance
+              .defaultBinaryMessenger
+              .setMockMethodCallHandler(windowChannel, null),
+        );
+
+        final AppDatabase db = AppDatabase.memory();
+        addTearDown(db.close);
+        final Dio catalogDio = mockDio((RequestOptions r) => jsonBody({
+          'list': [
+            {
+              'vod_id': '1',
+              'vod_name': '孤星',
+              'vod_play_from': '唯一线路',
+              'vod_play_url':
+                  '第1集\$https://v.example.test/1.mp4#第2集\$https://v.example.test/2.mp4',
+            },
+          ],
+        }));
+        addTearDown(catalogDio.close);
+        final Dio metaDio = mockDio((_) => ResponseBody.fromString('', 404));
+        addTearDown(metaDio.close);
+        tester.view.physicalSize = const Size(1280, 800);
+        tester.view.devicePixelRatio = 1;
+        addTearDown(tester.view.reset);
+
+        await tester.pumpWidget(
+          ProviderScope(
+            overrides: [
+              appDatabaseProvider.overrideWithValue(db),
+              macOsDesktopChromeProvider.overrideWithValue(true),
+              macCmsClientProvider.overrideWithValue(
+                MacCmsClient(dio: catalogDio),
+              ),
+              metadataDioProvider.overrideWithValue(metaDio),
+              playbackEngineFactoryProvider.overrideWithValue(
+                () => FakePlaybackEngine(),
+              ),
+            ],
+            child: const GemiNekoApp(),
+          ),
+        );
+        await tester.pumpAndSettle();
+        final ProviderContainer c = ProviderScope.containerOf(
+          tester.element(find.byType(GemiNekoApp)),
+          listen: false,
+        );
+        c.read(importedSourcesProvider.notifier).importSites(const [
+          ParsedSourceSite(
+            sourceKey: 'a',
+            name: '甲站',
+            apiUrl: 'https://a.example.test/vod',
+          ),
+        ]);
+        await tester.pumpAndSettle();
+
+        tester.element(find.text('发现').first).push('/detail/a/1');
+        await tester.pumpAndSettle();
+        await tap(tester, find.text('第1集'));
+
+        // 1. 精简侧栏：无冗余「当前片源」和「正在解析播放地址…」，单线路不显示无意义的线路切换胶囊
+        expect(find.textContaining('当前片源'), findsNothing);
+        expect(find.text('正在解析播放地址…'), findsNothing);
+        expect(find.widgetWithText(GemiFilterPill, '唯一线路'), findsNothing);
+        expect(find.text('选集'), findsOneWidget);
+        expect(find.text('共 2 集'), findsOneWidget);
+
+        // 2. 全屏按钮位于底部右下角，点击后联动 macOS 原生 setFullScreen(true)
+        final Offset fsBtnPos = tester.getCenter(find.byTooltip('全屏'));
+        expect(fsBtnPos.dy, greaterThan(400));
+        await tap(tester, find.byTooltip('全屏'));
+        expect(nativeFullScreenCalls, <bool>[true]);
+        expect(find.byTooltip('退出全屏'), findsOneWidget);
+
+        // 3. 模拟系统侧通知进入并随后退出全屏：播放器自动同步退出全屏
+        c.read(macOsWindowFullScreenProvider.notifier).setFullScreen(true);
+        await tester.pump();
+        c.read(macOsWindowFullScreenProvider.notifier).setFullScreen(false);
+        await tester.pumpAndSettle();
+        expect(find.byTooltip('全屏'), findsOneWidget);
+
+        // 4. 再次进入全屏后直接退出播放页，自动调用 setFullScreen(false) 还原桌面窗口
+        await tap(tester, find.byTooltip('全屏'));
+        expect(nativeFullScreenCalls, <bool>[true, true]);
+        await tap(tester, find.byTooltip('返回'));
+        expect(nativeFullScreenCalls, <bool>[true, true, false]);
+        expect(tester.takeException(), isNull);
+      },
+    );
+
+    testWidgets(
+      '播放页移动端重力感应自动横屏全屏与手动回正解锁',
+      (WidgetTester tester) async {
+        debugDefaultTargetPlatformOverride = TargetPlatform.android;
+        addTearDown(() => debugDefaultTargetPlatformOverride = null);
+
+        final List<List<String>> orientationCalls = <List<String>>[];
+        final List<String> uiModeCalls = <String>[];
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+            .setMockMethodCallHandler(SystemChannels.platform, (
+              MethodCall call,
+            ) async {
+              if (call.method == 'SystemChrome.setPreferredOrientations' &&
+                  call.arguments is List) {
+                orientationCalls.add(
+                  (call.arguments as List).cast<String>(),
+                );
+              } else if (call.method == 'SystemChrome.setEnabledSystemUIMode' &&
+                  call.arguments is String) {
+                uiModeCalls.add(call.arguments as String);
+              }
+              return null;
+            });
+        addTearDown(
+          () => TestDefaultBinaryMessengerBinding
+              .instance
+              .defaultBinaryMessenger
+              .setMockMethodCallHandler(SystemChannels.platform, null),
+        );
+
+        final AppDatabase db = AppDatabase.memory();
+        addTearDown(db.close);
+        tester.view.physicalSize = const Size(390, 844);
+        tester.view.devicePixelRatio = 1;
+        addTearDown(tester.view.reset);
+        await tester.pumpWidget(
+          ProviderScope(
+            overrides: [appDatabaseProvider.overrideWithValue(db)],
+            child: MaterialApp(
+              theme: GemiNekoTheme.build(const GemiNekoThemeConfig()),
+              builder: (BuildContext ctx, Widget? child) => FTheme(
+                data: GemiNekoTheme.buildForui(
+                  const GemiNekoThemeConfig(),
+                  touch: true,
+                ),
+                child: child!,
+              ),
+              home: const PlayerPage(),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+        // 1. 进入播放页即放开竖屏 + 左右横屏自由旋转
+        expect(orientationCalls, isNotEmpty);
+        expect(
+          orientationCalls.last,
+          containsAll(<String>[
+            'DeviceOrientation.portraitUp',
+            'DeviceOrientation.landscapeLeft',
+            'DeviceOrientation.landscapeRight',
+          ]),
+        );
+        expect(find.byTooltip('全屏'), findsOneWidget);
+
+        // 2. 模拟手机横握（844×390）：自动进入横屏全屏并切 immersiveSticky
+        tester.view.physicalSize = const Size(844, 390);
+        await tester.pumpAndSettle();
+        expect(find.byTooltip('退出全屏'), findsOneWidget);
+        expect(uiModeCalls.last, 'SystemUiMode.immersiveSticky');
+
+        // 3. 模拟手机转回竖握（390×844）：自动退出全屏并切 edgeToEdge
+        tester.view.physicalSize = const Size(390, 844);
+        await tester.pumpAndSettle();
+        expect(find.byTooltip('全屏'), findsOneWidget);
+        expect(uiModeCalls.last, 'SystemUiMode.edgeToEdge');
+
+        // 4. 竖屏手动点「全屏」锁定横屏，再手动点「退出全屏」先回正竖屏，450ms 后恢复自由旋转
+        orientationCalls.clear();
+        await tap(tester, find.byTooltip('全屏'));
+        expect(find.byTooltip('退出全屏'), findsOneWidget);
+        expect(
+          orientationCalls.last,
+          <String>[
+            'DeviceOrientation.landscapeLeft',
+            'DeviceOrientation.landscapeRight',
+          ],
+        );
+        await tap(tester, find.byTooltip('退出全屏'));
+        expect(find.byTooltip('全屏'), findsOneWidget);
+        expect(orientationCalls.last, <String>['DeviceOrientation.portraitUp']);
+        await tester.pump(const Duration(milliseconds: 500));
+        expect(
+          orientationCalls.last,
+          <String>[
+            'DeviceOrientation.portraitUp',
+            'DeviceOrientation.landscapeLeft',
+            'DeviceOrientation.landscapeRight',
+          ],
+        );
+
+        // 5. 销毁播放页清空方向锁定（传入空列表还原系统默认）
+        await tester.pumpWidget(const SizedBox.shrink());
+        await tester.pumpAndSettle();
+        expect(orientationCalls.last, isEmpty);
         expect(tester.takeException(), isNull);
       },
     );

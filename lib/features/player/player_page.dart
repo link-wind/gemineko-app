@@ -2,6 +2,8 @@ import 'dart:async';
 import 'dart:math' as math;
 
 import 'package:dio/dio.dart' show CancelToken;
+import 'package:flutter/foundation.dart'
+    show TargetPlatform, defaultTargetPlatform, kIsWeb;
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:forui/forui.dart';
@@ -66,6 +68,17 @@ class _PlayerPageState extends ConsumerState<PlayerPage>
   bool playing = false, buffering = false, fullscreen = false, locked = false;
   bool holding = false, paused = false, leaving = false, background = false;
   bool policyBlocked = false;
+  bool _macOsChrome = false;
+  bool _enteredNativeFullScreen = false;
+  Orientation? _lastMobileOrientation;
+  bool _manualFullscreenHold = false;
+  bool _manualPortraitHold = false;
+  Timer? _orientationUnlockTimer;
+
+  bool get _isMobilePlatform =>
+      !kIsWeb &&
+      (defaultTargetPlatform == TargetPlatform.android ||
+          defaultTargetPlatform == TargetPlatform.iOS);
   double speed = 1, previousSpeed = 1, volume = 100, lastVolume = 100;
   double get rate => holding ? 2 : speed;
   Timer? timer, persist;
@@ -167,6 +180,16 @@ class _PlayerPageState extends ConsumerState<PlayerPage>
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
+    _macOsChrome = ref.read(macOsDesktopChromeProvider);
+    if (_isMobilePlatform) {
+      unawaited(
+        SystemChrome.setPreferredOrientations(const <DeviceOrientation>[
+          DeviceOrientation.portraitUp,
+          DeviceOrientation.landscapeLeft,
+          DeviceOrientation.landscapeRight,
+        ]).catchError((Object _) {}),
+      );
+    }
     clock.addListener(() => danmakuClock.value = position);
     final initial = args;
     if (initial == null) return;
@@ -627,11 +650,26 @@ class _PlayerPageState extends ConsumerState<PlayerPage>
   void shutdown() {
     if (leaving) return;
     leaving = true;
-    if (fullscreen) {
+    _orientationUnlockTimer?.cancel();
+    _orientationUnlockTimer = null;
+    if (_isMobilePlatform) {
       unawaited(
         SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge)
             .catchError((Object _) {}),
       );
+      unawaited(
+        SystemChrome.setPreferredOrientations(const <DeviceOrientation>[])
+            .catchError((Object _) {}),
+      );
+    } else if (fullscreen) {
+      unawaited(
+        SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge)
+            .catchError((Object _) {}),
+      );
+    }
+    if (_enteredNativeFullScreen) {
+      _enteredNativeFullScreen = false;
+      unawaited(MacOsWindowBridge.setFullScreen(false));
     }
     resolving?.cancel();
     generation++;
@@ -713,8 +751,35 @@ class _PlayerPageState extends ConsumerState<PlayerPage>
     session?.run((e) => e.setRate(rate));
   }
 
-  void toggleFullscreen() {
-    final bool next = !fullscreen;
+  void _syncMobileOrientation(Size size, Orientation orientation) {
+    if (!_isMobilePlatform || size.shortestSide >= 600 || leaving) {
+      _lastMobileOrientation = null;
+      return;
+    }
+    if (_lastMobileOrientation == orientation) return;
+    final Orientation? previous = _lastMobileOrientation;
+    _lastMobileOrientation = orientation;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || leaving) return;
+      if (orientation == Orientation.landscape) {
+        _manualFullscreenHold = false;
+        if (!fullscreen && !locked && !_manualPortraitHold) {
+          _setFullscreen(true, userInitiated: false);
+        }
+      } else {
+        _manualPortraitHold = false;
+        if (previous == Orientation.landscape &&
+            fullscreen &&
+            !locked &&
+            !_manualFullscreenHold) {
+          _setFullscreen(false, userInitiated: false);
+        }
+      }
+    });
+  }
+
+  void _setFullscreen(bool next, {required bool userInitiated}) {
+    if (fullscreen == next) return;
     if (!next && _scaffold.currentState?.isEndDrawerOpen == true) {
       _scaffold.currentState!.closeEndDrawer();
     }
@@ -727,7 +792,61 @@ class _PlayerPageState extends ConsumerState<PlayerPage>
         next ? SystemUiMode.immersiveSticky : SystemUiMode.edgeToEdge,
       ).catchError((Object _) {}),
     );
+    if (_isMobilePlatform) {
+      _orientationUnlockTimer?.cancel();
+      if (next) {
+        _manualPortraitHold = false;
+        if (userInitiated) {
+          _manualFullscreenHold = true;
+          unawaited(
+            SystemChrome.setPreferredOrientations(const <DeviceOrientation>[
+              DeviceOrientation.landscapeLeft,
+              DeviceOrientation.landscapeRight,
+            ]).catchError((Object _) {}),
+          );
+        }
+      } else {
+        _manualFullscreenHold = false;
+        if (userInitiated) {
+          _manualPortraitHold = true;
+          unawaited(
+            SystemChrome.setPreferredOrientations(const <DeviceOrientation>[
+              DeviceOrientation.portraitUp,
+            ]).catchError((Object _) {}),
+          );
+          _orientationUnlockTimer = Timer(
+            const Duration(milliseconds: 450),
+            () {
+              if (!mounted || leaving || fullscreen) return;
+              _manualPortraitHold = false;
+              unawaited(
+                SystemChrome.setPreferredOrientations(const <DeviceOrientation>[
+                  DeviceOrientation.portraitUp,
+                  DeviceOrientation.landscapeLeft,
+                  DeviceOrientation.landscapeRight,
+                ]).catchError((Object _) {}),
+              );
+            },
+          );
+        }
+      }
+    }
+    if (_macOsChrome) {
+      final bool nativeFullScreen = ref.read(macOsWindowFullScreenProvider);
+      if (next) {
+        if (!nativeFullScreen) {
+          _enteredNativeFullScreen = true;
+          unawaited(MacOsWindowBridge.setFullScreen(true));
+        }
+      } else if (_enteredNativeFullScreen) {
+        _enteredNativeFullScreen = false;
+        unawaited(MacOsWindowBridge.setFullScreen(false));
+      }
+    }
   }
+
+  void toggleFullscreen() =>
+      _setFullscreen(!fullscreen, userInitiated: true);
 
   void simulate(bool value) {
     if (value) play(false);
@@ -834,6 +953,21 @@ class _PlayerPageState extends ConsumerState<PlayerPage>
 
   @override
   Widget build(BuildContext context) {
+    _macOsChrome = ref.watch(macOsDesktopChromeProvider);
+    ref.listen<bool>(macOsWindowFullScreenProvider, (bool? prev, bool next) {
+      if (_macOsChrome && prev == true && !next && fullscreen && !leaving) {
+        _enteredNativeFullScreen = false;
+        if (_scaffold.currentState?.isEndDrawerOpen == true) {
+          _scaffold.currentState!.closeEndDrawer();
+        }
+        setState(() {
+          fullscreen = false;
+          drawerOpen = false;
+        });
+      }
+    });
+    final Size viewportSize = MediaQuery.sizeOf(context);
+    _syncMobileOrientation(viewportSize, MediaQuery.orientationOf(context));
     if (args != null) {
       ref.watch(hlsLocalProxyProvider);
       ref.listen(playerPrefsProvider.select((p) => p.anime4kPreset), (_, next) {
@@ -890,7 +1024,8 @@ class _PlayerPageState extends ConsumerState<PlayerPage>
         child: panel(context, enabled, source, clean),
       ),
     );
-    final wide = MediaQuery.sizeOf(context).width >= 840;
+    final wide = viewportSize.width >= 840;
+    final GemiNekoSemanticColors gemi = context.gemiColors;
     return PopScope(
       canPop: !fullscreen,
       onPopInvokedWithResult: (popped, _) {
@@ -1014,17 +1149,31 @@ class _PlayerPageState extends ConsumerState<PlayerPage>
                       ),
                     ),
                   ),
-            body: SafeArea(
-              child: fullscreen
-                  ? video
-                  : wide
-                  ? Row(
-                      children: [
-                        Expanded(flex: 8, child: video),
-                        Expanded(flex: 4, child: controls),
-                      ],
-                    )
-                  : LayoutBuilder(
+            body: fullscreen
+                ? video
+                : wide
+                ? Row(
+                    children: [
+                      Expanded(flex: 8, child: video),
+                      Expanded(
+                        flex: 4,
+                        child: DecoratedBox(
+                          decoration: BoxDecoration(
+                            color: gemi.elevatedSurface,
+                            border: Border(
+                              left: BorderSide(
+                                color: gemi.glassBorder,
+                                width: 0.6,
+                              ),
+                            ),
+                          ),
+                          child: SafeArea(left: false, child: controls),
+                        ),
+                      ),
+                    ],
+                  )
+                : SafeArea(
+                    child: LayoutBuilder(
                       builder: (_, box) {
                         if (box.maxHeight < 440) {
                           return ListView(
@@ -1045,7 +1194,7 @@ class _PlayerPageState extends ConsumerState<PlayerPage>
                         );
                       },
                     ),
-            ),
+                  ),
           ),
         ),
       ),
@@ -1079,9 +1228,18 @@ class _PlayerPageState extends ConsumerState<PlayerPage>
     final args = this.args;
     final episodes = args?.lines[line - 1].episodes;
     final info = stats;
-    final TextStyle? heading = Theme.of(context).textTheme.titleMedium
-        ?.copyWith(fontWeight: FontWeight.w600);
+    final GemiNekoSemanticColors gemi = context.gemiColors;
+    final TextTheme textTheme = Theme.of(context).textTheme;
+    final TextStyle? heading = textTheme.titleMedium?.copyWith(
+      fontWeight: FontWeight.w600,
+    );
+    final TextStyle? sectionCaption = textTheme.labelSmall?.copyWith(
+      color: gemi.mutedText,
+      fontWeight: FontWeight.w600,
+      letterSpacing: 0.3,
+    );
     final count = episodes?.length ?? 12;
+    final String? modeBadge = args == null ? '线路 $line' : target?.mode;
     return CustomScrollView(
       primary: false,
       slivers: [
@@ -1089,7 +1247,7 @@ class _PlayerPageState extends ConsumerState<PlayerPage>
           padding: const EdgeInsets.fromLTRB(14, 14, 14, 10),
           sliver: SliverList.list(
             children: [
-              if (fullscreen)
+              if (fullscreen) ...[
                 Row(
                   children: [
                     Expanded(child: Text('选集与换源', style: heading)),
@@ -1100,37 +1258,59 @@ class _PlayerPageState extends ConsumerState<PlayerPage>
                     ),
                   ],
                 ),
-              GemiSectionCard(
-                padding: const EdgeInsets.all(12),
+                const SizedBox(height: 6),
+              ],
+              Wrap(
+                alignment: WrapAlignment.spaceBetween,
+                crossAxisAlignment: WrapCrossAlignment.center,
+                spacing: 8,
+                runSpacing: 8,
                 children: [
-                  Wrap(
-                    alignment: WrapAlignment.spaceBetween,
-                    crossAxisAlignment: WrapCrossAlignment.center,
-                    spacing: 10,
-                    children: [
-                      Text(
-                        args?.lines[line - 1].name ?? '线路 $line',
-                        style: heading,
+                  if (modeBadge != null && modeBadge.isNotEmpty)
+                    Container(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 9,
+                        vertical: 4,
                       ),
-                      _shield(clean),
-                    ],
-                  ),
-                  if (args != null) ...[
-                    Text(target?.mode ?? '正在解析播放地址…'),
-                    if (info != null)
-                      Text(
-                        info.guardAborted
-                            ? '护栏保护 · 原样透传'
-                            : '已拦截 ${info.removedSegments} 段广告 · ${info.removedDurationSec}s',
+                      decoration: BoxDecoration(
+                        color: gemi.subtleSurface,
+                        borderRadius: BorderRadius.circular(8),
+                        border: Border.all(
+                          color: gemi.glassBorder,
+                          width: 0.55,
+                        ),
                       ),
-                    Text('当前片源 · ${args.detail.sourceName}'),
-                  ],
+                      child: Text(
+                        modeBadge,
+                        style: textTheme.labelSmall?.copyWith(
+                          color: gemi.mutedText,
+                          fontWeight: FontWeight.w500,
+                        ),
+                      ),
+                    ),
+                  _shield(clean),
                 ],
               ),
-              const SizedBox(height: 10),
+              if (args != null && info != null) ...[
+                const SizedBox(height: 8),
+                Text(
+                  info.guardAborted
+                      ? '护栏保护 · 原样透传'
+                      : '已拦截 ${info.removedSegments} 段广告 · ${info.removedDurationSec}s',
+                  style: textTheme.bodySmall?.copyWith(
+                    color: gemi.readableAccent,
+                  ),
+                ),
+              ],
               if (args != null) ...[
-                if (switching != null) const LinearProgressIndicator(),
+                if (switching != null) ...[
+                  const SizedBox(height: 10),
+                  const LinearProgressIndicator(minHeight: 2),
+                ],
                 if (sources.length > 1) ...[
+                  const SizedBox(height: 12),
+                  Text('片源', style: sectionCaption),
+                  const SizedBox(height: 6),
                   Wrap(
                     spacing: 6,
                     runSpacing: 6,
@@ -1147,35 +1327,45 @@ class _PlayerPageState extends ConsumerState<PlayerPage>
                         ),
                     ],
                   ),
-                  const SizedBox(height: 8),
                 ],
-                Wrap(
-                  spacing: 6,
-                  runSpacing: 6,
-                  children: [
-                    for (final (i, l) in args.lines.indexed)
-                      GemiFilterPill(
-                        label: l.name,
-                        selected: line == i + 1,
-                        onTap: () => changeLine(i + 1),
-                      ),
-                  ],
-                ),
-              ] else
+                if (args.lines.length > 1) ...[
+                  const SizedBox(height: 12),
+                  Text('线路', style: sectionCaption),
+                  const SizedBox(height: 6),
+                  Wrap(
+                    spacing: 6,
+                    runSpacing: 6,
+                    children: [
+                      for (final (i, l) in args.lines.indexed)
+                        GemiFilterPill(
+                          label: l.name,
+                          selected: line == i + 1,
+                          onTap: () => changeLine(i + 1),
+                        ),
+                    ],
+                  ),
+                ],
+              ] else ...[
+                const SizedBox(height: 10),
                 GemiSwitchTile(
                   icon: FLucideIcons.triangleAlert,
                   title: '模拟流异常',
                   value: failed,
                   onChanged: simulate,
                 ),
-              const SizedBox(height: 8),
-              Divider(
-                height: 1,
-                thickness: 0.55,
-                color: context.gemiColors.glassBorder,
+              ],
+              const SizedBox(height: 14),
+              Row(
+                crossAxisAlignment: CrossAxisAlignment.baseline,
+                textBaseline: TextBaseline.alphabetic,
+                children: [
+                  Text('选集', style: heading),
+                  if (args != null) ...[
+                    const SizedBox(width: 8),
+                    Text('共 $count 集', style: sectionCaption),
+                  ],
+                ],
               ),
-              const SizedBox(height: 10),
-              Text('选集', style: heading),
               const SizedBox(height: 10),
             ],
           ),
