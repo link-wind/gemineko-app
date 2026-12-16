@@ -19,6 +19,7 @@ import '../../shared/widgets/ad_shield_switch.dart';
 import '../../shared/widgets/detail_components.dart';
 import '../../shared/widgets/gemi_surfaces.dart';
 import '../../shared/widgets/floating_glass_dock.dart';
+import '../../shared/widgets/macos_window_chrome.dart';
 import '../../shared/widgets/moon_scene.dart';
 import '../../shared/widgets/source_import_sheet.dart';
 import '../../shared/widgets/wavy_progress_bar.dart';

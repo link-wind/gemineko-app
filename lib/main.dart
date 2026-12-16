@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:forui/forui.dart';
 import 'package:go_router/go_router.dart';
@@ -10,13 +11,23 @@ import 'app/app_state.dart';
 import 'app/router.dart';
 import 'app/theme.dart';
 import 'shared/widgets/liquid_glass_shader.dart';
+import 'shared/widgets/macos_window_chrome.dart';
 import 'shared/widgets/theme_wave_overlay.dart';
 
 void main() {
   WidgetsFlutterBinding.ensureInitialized();
   MediaKit.ensureInitialized();
   unawaited(LiquidGlassShader.warmUp());
-  runApp(const ProviderScope(child: GemiNekoApp()));
+  final bool isMacOsDesktop =
+      !kIsWeb && defaultTargetPlatform == TargetPlatform.macOS;
+  runApp(
+    ProviderScope(
+      overrides: [
+        macOsDesktopChromeProvider.overrideWithValue(isMacOsDesktop),
+      ],
+      child: const GemiNekoApp(),
+    ),
+  );
 }
 
 class GemiNekoApp extends ConsumerStatefulWidget {
@@ -124,10 +135,24 @@ class _GemiNekoAppState extends ConsumerState<GemiNekoApp>
           platformBrightness: currentPlatform,
         );
 
-        Widget wrapForui(Widget content) => FTheme(
-          data: foruiTheme,
-          motion: FThemeMotion(duration: themeAnimDuration),
-          child: FToaster(child: FTooltipGroup(child: content)),
+        final ThemeData activeTheme =
+            (followSystem
+                ? currentPlatform == Brightness.dark
+                : resolvedMode.isDark)
+            ? darkTheme
+            : lightTheme;
+        final Color windowBg =
+            activeTheme.extension<GemiNekoSemanticColors>()?.canvas ??
+            activeTheme.scaffoldBackgroundColor;
+
+        Widget wrapForui(Widget content) => MacOsWindowChromeSync(
+          isDark: activeTheme.brightness == Brightness.dark,
+          backgroundColor: windowBg,
+          child: FTheme(
+            data: foruiTheme,
+            motion: FThemeMotion(duration: themeAnimDuration),
+            child: FToaster(child: FTooltipGroup(child: content)),
+          ),
         );
 
         // 首次冷启动完成前使用纯黑加载底，避免已保存 OLED 配置的用户冷启动闪出灰底；

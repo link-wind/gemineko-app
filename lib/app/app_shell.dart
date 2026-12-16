@@ -10,14 +10,15 @@ import 'package:material_ui/material_ui.dart';
 import '../shared/widgets/ambient_canvas.dart';
 import '../shared/widgets/expressive_buttons.dart';
 import '../shared/widgets/floating_glass_dock.dart';
+import '../shared/widgets/macos_window_chrome.dart';
 import '../shared/widgets/morphing_top_search.dart';
 import '../shared/widgets/source_import_sheet.dart';
 import 'app_state.dart';
 import 'motion.dart';
 import 'theme.dart';
 
-/// 顶部浮空导航栏高度；各一级页面顶部留出等高内边距，内容滚动从轻盈顶栏下方平滑穿过。
-const double kGemiNekoHeaderHeight = 60;
+/// 顶部浮空导航栏高度；与 macOS 通顶无边框标题区保持统一克制尺度，内容平滑从下方穿过。
+const double kGemiNekoHeaderHeight = 52;
 
 typedef _SearchRequest = ({String title, SearchDomain domain});
 
@@ -287,13 +288,14 @@ class GemiDesktopSidebar extends ConsumerWidget {
 
     // 选中态配色：采用与 shadcn / macOS 侧栏一致的 subtleSurface 实体柔光底，
     // 并在实际合成底色上校验图标与文字对比度，确保暗色、浅色、实色高对比与 OLED 纯黑下均严格满足 WCAG ≥ 4.5:1。
+    final bool trafficLights = hasMacOsTrafficLights(ref);
     final Color activeBg = gemi.subtleSurface;
     final Color activeIconColor = gemi.readableAccent;
     final Color activeLabelColor = Theme.of(context).colorScheme.onSurface;
     final Color inactiveColor = gemi.mutedText;
 
     return SizedBox(
-      width: expanded ? 216 : 72,
+      width: expanded ? 216 : (trafficLights ? 80 : 72),
       child: ClipRect(
         child: BackdropFilter(
           enabled: frosted,
@@ -311,10 +313,17 @@ class GemiDesktopSidebar extends ConsumerWidget {
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: <Widget>[
+                if (trafficLights)
+                  const MacOsWindowDragRegion(
+                    child: SizedBox(
+                      key: Key('macos-sidebar-traffic-inset'),
+                      height: kMacOsSidebarTopInset,
+                    ),
+                  ),
                 Padding(
                   padding: EdgeInsets.fromLTRB(
                     expanded ? 14 : 10,
-                    14,
+                    trafficLights ? 6 : 14,
                     expanded ? 14 : 10,
                     12,
                   ),
@@ -756,60 +765,74 @@ class _SidebarFooter extends StatelessWidget {
   }
 }
 
-class _Header extends StatelessWidget {
+class _Header extends ConsumerWidget {
   const _Header({required this.index, required this.wide});
   final int index;
   final bool wide;
 
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context, WidgetRef ref) {
     final GemiNekoSemanticColors gemi = context.gemiColors;
     final Color canvas = gemi.canvas;
-    return Stack(
-      fit: StackFit.expand,
-      children: [
-        // OLED 纯黑下严格纯色无渐变；非 OLED 文字区覆盖 100% 不透明底布，确保滚动滚入纯白海报时对比度始终 ≥ 4.5:1。
-        IgnorePointer(
-          child: gemi.isOled
-              ? const ColoredBox(color: Color(0xFF000000))
-              : DecoratedBox(
-                  decoration: BoxDecoration(
-                    gradient: LinearGradient(
-                      begin: Alignment.topCenter,
-                      end: Alignment.bottomCenter,
-                      stops: const <double>[0.0, 0.84, 1.0],
-                      colors: <Color>[
-                        canvas,
-                        canvas,
-                        canvas.withValues(alpha: 0.0),
-                      ],
-                    ),
-                  ),
-                ),
-        ),
-        Padding(
-          padding: EdgeInsets.fromLTRB(
-            wide ? 20 : 12,
-            0,
-            wide ? 20 : 64,
-            0,
-          ),
-          child: Align(
-            alignment: Alignment.centerLeft,
-            child: index == 0
-                ? const SpringChannelSwitcher()
-                : IgnorePointer(
-                    child: Padding(
-                      padding: EdgeInsets.only(left: wide ? 0 : 6),
-                      child: Text(
-                        const ['', '资源索引', '我的收藏', '设置'][index],
-                        style: Theme.of(context).textTheme.headlineSmall,
+    final bool narrowTrafficLights = !wide && hasMacOsTrafficLights(ref);
+    final double leftPad = wide
+        ? 22
+        : (narrowTrafficLights ? kMacOsTrafficLightsLeftInset : 12);
+    return MacOsWindowDragRegion(
+      child: Stack(
+        fit: StackFit.expand,
+        children: [
+          // OLED 纯黑下严格纯色无渐变；非 OLED 文字区覆盖 100% 不透明底布，确保滚动滚入纯白海报时对比度始终 ≥ 4.5:1。
+          IgnorePointer(
+            child: gemi.isOled
+                ? const ColoredBox(color: Color(0xFF000000))
+                : DecoratedBox(
+                    decoration: BoxDecoration(
+                      gradient: LinearGradient(
+                        begin: Alignment.topCenter,
+                        end: Alignment.bottomCenter,
+                        stops: const <double>[0.0, 0.84, 1.0],
+                        colors: <Color>[
+                          canvas,
+                          canvas,
+                          canvas.withValues(alpha: 0.0),
+                        ],
                       ),
                     ),
                   ),
           ),
-        ),
-      ],
+          Padding(
+            padding: EdgeInsets.fromLTRB(
+              leftPad,
+              0,
+              wide ? 22 : 64,
+              0,
+            ),
+            child: Align(
+              alignment: Alignment.centerLeft,
+              child: index == 0
+                  ? const SpringChannelSwitcher()
+                  : IgnorePointer(
+                      child: Padding(
+                        padding: EdgeInsets.only(left: wide ? 0 : 6),
+                        child: Text(
+                          const ['', '资源索引', '我的收藏', '设置'][index],
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: wide
+                              ? Theme.of(context).textTheme.titleMedium
+                                    ?.copyWith(
+                                      fontWeight: FontWeight.w600,
+                                      letterSpacing: -0.2,
+                                    )
+                              : Theme.of(context).textTheme.headlineSmall,
+                        ),
+                      ),
+                    ),
+            ),
+          ),
+        ],
+      ),
     );
   }
 }

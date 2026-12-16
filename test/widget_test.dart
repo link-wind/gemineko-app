@@ -676,6 +676,7 @@ void main() {
     ]);
     await tester.pumpAndSettle();
 
+    await tap(tester, find.text('索引'));
     await tap(tester, find.text('离线星舰'));
     await tap(tester, find.text('离线缓存'));
     await tap(tester, find.byTooltip('缓存本集'));
@@ -1164,7 +1165,7 @@ void main() {
     expect(exported.contains(secret) || exported.contains(password), isFalse);
     expect(LocalBackupCodec.importJson(exported).sources, hasLength(1));
     await tap(tester, find.text('取消'));
-    await tap(tester, find.text('发现'));
+    await tap(tester, find.text('索引'));
     await tap(tester, find.text('星河'));
     expect(find.text('TMDB 8.5'), findsOneWidget);
     expect(find.text('首映 2025-05-08'), findsOneWidget);
@@ -1295,7 +1296,16 @@ void main() {
     Respond? respond,
   }) async {
     final c = await launchCatalog(tester, respond ?? catalogResponse, engines);
-    await tap(tester, find.text('星河'));
+    await tap(tester, find.byTooltip('搜索'));
+    await tester.enterText(find.byType(TextField), '星河');
+    await tester.pump();
+    await tap(tester, find.text('全源并发搜影视'));
+    final Finder cluster = find.text('2 源');
+    if (cluster.evaluate().isNotEmpty) {
+      await tap(tester, cluster);
+    } else {
+      await tap(tester, find.text('星河').last);
+    }
     await tap(tester, find.text('播放'));
     return c;
   }
@@ -1591,6 +1601,7 @@ void main() {
       ),
     ]);
     await tester.pumpAndSettle();
+    await tap(tester, find.text('索引'));
     await tap(tester, find.text('星河'));
     await tap(tester, find.text('播放'));
     expect(engines, hasLength(1));
@@ -1760,7 +1771,7 @@ void main() {
     if (find.byKey(const Key('dock-minimized-pill')).evaluate().isNotEmpty) {
       await tap(tester, find.byKey(const Key('dock-minimized-pill')));
     }
-    await tap(tester, find.text('发现'));
+    await tap(tester, find.text('索引'));
     await tap(tester, find.text('星河'));
     await tap(tester, find.text('播放'));
     final e = engines.single;
@@ -1937,20 +1948,17 @@ void main() {
     expect(crossErr, isA<FormatException>());
   });
 
-  testWidgets('发现页部分片源失败不展示错误，最近更新只取六个源并去重', (tester) async {
+  testWidgets('发现页移除最近更新，已导源未配 TMDB 时展示引导并可直达索引与搜索', (tester) async {
     final requested = <String>[];
     final c = await launchM2(
       tester,
       catalog: (r) {
         requested.add(r.uri.host);
-        if (r.uri.host.startsWith('s0.')) {
-          return ResponseBody.fromString('', 503);
-        }
         return catalogResponse(r);
       },
     );
     c.read(importedSourcesProvider.notifier).importSites([
-      for (int i = 0; i < 35; i++)
+      for (int i = 0; i < 6; i++)
         ParsedSourceSite(
           sourceKey: 's$i',
           name: '站$i',
@@ -1958,26 +1966,12 @@ void main() {
         ),
     ]);
     await tester.pumpAndSettle();
-    expect(
-      requested,
-      unorderedEquals([for (int i = 0; i < 6; i++) 's$i.example.test']),
-    );
-    expect(find.text('星河'), findsOneWidget);
-    expect(find.textContaining('HTTP 503'), findsNothing);
-    expect(find.text('暂时无法刷新更新'), findsNothing);
-    expect(find.text('配置 TMDB 凭据，解锁全球电影与剧集片库'), findsOneWidget);
-  });
-
-  testWidgets('发现页所有片源失败仅给出温和重试入口', (tester) async {
-    bool failed = true;
-    await launchCatalog(
-      tester,
-      (r) => failed ? ResponseBody.fromString('', 503) : catalogResponse(r),
-    );
-    expect(find.text('暂时无法刷新更新'), findsOneWidget);
-    expect(find.textContaining('HTTP 503'), findsNothing);
-    failed = false;
-    await tap(tester, find.text('重试'));
+    // 发现页不再展示或后台拉取片源「最近更新」
+    expect(find.text('最近更新'), findsNothing);
+    expect(requested, isEmpty);
+    expect(find.text('配置 TMDB 凭据'), findsOneWidget);
+    expect(find.text('前往资源索引'), findsOneWidget);
+    await tap(tester, find.text('前往资源索引'));
     expect(find.text('星河'), findsOneWidget);
   });
 
@@ -1990,7 +1984,7 @@ void main() {
     await tester.pumpAndSettle();
   }
 
-  testWidgets('影视零片源可逛 TMDB，点海报引导导入，认证失败不阻塞最近更新', (tester) async {
+  testWidgets('影视零片源可逛 TMDB，点海报引导导入，认证失败给出提示并可重试', (tester) async {
     bool reject = false;
     final c = await launchM2(
       tester,
@@ -2009,6 +2003,7 @@ void main() {
     );
     await configureTmdb(tester, c);
     expect(find.text('TMDB 影片库'), findsNothing);
+    expect(find.text('最近更新'), findsNothing);
     expect(find.text('本周热门'), findsOneWidget);
     await tap(tester, find.text('云端'));
     expect(find.text('尚未导入外部片源'), findsOneWidget);
@@ -2020,7 +2015,7 @@ void main() {
     expect(find.text('TMDB 凭据无效'), findsOneWidget);
     expect(find.text('前往设置'), findsOneWidget);
     expect(find.text('云端'), findsNothing);
-    expect(find.text('星河'), findsOneWidget);
+    expect(find.text('最近更新'), findsNothing);
     reject = false;
     await tap(tester, find.text('重试'));
     expect(find.text('云端'), findsOneWidget);
@@ -2194,12 +2189,11 @@ void main() {
     tester.view.physicalSize = const Size(360, 640);
     tester.view.padding = const FakeViewPadding(top: 32, bottom: 24);
     await tester.pumpAndSettle();
-    await tester.drag(
-      find.byType(CustomScrollView).first,
-      const Offset(0, -300),
-    );
-    await tester.pumpAndSettle();
-    await tap(tester, find.text('星河'));
+    await tap(tester, find.byTooltip('搜索'));
+    await tester.enterText(find.byType(TextField), '星河');
+    await tester.pump();
+    await tap(tester, find.text('全源并发搜影视'));
+    await tap(tester, find.text('2 源'));
     await tap(tester, find.widgetWithText(GemiFilterPill, '乙站'));
     expect(find.textContaining('合法 JSON'), findsOneWidget);
     await tap(tester, find.text('切换其他片源'));
@@ -2340,10 +2334,10 @@ void main() {
     expect((await db.loadFavorites()).single.status, 'COMPLETED');
   });
 
-  testWidgets('发现去重、选集、玻璃控制栏、进度写回、历史续播及删除', (tester) async {
+  testWidgets('索引选集、玻璃控制栏、进度写回、历史续播及删除', (tester) async {
     final container = await launchCatalog(tester, catalogResponse);
+    await tap(tester, find.text('索引'));
     expect(find.text('星河'), findsOneWidget);
-    expect(find.text('星·河'), findsNothing);
     await tap(tester, find.text('星河'));
     await tap(tester, find.text('第2集'));
     expect(find.textContaining('MP4 ·'), findsOneWidget);

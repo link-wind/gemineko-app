@@ -4,6 +4,7 @@ library;
 import 'dart:ui' as ui;
 
 import 'package:dio/dio.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:forui/forui.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -13,6 +14,7 @@ import '../../protocols/maccms/maccms_client.dart';
 import '../theme/cover_palette.dart';
 import 'catalog.dart';
 import 'gemi_surfaces.dart';
+import 'macos_window_chrome.dart';
 
 /// 每段默认展示的剧集/章节数。
 const int kDetailRangeChunkSize = 50;
@@ -71,7 +73,7 @@ class DetailPoster extends StatelessWidget {
 }
 
 /// 沉浸详情页固定顶栏 + 全出血 Backdrop 头图（滚动收起时自动显现片名与实色背板）。
-class DetailBackdropSliverAppBar extends StatelessWidget {
+class DetailBackdropSliverAppBar extends ConsumerWidget {
   const DetailBackdropSliverAppBar({
     super.key,
     required this.title,
@@ -92,15 +94,19 @@ class DetailBackdropSliverAppBar extends StatelessWidget {
   final Map<String, String> headers;
 
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context, WidgetRef ref) {
     final GemiNekoSemanticColors gemi = context.gemiColors;
     final bool isDark = Theme.of(context).brightness == Brightness.dark;
     final bool wide = MediaQuery.sizeOf(context).width >= 840;
+    final bool trafficLights = hasMacOsTrafficLights(ref);
+    final double leadingLeftInset = trafficLights
+        ? kMacOsTrafficLightsLeftInset
+        : 0;
     final bool hasBackdrop = MacCmsClient.sanitizeHttpUrl(backdropUrl)
         .isNotEmpty;
 
     final Widget backButton = Padding(
-      padding: const EdgeInsets.all(8),
+      padding: EdgeInsets.fromLTRB(leadingLeftInset + 8, 8, 8, 8),
       child: Material(
         color: hasBackdrop
             ? (gemi.isOled
@@ -141,7 +147,9 @@ class DetailBackdropSliverAppBar extends StatelessWidget {
         elevation: 0,
         scrolledUnderElevation: 0,
         backgroundColor: gemi.canvas,
+        leadingWidth: leadingLeftInset + 56,
         leading: backButton,
+        flexibleSpace: const MacOsWindowDragRegion(child: SizedBox.expand()),
       );
     }
 
@@ -153,6 +161,7 @@ class DetailBackdropSliverAppBar extends StatelessWidget {
       scrolledUnderElevation: 0,
       expandedHeight: expandedHeight,
       backgroundColor: gemi.canvas,
+      leadingWidth: leadingLeftInset + 56,
       leading: backButton,
       flexibleSpace: LayoutBuilder(
         builder: (BuildContext context, BoxConstraints constraints) {
@@ -262,7 +271,7 @@ class DetailBackdropSliverAppBar extends StatelessWidget {
                 ),
               if (title.isNotEmpty && titleOpacity > 0.02)
                 Positioned(
-                  left: 56,
+                  left: leadingLeftInset + 56,
                   right: 18,
                   bottom: 14,
                   child: IgnorePointer(
@@ -277,6 +286,14 @@ class DetailBackdropSliverAppBar extends StatelessWidget {
                       ),
                     ),
                   ),
+                ),
+              if (trafficLights)
+                const Positioned(
+                  top: 0,
+                  left: 0,
+                  right: 0,
+                  height: kToolbarHeight,
+                  child: MacOsWindowDragRegion(child: SizedBox.expand()),
                 ),
             ],
           );

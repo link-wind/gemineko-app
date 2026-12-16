@@ -1,4 +1,3 @@
-import 'package:dio/dio.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:forui/forui.dart';
@@ -9,12 +8,8 @@ import '../../app/app_shell.dart';
 import '../../app/app_state.dart';
 import '../../app/motion.dart';
 import '../../app/theme.dart';
-import '../../core/media_domain.dart';
 import '../../core/network/bounded_http.dart';
 import '../../data/cache/meta_cache_repository.dart';
-import '../../protocols/maccms/cinema_aggregator.dart';
-import '../../protocols/maccms/maccms_client.dart';
-import '../../protocols/maccms/subscription_parser.dart';
 import '../../protocols/metadata/bangumi_client.dart';
 import '../../protocols/metadata/tmdb_client.dart';
 import '../../shared/theme/cover_palette.dart';
@@ -84,7 +79,7 @@ class _DiscoverPageState extends ConsumerState<DiscoverPage> {
             enabled: enabled,
           );
         }
-        if (!empty || hasTmdbKey) {
+        if (showTmdb) {
           final Widget notices = Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
@@ -94,24 +89,6 @@ class _DiscoverPageState extends ConsumerState<DiscoverPage> {
                   child: TextButton(
                     onPressed: () => context.go('/settings'),
                     child: const Text('所有片源已停用，前往设置启用'),
-                  ),
-                ),
-              if (!hasTmdbKey)
-                Padding(
-                  padding: const EdgeInsets.only(bottom: 10),
-                  child: Row(
-                    children: [
-                      Expanded(
-                        child: Text(
-                          '配置 TMDB 凭据，解锁全球电影与剧集片库',
-                          style: text.bodySmall,
-                        ),
-                      ),
-                      TextButton(
-                        onPressed: () => context.go('/settings'),
-                        child: const Text('前往设置'),
-                      ),
-                    ],
                   ),
                 ),
               if (empty)
@@ -126,57 +103,85 @@ class _DiscoverPageState extends ConsumerState<DiscoverPage> {
             ],
           );
 
-          final List<Widget> trailing = [
-            if (enabled.isNotEmpty && enabled.every((s) => s.site.isKazumi))
-              SliverPadding(
-                padding: EdgeInsets.fromLTRB(sidePad, 16, sidePad, bottom),
-                sliver: SliverToBoxAdapter(
-                  child: Text(wide ? '请使用左侧搜索或 ⌘K 查找番剧' : '请使用右上角搜索查找番剧'),
-                ),
-              )
-            else if (enabled.isNotEmpty)
-              ..._buildLatestSlivers(
-                context,
-                ref,
-                channel,
-                sidePad,
-                bottom,
-                showTmdb,
-              )
-            else
-              SliverToBoxAdapter(child: SizedBox(height: bottom)),
-          ];
-
           return RefreshIndicator(
             edgeOffset: kGemiNekoHeaderHeight,
             onRefresh: () async {
-              ref.invalidate(_latestProvider);
-              if (showTmdb) {
-                _tmdbKey.currentState?.refresh();
-              }
+              _tmdbKey.currentState?.refresh();
             },
-            child: showTmdb
-                ? _TmdbCatalog(
-                    key: _tmdbKey,
-                    sidePad: sidePad,
-                    leadingContent: notices,
-                    trailing: trailing,
-                  )
-                : CustomScrollView(
-                    physics: const AlwaysScrollableScrollPhysics(),
-                    slivers: [
-                      SliverPadding(
-                        padding: EdgeInsets.fromLTRB(
-                          sidePad,
-                          kGemiNekoHeaderHeight + 12,
-                          sidePad,
-                          0,
+            child: _TmdbCatalog(
+              key: _tmdbKey,
+              sidePad: sidePad,
+              leadingContent: notices,
+              trailing: <Widget>[
+                SliverToBoxAdapter(child: SizedBox(height: bottom)),
+              ],
+            ),
+          );
+        }
+
+        if (!empty) {
+          final bool allDisabled = enabled.isEmpty;
+          return Align(
+            alignment: Alignment.topCenter,
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: 1260),
+              child: ListView(
+                padding: EdgeInsets.fromLTRB(
+                  sidePad,
+                  kGemiNekoHeaderHeight + 16,
+                  sidePad,
+                  bottom,
+                ),
+                children: <Widget>[
+                  GemiSectionCard(
+                    padding: const EdgeInsets.all(18),
+                    children: <Widget>[
+                      Text(
+                        allDisabled
+                            ? '所有片源已停用'
+                            : '已就绪 · ${enabled.length} 个可用片源',
+                        style: text.titleMedium?.copyWith(
+                          fontWeight: FontWeight.w600,
                         ),
-                        sliver: SliverToBoxAdapter(child: notices),
                       ),
-                      ...trailing,
+                      const SizedBox(height: 6),
+                      Text(
+                        allDisabled
+                            ? '可在设置中启用片源，或配置 TMDB 凭据浏览全球电影与剧集片库。'
+                            : '配置 TMDB 凭据即可在发现页浏览全球电影与剧集片库；也可以直接前往资源索引或搜索播放。',
+                        style: text.bodySmall,
+                      ),
+                      const SizedBox(height: 16),
+                      Wrap(
+                        spacing: 10,
+                        runSpacing: 10,
+                        children: <Widget>[
+                          SquishPlayButton(
+                            '配置 TMDB 凭据',
+                            icon: FLucideIcons.slidersHorizontal,
+                            onPressed: () => context.go('/settings'),
+                          ),
+                          if (!allDisabled) ...<Widget>[
+                            FilledButton.tonalIcon(
+                              onPressed: () => context.go('/browse'),
+                              icon: const Icon(FLucideIcons.compass, size: 15),
+                              label: const Text('前往资源索引'),
+                            ),
+                            OutlinedButton.icon(
+                              onPressed: () => GemiNekoShell.searchOf(
+                                context,
+                              ).open(domain: SearchDomain.cinema),
+                              icon: const Icon(FLucideIcons.search, size: 15),
+                              label: const Text('搜索影片'),
+                            ),
+                          ],
+                        ],
+                      ),
                     ],
                   ),
+                ],
+              ),
+            ),
           );
         }
 
@@ -296,152 +301,6 @@ class _DiscoverPageState extends ConsumerState<DiscoverPage> {
       },
     );
   }
-}
-
-typedef _Feed = ({List<VodSummary> items, bool allFailed, int pending});
-
-final _latestProvider = StreamProvider.autoDispose<_Feed>((ref) async* {
-  // 测活只改变延迟和状态，无需重新请求海报。
-  ref.watch(
-    importedSourcesProvider.select(
-      (sources) =>
-          Object.hashAll(sources.where((s) => s.enabled).map((s) => s.site)),
-    ),
-  );
-  final enabled = ref
-      .read(importedSourcesProvider)
-      .where((s) => s.enabled && !s.site.isKazumi && !s.site.isManga)
-      .toList();
-  // 同等测活结果保留导入顺序，未测活排在已知可用源之后。
-  final ranked = enabled.indexed.toList()
-    ..sort((a, b) {
-      final left = a.$2, right = b.$2;
-      if ((left.lastStatus == 'FAILED') != (right.lastStatus == 'FAILED')) {
-        return left.lastStatus == 'FAILED' ? 1 : -1;
-      }
-      final latency = (left.lastLatencyMs ?? 0x7fffffff).compareTo(
-        right.lastLatencyMs ?? 0x7fffffff,
-      );
-      return latency == 0 ? a.$1.compareTo(b.$1) : latency;
-    });
-  final sites = ranked.take(6).map((entry) => entry.$2.site).toList();
-  if (sites.isEmpty) {
-    yield (items: const <VodSummary>[], allFailed: false, pending: 0);
-    return;
-  }
-  final client = ref.watch(macCmsClientProvider);
-  final token = CancelToken();
-  ref.onDispose(() => token.cancel());
-  final items = <VodSummary>[];
-  bool allFailed = true;
-  int pending = sites.length;
-  await for (final result in concurrentSources(
-    sites,
-    (site, t) async {
-      try {
-        return (await client.fetchLatest(site, cancelToken: t)).items;
-      } catch (_) {
-        // 逐源诊断保留在设置页的测活入口。
-        return null;
-      }
-    },
-    maxConcurrency: 6,
-    cancelToken: token,
-  )) {
-    if (result != null) {
-      allFailed = false;
-      items.addAll(result);
-    }
-    yield (
-      items: List<VodSummary>.of(items),
-      allFailed: allFailed,
-      pending: --pending,
-    );
-  }
-});
-
-final RegExp _excludedRe = RegExp(
-  '综艺|动漫|动画|番剧|漫剧|短剧|爽剧|短片|预告|解说|伦理|理论|写真|擦边|福利|里番|少儿|体育|赛事|演唱会|AI',
-  caseSensitive: false,
-);
-final RegExp _cinemaRe = RegExp(r'电影|电视剧|连续剧|剧集|片$|剧$');
-
-List<Widget> _buildLatestSlivers(
-  BuildContext context,
-  WidgetRef ref,
-  GemiNekoChannel channel,
-  double sidePad,
-  double bottom,
-  bool showTmdb,
-) {
-  final aggregator = ref.watch(cinemaAggregatorProvider);
-  final AsyncValue<_Feed> asyncFeed = ref.watch(_latestProvider);
-  return asyncFeed.when(
-    skipLoadingOnRefresh: false,
-    loading: () => <Widget>[
-      SliverPadding(
-        padding: EdgeInsets.fromLTRB(sidePad, 8, sidePad, bottom),
-        sliver: const SliverPosterGridSkeleton(itemCount: 8),
-      ),
-    ],
-    error: (_, _) => [SliverToBoxAdapter(child: SizedBox(height: bottom))],
-    data: (feed) {
-      final all = feed.items.where((v) {
-        return channel == GemiNekoChannel.anime
-            ? isAnimeTypeName(v.typeName)
-            : !_excludedRe.hasMatch(v.typeName) &&
-                  _cinemaRe.hasMatch(v.typeName);
-      }).toList();
-      final items = aggregator.deduplicateLatest(all);
-      return <Widget>[
-        SliverPadding(
-          padding: EdgeInsets.fromLTRB(sidePad, 0, sidePad, 12),
-          sliver: SliverToBoxAdapter(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                const GemiSectionHeader(
-                  '最近更新',
-                  padding: EdgeInsets.fromLTRB(0, 12, 0, 10),
-                ),
-                if (feed.pending > 0) const CatalogLoading('正在获取更新'),
-                if (items.isEmpty && feed.pending == 0)
-                  if (!feed.allFailed)
-                    Text(
-                      '当前频道暂无更新，可前往索引浏览全部分类。',
-                      style: Theme.of(context).textTheme.bodySmall,
-                    )
-                  else if (!showTmdb)
-                    Row(
-                      children: [
-                        const Expanded(child: Text('暂时无法刷新更新')),
-                        TextButton(
-                          onPressed: () => ref.invalidate(_latestProvider),
-                          child: const Text('重试'),
-                        ),
-                      ],
-                    ),
-              ],
-            ),
-          ),
-        ),
-        if (items.isNotEmpty)
-          SliverPadding(
-            padding: EdgeInsets.fromLTRB(sidePad, 0, sidePad, bottom),
-            sliver: SliverPosterGrid(
-              items,
-              allItems: all,
-              heroScope: 'discover',
-              domain: channel == GemiNekoChannel.anime
-                  ? MediaDomain.anime
-                  : MediaDomain.cinema,
-            ),
-          )
-        else
-          SliverToBoxAdapter(child: SizedBox(height: bottom)),
-      ];
-    },
-  );
 }
 
 class _AnimeSchedule extends ConsumerStatefulWidget {
@@ -642,19 +501,9 @@ class _AnimeScheduleState extends ConsumerState<_AnimeSchedule>
   }
 }
 
-class _AnimeLatestCursor {
-  _AnimeLatestCursor({required this.site, required this.typeId});
-
-  final ParsedSourceSite site;
-  final int? typeId;
-  int page = 0;
-  bool hasMore = true;
-}
-
 /// 番剧频道专属发现视图：
 /// 1. 每日新番时刻表（Bangumi，HTTPS 封面直出）；
-/// 2. 片源最近更新（优先直拉 MacCMS 站点的动漫分类，支持分页加载更多）；
-/// 3. Bangumi 番剧片库（零 API Key、三档榜单 + 题材筛选 + 无限滚动加载更多）。
+/// 2. Bangumi 番剧片库（零 API Key、三档榜单 + 题材筛选 + 无限滚动加载更多）。
 class _AnimeDiscoverView extends ConsumerStatefulWidget {
   const _AnimeDiscoverView({
     required this.sidePad,
@@ -673,7 +522,6 @@ class _AnimeDiscoverView extends ConsumerStatefulWidget {
 }
 
 class _AnimeDiscoverViewState extends ConsumerState<_AnimeDiscoverView> {
-  static const int _latestPageStep = 12;
   static const Map<String, String> _catalogFeeds = <String, String>{
     'recent': '近期热门',
     'rank': '高分殿堂',
@@ -695,347 +543,12 @@ class _AnimeDiscoverViewState extends ConsumerState<_AnimeDiscoverView> {
   final GlobalKey<_AnimeScheduleState> _scheduleKey =
       GlobalKey<_AnimeScheduleState>();
 
-  // ── 片源动漫最近更新状态（直拉各站动漫分类，支持继续加载下一页）──
-  final List<_AnimeLatestCursor> _latestCursors = <_AnimeLatestCursor>[];
-  final List<VodSummary> _latestRaw = <VodSummary>[];
-  final Set<String> _latestSeenVodKeys = <String>{};
-  List<VodSummary> _latestDeduped = const <VodSummary>[];
-  int _latestVisibleCount = _latestPageStep;
-  int _latestSourceHash = 0;
-  CancelToken? _latestToken;
-  bool _latestLoading = false;
-  bool _latestLoadingMore = false;
-  bool _latestAllFailed = false;
-  String? _latestLoadMoreError;
-  int _latestPending = 0;
-
-  // ── Bangumi 番剧片库无限分页状态 ──
   String _catalogFeed = 'recent';
   String _catalogTag = '';
   int _catalogOffset = 0;
   int _catalogRevision = 0;
   final Map<int, BangumiAnimeItem> _previousCatalog = <int, BangumiAnimeItem>{};
   bool _previousCatalogStale = false;
-
-  bool get _hasMoreLatestSourcePages =>
-      _latestCursors.any((_AnimeLatestCursor c) => c.hasMore);
-
-  bool get _canRevealOrLoadMoreLatest =>
-      _latestVisibleCount < _latestDeduped.length || _hasMoreLatestSourcePages;
-
-  @override
-  void initState() {
-    super.initState();
-    final List<ManagedSource> macCmsSources = _rankedMacCmsSources(
-      widget.enabled,
-    );
-    _latestSourceHash = _hashSources(macCmsSources);
-    if (macCmsSources.isNotEmpty) {
-      _loadAnimeLatest(macCmsSources);
-    }
-  }
-
-  @override
-  void dispose() {
-    _latestToken?.cancel();
-    super.dispose();
-  }
-
-  static List<ManagedSource> _rankedMacCmsSources(List<ManagedSource> enabled) {
-    final List<ManagedSource> macCms = enabled
-        .where((ManagedSource s) => !s.site.isKazumi && !s.site.isManga)
-        .toList();
-    final List<(int, ManagedSource)> indexed = macCms.indexed.toList()
-      ..sort((a, b) {
-        final ManagedSource left = a.$2;
-        final ManagedSource right = b.$2;
-        if ((left.lastStatus == 'FAILED') != (right.lastStatus == 'FAILED')) {
-          return left.lastStatus == 'FAILED' ? 1 : -1;
-        }
-        final int latency = (left.lastLatencyMs ?? 0x7fffffff).compareTo(
-          right.lastLatencyMs ?? 0x7fffffff,
-        );
-        return latency == 0 ? a.$1.compareTo(b.$1) : latency;
-      });
-    return indexed.map(((int, ManagedSource) e) => e.$2).toList();
-  }
-
-  static int _hashSources(List<ManagedSource> sources) =>
-      Object.hashAll(sources.map((ManagedSource s) => s.site));
-
-  static List<int?> _pickAnimeTypeIds(List<MacCmsCategory> categories) {
-    if (categories.isEmpty) return const <int?>[null];
-    final List<MacCmsCategory> animeCats = categories
-        .where((MacCmsCategory c) => isAnimeTypeName(c.name))
-        .toList();
-    if (animeCats.isEmpty) return const <int?>[];
-    // 存在顶级动漫父分类时优先拉取父分类，一跳聚合日漫/国漫/欧美动漫等全部分支。
-    final List<MacCmsCategory> topLevel = animeCats
-        .where((MacCmsCategory c) => c.parentId == 0)
-        .toList();
-    if (topLevel.isNotEmpty) {
-      return <int?>[topLevel.first.typeId];
-    }
-    return animeCats.take(2).map((MacCmsCategory c) => c.typeId).toList();
-  }
-
-  static bool _matchesAnimeItem(VodSummary item, int? requestedTypeId) {
-    final String trimmed = item.typeName.trim();
-    if (requestedTypeId == null) {
-      return isAnimeTypeName(trimmed);
-    }
-    return trimmed.isEmpty || isAnimeTypeName(trimmed);
-  }
-
-  void _rebuildDedupedLatest() {
-    final CinemaAggregator aggregator = ref.read(cinemaAggregatorProvider);
-    final List<VodSummary> deduped = aggregator.deduplicateLatest(_latestRaw);
-    deduped.sort((VodSummary a, VodSummary b) {
-      final int byTime = b.updatedAt.compareTo(a.updatedAt);
-      return byTime != 0 ? byTime : a.title.compareTo(b.title);
-    });
-    _latestDeduped = deduped;
-  }
-
-  Future<void> _loadAnimeLatest(List<ManagedSource> rankedSources) async {
-    _latestToken?.cancel();
-    final CancelToken request = CancelToken();
-    _latestToken = request;
-
-    final List<ParsedSourceSite> candidates = rankedSources
-        .take(12)
-        .map((ManagedSource s) => s.site)
-        .toList();
-    if (mounted) {
-      setState(() {
-        _latestCursors.clear();
-        _latestRaw.clear();
-        _latestSeenVodKeys.clear();
-        _latestDeduped = const <VodSummary>[];
-        _latestVisibleCount = _latestPageStep;
-        _latestLoading = candidates.isNotEmpty;
-        _latestLoadingMore = false;
-        _latestAllFailed = candidates.isNotEmpty;
-        _latestLoadMoreError = null;
-        _latestPending = candidates.length;
-      });
-    }
-    if (candidates.isEmpty) return;
-
-    final MacCmsClient client = ref.read(macCmsClientProvider);
-    final List<_AnimeLatestCursor> discovered = <_AnimeLatestCursor>[];
-    int animeSourceCount = 0;
-    bool anyCategorySuccess = false;
-
-    await for (final ({ParsedSourceSite site, List<MacCmsCategory>? categories})
-        probe
-        in concurrentSources<
-          ({ParsedSourceSite site, List<MacCmsCategory>? categories})
-        >(
-          candidates,
-          (ParsedSourceSite site, CancelToken t) async {
-            try {
-              final List<MacCmsCategory> cats = await client.fetchCategories(
-                site,
-                cancelToken: t,
-              );
-              return (site: site, categories: cats);
-            } catch (_) {
-              return (site: site, categories: null);
-            }
-          },
-          maxConcurrency: 6,
-          cancelToken: request,
-        )) {
-      if (request.isCancelled || !mounted || !identical(_latestToken, request)) {
-        return;
-      }
-      if (probe.categories != null) {
-        anyCategorySuccess = true;
-        final List<int?> typeIds = _pickAnimeTypeIds(probe.categories!);
-        if (typeIds.isNotEmpty && animeSourceCount < 6) {
-          animeSourceCount++;
-          for (final int? typeId in typeIds) {
-            if (discovered.length >= 8) break;
-            discovered.add(
-              _AnimeLatestCursor(site: probe.site, typeId: typeId),
-            );
-          }
-          // 已凑足 6 个含动漫分类的快源后立即停止等待剩余慢源，降低首屏延迟。
-          if (animeSourceCount >= 6 || discovered.length >= 8) {
-            break;
-          }
-        }
-      }
-    }
-
-    if (request.isCancelled || !mounted || !identical(_latestToken, request)) {
-      return;
-    }
-
-    if (discovered.isEmpty) {
-      setState(() {
-        _latestLoading = false;
-        _latestPending = 0;
-        _latestAllFailed = !anyCategorySuccess;
-      });
-      return;
-    }
-
-    setState(() {
-      _latestCursors
-        ..clear()
-        ..addAll(discovered);
-      _latestPending = discovered.length;
-      _latestAllFailed = true;
-    });
-
-    await for (final ({_AnimeLatestCursor cursor, VodPageResult? page}) batch
-        in concurrentMap<
-          _AnimeLatestCursor,
-          ({_AnimeLatestCursor cursor, VodPageResult? page})
-        >(
-          discovered,
-          (_AnimeLatestCursor cursor, CancelToken t) async {
-            try {
-              final VodPageResult page = await client.fetchLatest(
-                cursor.site,
-                typeId: cursor.typeId,
-                page: 1,
-                cancelToken: t,
-              );
-              return (cursor: cursor, page: page);
-            } catch (_) {
-              return (cursor: cursor, page: null);
-            }
-          },
-          maxConcurrency: 6,
-          cancelToken: request,
-        )) {
-      if (request.isCancelled || !mounted || !identical(_latestToken, request)) {
-        return;
-      }
-      if (batch.page != null) {
-        _latestAllFailed = false;
-        final VodPageResult page = batch.page!;
-        batch.cursor
-          ..page = page.page
-          ..hasMore = page.page < page.pageCount;
-        for (final VodSummary item in page.items) {
-          if (!_matchesAnimeItem(item, batch.cursor.typeId)) continue;
-          if (_latestSeenVodKeys.add('${item.sourceKey}:${item.vodId}')) {
-            _latestRaw.add(item);
-          }
-        }
-        _rebuildDedupedLatest();
-      } else {
-        batch.cursor.hasMore = false;
-      }
-      setState(() {
-        _latestPending = (_latestPending - 1).clamp(0, discovered.length);
-        if (_latestPending == 0) {
-          _latestLoading = false;
-        }
-      });
-    }
-
-    if (mounted && identical(_latestToken, request)) {
-      setState(() {
-        _latestLoading = false;
-        _latestPending = 0;
-      });
-    }
-  }
-
-  Future<void> _loadMoreAnimeLatest() async {
-    if (_latestLoading || _latestLoadingMore) return;
-    // 本地已去重缓存还有未展开项时，立即展开一批，零网络等待。
-    if (_latestVisibleCount < _latestDeduped.length) {
-      setState(() {
-        _latestVisibleCount += _latestPageStep;
-      });
-      return;
-    }
-    final List<_AnimeLatestCursor> active = _latestCursors
-        .where((_AnimeLatestCursor c) => c.hasMore)
-        .toList();
-    if (active.isEmpty) return;
-
-    final CancelToken request = CancelToken();
-    _latestToken = request;
-    setState(() {
-      _latestLoadingMore = true;
-      _latestLoadMoreError = null;
-    });
-    final MacCmsClient client = ref.read(macCmsClientProvider);
-    bool anySuccess = false;
-    Object? lastError;
-
-    await for (final ({
-          _AnimeLatestCursor cursor,
-          VodPageResult? page,
-          Object? error,
-        })
-        batch
-        in concurrentMap<
-          _AnimeLatestCursor,
-          ({_AnimeLatestCursor cursor, VodPageResult? page, Object? error})
-        >(
-          active,
-          (_AnimeLatestCursor cursor, CancelToken t) async {
-            try {
-              final VodPageResult page = await client.fetchLatest(
-                cursor.site,
-                typeId: cursor.typeId,
-                page: cursor.page + 1,
-                cancelToken: t,
-              );
-              return (cursor: cursor, page: page, error: null);
-            } catch (e) {
-              return (cursor: cursor, page: null, error: e);
-            }
-          },
-          maxConcurrency: 6,
-          cancelToken: request,
-        )) {
-      if (request.isCancelled || !mounted || !identical(_latestToken, request)) {
-        return;
-      }
-      if (batch.page != null) {
-        anySuccess = true;
-        final VodPageResult page = batch.page!;
-        int added = 0;
-        for (final VodSummary item in page.items) {
-          if (!_matchesAnimeItem(item, batch.cursor.typeId)) continue;
-          if (_latestSeenVodKeys.add('${item.sourceKey}:${item.vodId}')) {
-            _latestRaw.add(item);
-            added++;
-          }
-        }
-        batch.cursor
-          ..page = page.page
-          ..hasMore =
-              page.page < page.pageCount && page.page > 0 && added > 0;
-        if (added > 0) {
-          _rebuildDedupedLatest();
-        }
-      } else if (batch.error != null) {
-        lastError = batch.error;
-      }
-    }
-
-    if (request.isCancelled || !mounted || !identical(_latestToken, request)) {
-      return;
-    }
-    setState(() {
-      _latestLoadingMore = false;
-      if (!anySuccess && lastError != null) {
-        _latestLoadMoreError = MacCmsClient.safeErrorSummary(lastError);
-      } else {
-        _latestVisibleCount += _latestPageStep;
-      }
-    });
-  }
 
   void _resetCatalog({bool refresh = false}) {
     _catalogOffset = 0;
@@ -1046,28 +559,11 @@ class _AnimeDiscoverViewState extends ConsumerState<_AnimeDiscoverView> {
 
   void _refreshAll() {
     _scheduleKey.currentState?.refresh();
-    final List<ManagedSource> macCms = _rankedMacCmsSources(widget.enabled);
-    if (macCms.isNotEmpty) {
-      _loadAnimeLatest(macCms);
-    }
     setState(() => _resetCatalog(refresh: true));
   }
 
   @override
   Widget build(BuildContext context) {
-    final List<ManagedSource> macCmsSources = _rankedMacCmsSources(
-      widget.enabled,
-    );
-    final int nextHash = _hashSources(macCmsSources);
-    if (nextHash != _latestSourceHash) {
-      _latestSourceHash = nextHash;
-      WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (!mounted) return;
-        _loadAnimeLatest(macCmsSources);
-      });
-    }
-
-    final bool wide = MediaQuery.sizeOf(context).width >= 840;
     final TextTheme text = Theme.of(context).textTheme;
     final double sidePad = widget.sidePad;
 
@@ -1118,13 +614,6 @@ class _AnimeDiscoverViewState extends ConsumerState<_AnimeDiscoverView> {
       });
     }
 
-    final List<VodSummary> visibleLatest = _latestDeduped
-        .take(_latestVisibleCount)
-        .toList();
-    final bool onlyKazumi =
-        widget.enabled.isNotEmpty &&
-        widget.enabled.every((ManagedSource s) => s.site.isKazumi);
-
     return RefreshIndicator(
       edgeOffset: kGemiNekoHeaderHeight,
       onRefresh: () async => _refreshAll(),
@@ -1173,120 +662,7 @@ class _AnimeDiscoverViewState extends ConsumerState<_AnimeDiscoverView> {
               ),
             ),
 
-            // 2. 片源番剧最近更新（按动漫分类直拉 + 支持继续加载更多）
-            if (onlyKazumi)
-              SliverPadding(
-                padding: EdgeInsets.fromLTRB(sidePad, 0, sidePad, 20),
-                sliver: SliverToBoxAdapter(
-                  child: Text(
-                    wide ? '请使用左侧搜索或 ⌘K 查找番剧' : '请使用右上角搜索查找番剧',
-                    style: text.bodySmall,
-                  ),
-                ),
-              )
-            else if (macCmsSources.isNotEmpty) ...<Widget>[
-              SliverPadding(
-                padding: EdgeInsets.fromLTRB(sidePad, 0, sidePad, 10),
-                sliver: SliverToBoxAdapter(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: <Widget>[
-                      GemiSectionHeader(
-                        '最近更新',
-                        padding: const EdgeInsets.fromLTRB(0, 4, 0, 8),
-                        trailing: TextButton.icon(
-                          onPressed: () => context.go('/browse'),
-                          icon: const Icon(FLucideIcons.compass, size: 14),
-                          label: const Text('番剧索引'),
-                        ),
-                      ),
-                      if (_latestLoading && visibleLatest.isNotEmpty)
-                        const CatalogLoading('正在获取更多源更新'),
-                      if (!_latestLoading && visibleLatest.isEmpty)
-                        if (!_latestAllFailed)
-                          Row(
-                            children: <Widget>[
-                              Expanded(
-                                child: Text(
-                                  '当前已启用片源暂无动漫分类更新，可前往索引浏览或切换片源。',
-                                  style: text.bodySmall,
-                                ),
-                              ),
-                              TextButton(
-                                onPressed: () => context.go('/browse'),
-                                child: const Text('前往索引'),
-                              ),
-                            ],
-                          )
-                        else
-                          Row(
-                            children: <Widget>[
-                              const Expanded(child: Text('暂时无法刷新更新')),
-                              TextButton(
-                                onPressed: () =>
-                                    _loadAnimeLatest(macCmsSources),
-                                child: const Text('重试'),
-                              ),
-                            ],
-                          ),
-                    ],
-                  ),
-                ),
-              ),
-              if (visibleLatest.isNotEmpty)
-                SliverPadding(
-                  padding: EdgeInsets.symmetric(horizontal: sidePad),
-                  sliver: SliverPosterGrid(
-                    visibleLatest,
-                    allItems: _latestRaw,
-                    heroScope: 'discover-anime',
-                    domain: MediaDomain.anime,
-                  ),
-                )
-              else if (_latestLoading)
-                SliverPadding(
-                  padding: EdgeInsets.symmetric(horizontal: sidePad),
-                  sliver: const SliverPosterGridSkeleton(itemCount: 6),
-                ),
-              if (visibleLatest.isNotEmpty)
-                SliverPadding(
-                  padding: EdgeInsets.fromLTRB(sidePad, 8, sidePad, 16),
-                  sliver: SliverToBoxAdapter(
-                    child: _latestLoadingMore
-                        ? const CatalogLoading('正在加载更多更新')
-                        : _latestLoadMoreError != null
-                        ? Row(
-                            children: <Widget>[
-                              Expanded(
-                                child: Text(
-                                  '加载更多更新失败：$_latestLoadMoreError',
-                                  style: text.bodySmall,
-                                ),
-                              ),
-                              TextButton(
-                                onPressed: _loadMoreAnimeLatest,
-                                child: const Text('重试'),
-                              ),
-                            ],
-                          )
-                        : _canRevealOrLoadMoreLatest
-                        ? Center(
-                            child: TextButton.icon(
-                              key: const Key('anime-latest-load-more'),
-                              onPressed: _loadMoreAnimeLatest,
-                              icon: const Icon(
-                                FLucideIcons.chevronDown,
-                                size: 15,
-                              ),
-                              label: const Text('加载更多更新'),
-                            ),
-                          )
-                        : const SizedBox.shrink(),
-                  ),
-                ),
-            ],
-
-            // 3. Bangumi 番剧片库（三档榜单 + 题材筛选 + 无限滚动翻页）
+            // 2. Bangumi 番剧片库（三档榜单 + 题材筛选 + 无限滚动翻页）
             SliverPadding(
               padding: EdgeInsets.fromLTRB(sidePad, 4, sidePad, 14),
               sliver: SliverToBoxAdapter(

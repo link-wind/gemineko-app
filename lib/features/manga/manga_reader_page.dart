@@ -24,6 +24,7 @@ import '../../protocols/manga/manga_client.dart';
 import '../../protocols/manga/manga_rule.dart';
 import '../../shared/widgets/floating_glass_dock.dart';
 import '../../shared/widgets/gemi_surfaces.dart';
+import '../../shared/widgets/macos_window_chrome.dart';
 import '../../shared/widgets/proxied_image.dart';
 
 class MangaReaderLaunchArgs {
@@ -885,6 +886,14 @@ class _MangaReaderPageState extends ConsumerState<_ReadingSession> {
                   ),
                 ),
               ),
+              if (hasMacOsTrafficLights(ref))
+                const Positioned(
+                  top: 0,
+                  left: 0,
+                  right: 0,
+                  height: kMacOsOverlayHudTopInset,
+                  child: MacOsWindowDragRegion(child: SizedBox.expand()),
+                ),
               // 顶部液态玻璃 HUD（平滑淡入滑出）
               Positioned(
                 top: 0,
@@ -911,7 +920,15 @@ class _MangaReaderPageState extends ConsumerState<_ReadingSession> {
                           key: const ValueKey<String>('manga-top-hud'),
                           bottom: false,
                           child: Padding(
-                            padding: const EdgeInsets.fromLTRB(12, 10, 12, 0),
+                            padding: EdgeInsets.fromLTRB(
+                              12,
+                              10 +
+                                  (hasMacOsTrafficLights(ref)
+                                      ? kMacOsOverlayHudTopInset
+                                      : 0),
+                              12,
+                              0,
+                            ),
                             child: GlassPanel(
                               forceDark: true,
                               radius: 16,

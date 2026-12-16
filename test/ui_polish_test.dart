@@ -35,6 +35,7 @@ import 'package:gemineko_app/shared/widgets/detail_components.dart';
 import 'package:gemineko_app/shared/widgets/expressive_buttons.dart';
 import 'package:gemineko_app/shared/widgets/floating_glass_dock.dart';
 import 'package:gemineko_app/shared/widgets/gemi_surfaces.dart';
+import 'package:gemineko_app/shared/widgets/macos_window_chrome.dart';
 import 'package:gemineko_app/shared/widgets/morphing_top_search.dart';
 import 'package:gemineko_app/shared/widgets/proxied_image.dart';
 import 'package:gemineko_app/shared/widgets/theme_wave_overlay.dart';
@@ -4951,9 +4952,9 @@ void main() {
     );
 
     testWidgets(
-      '番剧发现页：直拉动漫分类最近更新并支持翻页，Bangumi 番剧片库支持切换榜单/题材与继续浏览',
+      '番剧发现页：仅保留每日新番时刻表与 Bangumi 番剧片库（无最近更新），支持切换榜单/题材与继续浏览',
       (WidgetTester tester) async {
-        final List<String> maccmsQueries = <String>[];
+        int maccmsCalls = 0;
         final List<Map<String, dynamic>> bgmCatalogBodies =
             <Map<String, dynamic>>[];
         final List<String> bgmCatalogOffsets = <String>[];
@@ -4961,104 +4962,12 @@ void main() {
           'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=',
         );
 
-        bool failPage2Once = true;
         final ProviderContainer c = await launchPage(
           tester,
           size: const Size(1280, 800),
           catalog: (RequestOptions r) {
-            final String ac = r.uri.queryParameters['ac'] ?? '';
-            final String? t = r.uri.queryParameters['t'];
-            final String pg = r.uri.queryParameters['pg'] ?? '1';
-            if (r.uri.host == 'movie-only.example.test') {
-              if (ac == 'list') {
-                return jsonBody({
-                  'code': 1,
-                  'class': [
-                    {'type_id': 1, 'type_name': '动作片', 'type_pid': 0},
-                  ],
-                  'list': const [],
-                });
-              }
-              return jsonBody({
-                'code': 1,
-                'page': 1,
-                'pagecount': 1,
-                'total': 1,
-                'list': [
-                  {
-                    'vod_id': 'm1',
-                    'vod_name': '纯影视电影',
-                    'type_name': '动作片',
-                    'vod_time': '2026-12-16 12:00:00',
-                  },
-                ],
-              });
-            }
-            if (ac == 'list') {
-              return jsonBody({
-                'code': 1,
-                'class': [
-                  {'type_id': 1, 'type_name': '电影', 'type_pid': 0},
-                  {'type_id': 4, 'type_name': '动漫', 'type_pid': 0},
-                  {'type_id': 41, 'type_name': '日漫', 'type_pid': 4},
-                ],
-                'list': const [],
-              });
-            }
-            maccmsQueries.add('t=${t ?? ''}&pg=$pg');
-            // 模拟现实站：不带 t 时全站第 1 页全是电影，没有动漫；带 t=4 时有两页番剧
-            if (t == null) {
-              return jsonBody({
-                'code': 1,
-                'page': 1,
-                'pagecount': 2,
-                'total': 2,
-                'list': [
-                  {
-                    'vod_id': 'c1',
-                    'vod_name': '全站最新电影',
-                    'type_name': '电影',
-                    'vod_time': '2026-12-16 12:00:00',
-                  },
-                ],
-              });
-            }
-            if (pg == '1') {
-              return jsonBody({
-                'code': 1,
-                'page': 1,
-                'pagecount': 2,
-                'total': 2,
-                'list': [
-                  {
-                    'vod_id': 'a1',
-                    'vod_name': '动漫直拉新番第一页',
-                    'type_name': '日漫',
-                    'vod_remarks': '更新至08集',
-                    'vod_time': '2026-12-16 11:00:00',
-                  },
-                ],
-              });
-            }
-            if (failPage2Once) {
-              failPage2Once = false;
-              return ResponseBody.fromString('', 503);
-            }
-            return jsonBody({
-              'code': 1,
-              'page': 2,
-              'pagecount': 2,
-              'total': 2,
-              'list': [
-                {
-                  'vod_id': 'a2',
-                  'vod_name': '动漫直拉新番第二页',
-                  'type_name': '国漫',
-                  'vod_remarks': '全12集',
-                  'vod_time': '2026-12-15 11:00:00',
-                },
-              ],
-            });
+            maccmsCalls++;
+            return ResponseBody.fromString('', 503);
           },
           metadata: (RequestOptions r) {
             if (r.uri.host == 'lain.bgm.tv') {
@@ -5164,11 +5073,6 @@ void main() {
           ..toggleProxySplit(true);
         c.read(importedSourcesProvider.notifier).importSites(const [
           ParsedSourceSite(
-            sourceKey: 'movie_only',
-            name: '纯影视站',
-            apiUrl: 'https://movie-only.example.test/vod',
-          ),
-          ParsedSourceSite(
             sourceKey: 'mix_anime',
             name: '综合含漫站',
             apiUrl: 'https://mix-anime.example.test/vod',
@@ -5178,31 +5082,13 @@ void main() {
 
         await tap(tester, find.text('番剧'));
         expect(find.text('每日新番时刻表'), findsOneWidget);
-        expect(find.text('最近更新'), findsOneWidget);
-        // 自动跳过纯影视站并直拉父动漫分类 t=4，不再因为全站首页全是电影而空白
-        expect(maccmsQueries, contains('t=4&pg=1'));
-        expect(find.text('动漫直拉新番第一页'), findsOneWidget);
-        expect(find.text('全站最新电影'), findsNothing);
+        expect(find.text('最近更新'), findsNothing);
+        expect(maccmsCalls, 0);
 
         final Finder mainScroll = find.descendant(
           of: find.byType(CustomScrollView),
           matching: find.byType(Scrollable),
         );
-
-        // 点击「加载更多更新」：首次网络失败显式报错且不丢游标，点「重试」后成功加载第 2 页番剧
-        await tester.scrollUntilVisible(
-          find.byKey(const Key('anime-latest-load-more')),
-          200,
-          scrollable: mainScroll.first,
-        );
-        await tap(tester, find.byKey(const Key('anime-latest-load-more')));
-        expect(find.textContaining('加载更多更新失败'), findsOneWidget);
-        expect(find.text('动漫直拉新番第一页'), findsOneWidget);
-        await tap(tester, find.text('重试'));
-        expect(maccmsQueries, contains('t=4&pg=2'));
-        expect(find.text('动漫直拉新番第二页'), findsOneWidget);
-
-        // Bangumi 番剧片库：滚动到片库区域，初始近期热门并自动/手动加载第 2 页，再切换高分殿堂
         await tester.scrollUntilVisible(
           find.text('热门片库一'),
           240,
@@ -5211,7 +5097,6 @@ void main() {
         await tester.pumpAndSettle();
         expect(find.text('热门片库一'), findsOneWidget);
 
-        // 向下滚动到底触发无限分页（若大屏未触底则自动定位到按钮后点击）
         await tester.drag(mainScroll.first, const Offset(0, -600));
         await tester.pumpAndSettle();
         final Finder moreBtn = find.byKey(const Key('bangumi-catalog-load-more'));
@@ -5229,6 +5114,112 @@ void main() {
         await tap(tester, find.text('高分殿堂'));
         expect(bgmCatalogBodies.last['sort'], 'rank');
         expect(find.text('殿堂片库一'), findsOneWidget);
+        expect(tester.takeException(), isNull);
+      },
+    );
+
+    testWidgets(
+      'macOS 原生透明通顶标题栏：宽窄侧栏红绿灯安全区、全屏自动收起、窄屏与详情/阅读器避让及主题同步',
+      (WidgetTester tester) async {
+        final List<MethodCall> windowCalls = <MethodCall>[];
+        const MethodChannel channel = MethodChannel('com.gemineko/window');
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+            .setMockMethodCallHandler(channel, (MethodCall call) async {
+              windowCalls.add(call);
+              if (call.method == 'isFullScreen') return false;
+              return null;
+            });
+        addTearDown(() {
+          TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+              .setMockMethodCallHandler(channel, null);
+        });
+
+        final AppDatabase db = AppDatabase.memory();
+        addTearDown(db.close);
+        tester.view.physicalSize = const Size(1280, 800);
+        tester.view.devicePixelRatio = 1;
+        addTearDown(tester.view.reset);
+
+        await tester.pumpWidget(
+          ProviderScope(
+            overrides: [
+              appDatabaseProvider.overrideWithValue(db),
+              macOsDesktopChromeProvider.overrideWithValue(true),
+              macCmsClientProvider.overrideWithValue(
+                MacCmsClient(dio: mockDio((_) => catalogResponse(RequestOptions(path: '/')))),
+              ),
+              metadataDioProvider.overrideWithValue(
+                mockDio((_) => ResponseBody.fromString('', 404)),
+              ),
+            ],
+            child: const GemiNekoApp(),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        final ProviderContainer c = ProviderScope.containerOf(
+          tester.element(find.byType(GemiNekoApp)),
+          listen: false,
+        );
+
+        // 1. 宽屏非全屏：侧栏顶部预留 36px 红绿灯停靠区，且已同步主题色至原生窗口
+        expect(
+          find.byKey(const Key('macos-sidebar-traffic-inset')),
+          findsOneWidget,
+        );
+        expect(
+          tester.getSize(find.byKey(const Key('macos-sidebar-traffic-inset'))).height,
+          kMacOsSidebarTopInset,
+        );
+        expect(
+          windowCalls.any((MethodCall call) => call.method == 'setTheme'),
+          isTrue,
+        );
+
+        // 2. 收窄侧栏（960px）自动扩至 80px 包容三颗红绿灯
+        tester.view.physicalSize = const Size(960, 760);
+        await tester.pumpAndSettle();
+        expect(
+          tester.getSize(find.byKey(const Key('desktop-sidebar'))).width,
+          80,
+        );
+
+        // 3. 系统全屏态自动收起侧栏顶部红绿灯留白，收窄侧栏回到 72px
+        c.read(macOsWindowFullScreenProvider.notifier).setFullScreen(true);
+        await tester.pumpAndSettle();
+        expect(
+          find.byKey(const Key('macos-sidebar-traffic-inset')),
+          findsNothing,
+        );
+        expect(
+          tester.getSize(find.byKey(const Key('desktop-sidebar'))).width,
+          72,
+        );
+
+        // 4. 退出全屏并拖窄至 700px（无侧栏窄屏）：顶部频道栏左移至红绿灯右侧（>= 78px）
+        c.read(macOsWindowFullScreenProvider.notifier).setFullScreen(false);
+        tester.view.physicalSize = const Size(700, 760);
+        await tester.pumpAndSettle();
+        expect(
+          tester.getTopLeft(find.byType(SpringChannelSwitcher)).dx,
+          greaterThanOrEqualTo(kMacOsTrafficLightsLeftInset),
+        );
+
+        // 5. 详情页返回按钮自动右移避让红绿灯（>= 78px）
+        c.read(importedSourcesProvider.notifier).importSites(const [
+          ParsedSourceSite(
+            sourceKey: 'a',
+            name: '甲站',
+            apiUrl: 'https://a.example.test/vod',
+          ),
+        ]);
+        await tester.pumpAndSettle();
+        tester.element(find.byType(SpringChannelSwitcher)).push('/detail/a/1');
+        await tester.pumpAndSettle();
+        expect(
+          tester.getTopLeft(find.byTooltip('返回')).dx,
+          greaterThanOrEqualTo(kMacOsTrafficLightsLeftInset),
+        );
         expect(tester.takeException(), isNull);
       },
     );

@@ -419,8 +419,20 @@ class _PlayerStageState extends State<_PlayerStage> {
                     ),
                   ),
                 ),
+              if (hasMacOsTrafficLights(p.ref))
+                const Positioned(
+                  top: 0,
+                  left: 0,
+                  right: 0,
+                  height: kMacOsOverlayHudTopInset,
+                  child: MacOsWindowDragRegion(child: SizedBox.expand()),
+                ),
               Positioned(
-                top: compact ? 4 : 6,
+                top:
+                    (compact ? 4 : 6) +
+                    (hasMacOsTrafficLights(p.ref)
+                        ? kMacOsOverlayHudTopInset
+                        : 0),
                 left: compact ? 6 : 8,
                 right: compact ? 8 : 12,
                 child: ExcludeFocus(
@@ -465,7 +477,11 @@ class _PlayerStageState extends State<_PlayerStage> {
                 if (p.locked)
                   Positioned(
                     right: 10,
-                    top: 12,
+                    top:
+                        12 +
+                        (hasMacOsTrafficLights(p.ref)
+                            ? kMacOsOverlayHudTopInset
+                            : 0),
                     child: GlassPanel(
                       forceDark: true,
                       radius: 14,
