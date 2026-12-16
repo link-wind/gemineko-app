@@ -1,24 +1,40 @@
 # GemiNeko App
 
-基于 **Flutter（Android + macOS）** 的纯本地多媒体客户端，**零内置内容源、不依赖自建后端**。
+基于 **Flutter（Android + macOS + Windows）** 的纯本地多媒体客户端，**零内置内容源、不依赖自建后端**。
 
-- 详细架构、模块划分与里程碑见 [docs/DESIGN.md](docs/DESIGN.md)
-- 工程约束与开发规范见 [AGENTS.md](AGENTS.md)
+- 架构与模块设计：[docs/DESIGN.md](docs/DESIGN.md)
+- 前端视觉与交互规范：[docs/UI_DESIGN.md](docs/UI_DESIGN.md)
+- 工程约束与开发规范：[AGENTS.md](AGENTS.md)
 
-## 当前基座（M0）
+## 核心特性
 
-- **Android + macOS 双端骨架与权限**：已预配置 macOS `network.client` / `network.server` 沙盒权限及 Android `INTERNET` / `usesCleartextTraffic`（供本机 `127.0.0.1` 去广告微代理使用）。
-- **自适应双端导航壳**：`< 840px` 自动呈现底部导航栏，`≥ 840px` 自动切换桌面 `NavigationRail` 侧栏，支持明暗双主题与三频道色。
-- **纯 Dart 核心协议与去广告模块**（移植自 `mangashelf` `0b72234`）：
-  - `lib/core/hls/hls_ad_filter.dart`：纯文本 `.m3u8` 广告切片清洗（SCTE-35、≤90s 异源不连续块、40% 防误删护栏、RFC 8216 §5.2 AES-128 隐式 IV 补齐）；
-  - `lib/core/hls/hls_local_proxy.dart`：进程内 `127.0.0.1` 随机令牌 HLS 去广告微代理（仅清洗清单，媒体分片直连 CDN）；
-  - `lib/protocols/maccms/subscription_parser.dart` + `base58_codec.dart`：兼容 MoonTV `config.json`、TVBox `sites[]`、LibreTV `apis[]` 与 Base58 订阅解析。
+- **零内置源 & 自配规则仓库**：不内置任何第三方站点或默认仓库地址；支持导入 MoonTV、TVBox、LibreTV、Kazumi 规则、声明式漫画规则及 Base58 / Base64 订阅，并支持在「设置 → 规则仓库」添加自定义 Kazumi `index.json` 仓库或远程订阅链接，在线浏览、按需安装与版本更新检测。
+- **自适应多端体验**：窄屏（`< 840px`）采用悬浮底岛与触控手势，宽屏（`≥ 840px`）采用侧栏、`⌘K` 命令面板、8:4 影院双栏与键盘快捷键；macOS 原生透明通顶标题栏与系统全屏联动。
+- **进程内 HLS 去广告微代理**：仅在 `127.0.0.1` 随机端口清洗 `.m3u8` 广告分片（支持 SCTE-35、异源不连续块、40% 防误删护栏与 RFC 8216 §5.2 AES-128 隐式 IV 修复），视频分片 100% 直连 CDN。
+- **沉浸播放、弹幕、Anime4K 与离线缓存**：基于 `media_kit` (libmpv)，支持本地 Canvas 弹幕、Anime4K 着色器预设、剧集沙盒断点续传离线下载与回环播放。
+- **声明式漫画阅读器**：支持 HTML XPath 与结构化 JSON API 漫画源，提供条漫、单页、双页与首页单排及日漫 RTL 阅读模式。
+- **纯本地存储与跨端同步**：本地 SQLite（Drift）存储，支持 JSON 一键备份恢复、用户自配 WebDAV 双向合并同步，以及 Bangumi 时刻表/片库与可选自填 TMDB Key 元数据增强。
 
-## 本地验证
+## 下载安装
+
+前往 [Releases](../../releases) 下载对应平台安装包：
+
+- **Android**：推荐 `android-arm64-v8a.apk`（主流设备），或 `android-universal.apk`
+- **macOS**：`macos-universal.dmg` / `macos-universal.zip`（或 `macos-arm64`，未签名公证时若系统拦截，可执行 `xattr -cr /Applications/GemiNeko.app`）
+- **Windows (x64)**：`windows-x64.zip`（解压后运行 `gemineko_app.exe`）
+
+## 本地验证与构建
 
 ```bash
+flutter pub get
 flutter analyze
 flutter test
 ```
 
-> 注：构建真机 macOS `.app` 需先从 App Store 安装 Xcode 并安装 CocoaPods；构建 Android APK 需安装 Android SDK。纯 Dart/Widget 分析与测试无需上述真机工具链即可运行。
+各平台 Release 构建命令（需对应平台工具链）：
+
+```bash
+flutter build apk --release --split-per-abi
+flutter build macos --release
+flutter build windows --release
+```

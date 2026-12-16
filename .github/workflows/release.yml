@@ -1,0 +1,310 @@
+name: Build and Release (Android / macOS / Windows)
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      tag_name:
+        description: 'Release tag name (e.g. v0.1.0; empty uses pubspec.yaml version)'
+        required: false
+        default: ''
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  FLUTTER_VERSION: '3.50.1'
+
+jobs:
+  verify:
+    name: Analyze & Test
+    runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.meta.outputs.tag }}
+      build_name: ${{ steps.meta.outputs.build_name }}
+      build_number: ${{ steps.meta.outputs.build_number }}
+      prerelease: ${{ steps.meta.outputs.prerelease }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Resolve version metadata
+        id: meta
+        shell: bash
+        run: |
+          set -euo pipefail
+          PUBSPEC_VER=$(grep -E '^version:' pubspec.yaml | head -n1 | awk '{print $2}')
+          PUBSPEC_NAME="${PUBSPEC_VER%%+*}"
+          BUILD_NUM="${PUBSPEC_VER#*+}"
+          if [ "$BUILD_NUM" = "$PUBSPEC_VER" ] || [ -z "$BUILD_NUM" ]; then
+            BUILD_NUM="1"
+          fi
+
+          if [ "${GITHUB_EVENT_NAME}" = "workflow_dispatch" ] && [ -n "${{ inputs.tag_name }}" ]; then
+            TAG="${{ inputs.tag_name }}"
+          elif [[ "${GITHUB_REF}" == refs/tags/* ]]; then
+            TAG="${GITHUB_REF_NAME}"
+          else
+            TAG="v${PUBSPEC_NAME}"
+          fi
+
+          RAW_NAME="${TAG#v}"
+          BUILD_NAME="${RAW_NAME%%-*}"
+          PRERELEASE="false"
+          if [[ "$RAW_NAME" == *-* ]]; then
+            PRERELEASE="true"
+          fi
+
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+          echo "build_name=${BUILD_NAME}" >> "$GITHUB_OUTPUT"
+          echo "build_number=${BUILD_NUM}" >> "$GITHUB_OUTPUT"
+          echo "prerelease=${PRERELEASE}" >> "$GITHUB_OUTPUT"
+
+      - name: Install SQLite runtime for Drift unit tests
+        run: sudo apt-get update && sudo apt-get install -y libsqlite3-dev
+
+      - name: Setup Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          flutter-version: ${{ env.FLUTTER_VERSION }}
+          channel: 'stable'
+          cache: true
+
+      - name: Install dependencies
+        run: flutter pub get
+
+      - name: Static analysis & pure Dart boundary check
+        run: |
+          flutter analyze
+          ! grep -rn "package:flutter" lib/core/ lib/protocols/
+
+      - name: Run full test suite
+        run: flutter test
+
+  build-android:
+    name: Build Android APK
+    needs: verify
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Java 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '21'
+
+      - name: Setup Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          flutter-version: ${{ env.FLUTTER_VERSION }}
+          channel: 'stable'
+          cache: true
+
+      - name: Install dependencies
+        run: flutter pub get
+
+      - name: Build Android APKs (universal + split-per-abi)
+        env:
+          TAG: ${{ needs.verify.outputs.tag }}
+          BUILD_NAME: ${{ needs.verify.outputs.build_name }}
+          BUILD_NUMBER: ${{ needs.verify.outputs.build_number }}
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+          flutter build apk --release --build-name="${BUILD_NAME}" --build-number="${BUILD_NUMBER}"
+          cp build/app/outputs/flutter-apk/app-release.apk "dist/GemiNeko-${TAG}-android-universal.apk"
+
+          flutter build apk --release --split-per-abi --build-name="${BUILD_NAME}" --build-number="${BUILD_NUMBER}"
+          if [ -f build/app/outputs/flutter-apk/app-arm64-v8a-release.apk ]; then
+            cp build/app/outputs/flutter-apk/app-arm64-v8a-release.apk "dist/GemiNeko-${TAG}-android-arm64-v8a.apk"
+          fi
+          if [ -f build/app/outputs/flutter-apk/app-armeabi-v7a-release.apk ]; then
+            cp build/app/outputs/flutter-apk/app-armeabi-v7a-release.apk "dist/GemiNeko-${TAG}-android-armeabi-v7a.apk"
+          fi
+          ls -lh dist/
+
+      - name: Upload Android artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-android
+          path: dist/*.apk
+          if-no-files-found: error
+
+  build-macos:
+    name: Build macOS (arm64)
+    needs: verify
+    runs-on: macos-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          flutter-version: ${{ env.FLUTTER_VERSION }}
+          channel: 'stable'
+          cache: true
+
+      - name: Install dependencies
+        run: flutter pub get
+
+      - name: Build macOS release bundle
+        env:
+          BUILD_NAME: ${{ needs.verify.outputs.build_name }}
+          BUILD_NUMBER: ${{ needs.verify.outputs.build_number }}
+        run: flutter build macos --release --build-name="${BUILD_NAME}" --build-number="${BUILD_NUMBER}"
+
+      - name: Package macOS DMG and ZIP
+        env:
+          TAG: ${{ needs.verify.outputs.tag }}
+        run: |
+          set -euo pipefail
+          ARCH_INFO=$(lipo -info "build/macos/Build/Products/Release/gemineko_app.app/Contents/MacOS/gemineko_app" || true)
+          if echo "$ARCH_INFO" | grep -q "x86_64" && echo "$ARCH_INFO" | grep -q "arm64"; then
+            MAC_ARCH="universal"
+          else
+            MAC_ARCH="arm64"
+          fi
+          mkdir -p dist staging
+          ditto "build/macos/Build/Products/Release/gemineko_app.app" "staging/GemiNeko.app"
+          ln -s /Applications "staging/Applications"
+
+          hdiutil create \
+            -volname "GemiNeko ${TAG}" \
+            -srcfolder staging \
+            -ov \
+            -format UDZO \
+            "dist/GemiNeko-${TAG}-macos-${MAC_ARCH}.dmg"
+
+          ditto -c -k --sequesterRsrc --keepParent \
+            "staging/GemiNeko.app" \
+            "dist/GemiNeko-${TAG}-macos-${MAC_ARCH}.zip"
+
+          ls -lh dist/
+
+      - name: Upload macOS artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-macos
+          path: |
+            dist/*.dmg
+            dist/*.zip
+          if-no-files-found: error
+
+  build-windows:
+    name: Build Windows (x64)
+    needs: verify
+    runs-on: windows-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          flutter-version: ${{ env.FLUTTER_VERSION }}
+          channel: 'stable'
+          cache: true
+
+      - name: Install dependencies
+        run: flutter pub get
+
+      - name: Build Windows release bundle
+        shell: pwsh
+        env:
+          BUILD_NAME: ${{ needs.verify.outputs.build_name }}
+          BUILD_NUMBER: ${{ needs.verify.outputs.build_number }}
+        run: flutter build windows --release --build-name="$env:BUILD_NAME" --build-number="$env:BUILD_NUMBER"
+
+      - name: Package Windows portable ZIP
+        env:
+          TAG: ${{ needs.verify.outputs.tag }}
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          New-Item -ItemType Directory -Force -Path dist, staging/GemiNeko | Out-Null
+          Copy-Item -Path "build\windows\x64\runner\Release\*" -Destination "staging\GemiNeko" -Recurse -Force
+          Compress-Archive -Path "staging\GemiNeko" -DestinationPath "dist\GemiNeko-$env:TAG-windows-x64.zip" -Force
+          Get-ChildItem dist
+
+      - name: Upload Windows artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-windows
+          path: dist/*.zip
+          if-no-files-found: error
+
+  publish-release:
+    name: Publish GitHub Release
+    needs: [verify, build-android, build-macos, build-windows]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download all artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+
+      - name: Generate SHA256SUMS
+        working-directory: dist
+        run: |
+          set -euo pipefail
+          sha256sum * > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+
+      - name: Create or update GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          TAG: ${{ needs.verify.outputs.tag }}
+          PRERELEASE: ${{ needs.verify.outputs.prerelease }}
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import os
+          tag = os.environ['TAG']
+          notes = f"""## GemiNeko {tag}
+
+          纯本地跨平台多媒体客户端（**Android / macOS / Windows**），严格遵循**零内置内容源**原则，不依赖自建后端。
+
+          ### 下载说明
+          - **Android**：现代手机推荐 `GemiNeko-{tag}-android-arm64-v8a.apk`（体积更小）；不确定设备架构请下载 `GemiNeko-{tag}-android-universal.apk`。
+          - **macOS**：下载 `.dmg`（拖拽至「应用程序」）或免挂载 `.zip`（支持 Apple Silicon；Universal 构建同时兼容 Intel Mac）。当前未签名公证，若系统提示「已损坏」或无法验证开发者，可在终端执行：
+            ```bash
+            xattr -cr /Applications/GemiNeko.app
+            ```
+          - **Windows (x64)**：下载 `GemiNeko-{tag}-windows-x64.zip`，解压后运行目录内的 `gemineko_app.exe`。
+
+          ### 核心能力
+          - **零内置源 & 自配规则仓库**：支持手动粘贴订阅（MoonTV / TVBox / LibreTV / Kazumi 规则 / 声明式漫画规则 / Base58 / Base64），并在「设置 → 规则仓库」中支持添加 Kazumi `index.json` 仓库与远程订阅链接，在线搜索、按需安装与版本更新检测。
+          - **影院播放与去广告**：基于 `media_kit` (libmpv)，内置进程内 `127.0.0.1` HLS `.m3u8` 去广告清洗微代理（分片直连 CDN）、本地 Canvas 弹幕、Anime4K 超清着色器、真全屏与移动端重力感应自动横屏、剧集沙盒离线缓存。
+          - **漫画四模式阅读器**：支持条漫、单页、双页对开与首页单排，支持日漫右到左（RTL）镜像翻页与缩放。
+          - **跨端数据同步与元数据增强**：本地 SQLite 持久化，支持 JSON 备份导出/导入、自配 WebDAV 双向合并同步、Bangumi 每日新番/片库与可选 TMDB Key 增强。
+          """
+          import textwrap
+          with open('release_notes.md', 'w', encoding='utf-8') as f:
+              f.write(textwrap.dedent(notes).lstrip())
+          PY
+
+          if gh release view "${TAG}" --repo "${REPO}" >/dev/null 2>&1; then
+            gh release upload "${TAG}" dist/* --repo "${REPO}" --clobber
+            gh release edit "${TAG}" --repo "${REPO}" --title "GemiNeko ${TAG}" --notes-file release_notes.md
+          else
+            EXTRA_ARGS=()
+            if [ "${PRERELEASE}" = "true" ]; then
+              EXTRA_ARGS+=(--prerelease)
+            fi
+            gh release create "${TAG}" dist/* \
+              --repo "${REPO}" \
+              --title "GemiNeko ${TAG}" \
+              --notes-file release_notes.md \
+              "${EXTRA_ARGS[@]}"
+          fi
