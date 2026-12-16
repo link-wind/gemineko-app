@@ -156,6 +156,7 @@ class Cover extends ConsumerWidget {
                 url,
                 dio: ref.watch(metadataDioProvider),
                 proxyKey: proxyUrl,
+                headers: headers,
               ),
             ),
             fit: BoxFit.cover,
@@ -166,9 +167,30 @@ class Cover extends ConsumerWidget {
           );
         }
       }
+      // Flutter 原生 Image.network 通过 HttpClientRequest.headers.add 写入请求头，
+      // 会把自定义 User-Agent 拼接在 Dart/3.x (dart:io) 之后导致豆瓣等防盗链图床返回 403；
+      // 携带自定义请求头时改走 DioNetworkImage 精确覆写请求头。
+      if (headers.isNotEmpty) {
+        return Image(
+          image: ResizeImage.resizeIfNeeded(
+            cacheWidth,
+            null,
+            DioNetworkImage(
+              url,
+              dio: ref.watch(directHttpDioProvider),
+              proxyKey: proxyKey ?? 'direct-headers',
+              headers: headers,
+            ),
+          ),
+          fit: BoxFit.cover,
+          alignment: alignment,
+          gaplessPlayback: true,
+          frameBuilder: frameBuilder,
+          errorBuilder: errorBuilder,
+        );
+      }
       return Image.network(
         url,
-        headers: headers.isEmpty ? null : headers,
         fit: BoxFit.cover,
         alignment: alignment,
         cacheWidth: cacheWidth,

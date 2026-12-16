@@ -1389,6 +1389,8 @@ class _DoubanCatalogState extends ConsumerState<_DoubanCatalog> {
                   return MediaPosterCard(
                     title: item.title,
                     coverUrl: item.coverUrl,
+                    dio: ref.watch(directHttpDioProvider),
+                    proxyKey: 'douban-direct',
                     headers: DoubanClient.imageHeaders,
                     subtitle: item.episodesInfo.isNotEmpty
                         ? item.episodesInfo

@@ -351,6 +351,14 @@ class _CoverAmbientBackdropState extends ConsumerState<CoverAmbientBackdrop> {
         cleanUrl,
         dio: ref.read(metadataDioProvider),
         proxyKey: prefs.metadataProxyUrl.trim(),
+        headers: widget.headers,
+      );
+    } else if (widget.headers.isNotEmpty) {
+      provider = DioNetworkImage(
+        cleanUrl,
+        dio: ref.read(directHttpDioProvider),
+        proxyKey: widget.proxyKey ?? 'direct-headers',
+        headers: widget.headers,
       );
     } else {
       provider = NetworkImage(cleanUrl);

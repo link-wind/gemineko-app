@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'dart:typed_data';
 
 import 'package:dio/dio.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -130,6 +131,11 @@ void main() {
       final AppDatabase db = AppDatabase.memory();
       addTearDown(db.close);
 
+      // 合法 1×1 透明 PNG，用于验证豆瓣海报走 DioNetworkImage 且携带精确防盗链请求头。
+      final Uint8List samplePng = base64Decode(
+        'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=',
+      );
+      final List<RequestOptions> posterRequests = <RequestOptions>[];
       final Dio directDio = mockDio((RequestOptions r) {
         if (r.uri.path == '/j/search_subjects') {
           final String type = r.queryParameters['type'] ?? 'movie';
@@ -139,12 +145,30 @@ void main() {
                 'id': type == 'tv' ? 'tv-1' : 'mv-1',
                 'title': type == 'tv' ? '直连热剧' : '直连热映电影',
                 'rate': '8.5',
-                'cover': '',
+                'cover': type == 'tv'
+                    ? ''
+                    : 'https://img3.doubanio.com/view/photo/s_ratio_poster/public/p1.jpg',
                 'is_new': true,
                 'episodes_info': type == 'tv' ? '全24集' : '',
               },
             ],
           });
+        }
+        if (r.uri.host == 'img3.doubanio.com') {
+          posterRequests.add(r);
+          if (r.headers['Referer'] == 'https://movie.douban.com/' &&
+              r.headers['User-Agent'] ==
+                  DoubanClient.imageHeaders['User-Agent']) {
+            return ResponseBody.fromBytes(
+              samplePng,
+              200,
+              headers: <String, List<String>>{
+                'content-type': <String>['image/png'],
+                'content-length': <String>['${samplePng.length}'],
+              },
+            );
+          }
+          return ResponseBody.fromString('forbidden', 403);
         }
         return ResponseBody.fromString('', 404);
       });
@@ -171,8 +195,17 @@ void main() {
       );
       await tester.pumpAndSettle();
 
-      // 无需 TMDB Key 也无需梯子，发现页直接展示豆瓣直连电影，并支持切到剧集。
+      // 无需 TMDB Key 也无需梯子，发现页直接展示豆瓣直连电影，海报经由 DioNetworkImage 拉取。
       expect(find.text('直连热映电影'), findsOneWidget);
+      expect(posterRequests, isNotEmpty);
+      expect(
+        posterRequests.first.headers['Referer'],
+        'https://movie.douban.com/',
+      );
+      expect(
+        posterRequests.first.headers['User-Agent'],
+        DoubanClient.imageHeaders['User-Agent'],
+      );
       await tester.tap(find.text('剧集'));
       await tester.pumpAndSettle();
       expect(find.text('直连热剧'), findsOneWidget);

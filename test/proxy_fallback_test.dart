@@ -7,6 +7,7 @@ import 'package:dio/dio.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:gemineko_app/core/network/bounded_http.dart';
 import 'package:gemineko_app/core/network/dio_factory.dart';
+import 'package:gemineko_app/protocols/metadata/douban_client.dart';
 
 import 'mock_adapter.dart';
 
@@ -145,6 +146,44 @@ void main() {
         throwsA(isA<DioException>()),
       );
       expect(fallbackCalls, 1);
+    });
+
+    test('DioFactory 携带豆瓣图床请求头精确覆写 User-Agent（不拼接 Dart/ 前缀）', () async {
+      final HttpServer cdn = await HttpServer.bind(
+        InternetAddress.loopbackIPv4,
+        0,
+      );
+      addTearDown(() => cdn.close(force: true));
+      List<String>? seenUa;
+      String? seenReferer;
+      cdn.listen((HttpRequest req) async {
+        seenUa = req.headers[HttpHeaders.userAgentHeader];
+        seenReferer = req.headers.value(HttpHeaders.refererHeader);
+        final String uaJoined = (seenUa ?? const <String>[]).join(', ');
+        if (uaJoined.contains('Dart/')) {
+          req.response.statusCode = 403;
+        } else if (seenReferer != 'https://movie.douban.com/') {
+          req.response.statusCode = 418;
+        } else {
+          req.response.statusCode = 200;
+          req.response.add(<int>[1, 2, 3, 4]);
+        }
+        await req.response.close();
+      });
+
+      final Dio dio = DioFactory.create();
+      addTearDown(() => dio.close(force: true));
+      final Response<List<int>> resp = await dio.get<List<int>>(
+        'http://127.0.0.1:${cdn.port}/poster.jpg',
+        options: Options(
+          headers: DoubanClient.imageHeaders,
+          responseType: ResponseType.bytes,
+          validateStatus: (_) => true,
+        ),
+      );
+      expect(resp.statusCode, 200);
+      expect(seenUa, <String>[DoubanClient.imageHeaders['User-Agent']!]);
+      expect(seenReferer, 'https://movie.douban.com/');
     });
   });
 }
