@@ -35,12 +35,18 @@ Tombstones parseTombstones(String raw, int now) {
   final root = jsonDecode(raw) as Map<String, dynamic>;
   final result = <String, Map<String, int>>{};
   for (final entry in root.entries) {
-    if (!const ['sources', 'favorites', 'history'].contains(entry.key)) {
+    if (!const [
+      'sources',
+      'favorites',
+      'history',
+      'repositories',
+    ].contains(entry.key)) {
       throw const FormatException('未知删除记录类型');
     }
     final items = (entry.value as Map<String, dynamic>).cast<String, int>();
     for (final item in items.entries) {
-      final validKey = entry.key == 'sources'
+      final validKey =
+          entry.key == 'sources' || entry.key == 'repositories'
           ? _sourceKeyRe
           : RegExp(r'^[a-zA-Z0-9_-]+:.+');
       if (!validKey.hasMatch(item.key) || item.value < 0) {

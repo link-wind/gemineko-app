@@ -10,6 +10,7 @@ import '../../protocols/kazumi/kazumi_rule.dart';
 import '../../protocols/maccms/maccms_client.dart';
 import '../../protocols/maccms/subscription_parser.dart';
 import '../../protocols/manga/manga_rule.dart';
+import '../../protocols/repository/rule_repository.dart';
 import '../db/app_database.dart';
 import '../sync/tombstones.dart';
 
@@ -63,6 +64,7 @@ class LocalBackup {
     required this.favorites,
     required this.history,
     this.itemDomains = const <String, MediaDomain>{},
+    this.ruleRepositories = const <RuleRepository>[],
   });
   final GemiNekoThemeConfig theme;
   final PlayerAndNetworkPrefs prefs;
@@ -70,6 +72,7 @@ class LocalBackup {
   final List<Favorite> favorites;
   final List<WatchProgressData> history;
   final Map<String, MediaDomain> itemDomains;
+  final List<RuleRepository> ruleRepositories;
 
   static Future<LocalBackup> read(AppDatabase db) async {
     final settings = await db.loadAllSettings();
@@ -86,6 +89,9 @@ class LocalBackup {
       itemDomains: decodeItemMediaDomains(
         settings[kItemMediaDomainsSettingKey],
       ),
+      ruleRepositories: RuleRepository.decodeSettings(
+        settings[kRuleRepositoriesSettingKey],
+      ),
     );
   }
 
@@ -101,9 +107,13 @@ class LocalBackup {
     final Map<String, MediaDomain> previousDomains = decodeItemMediaDomains(
       previousSettings[kItemMediaDomainsSettingKey],
     );
+    final List<RuleRepository> previousRepos = RuleRepository.decodeSettings(
+      previousSettings[kRuleRepositoriesSettingKey],
+    );
     var restoredSources = sources;
     var restoredFavorites = favorites;
     var restoredHistory = history;
+    var restoredRepos = ruleRepositories;
     if (tombstones != null) {
       await db.putSetting(tombstoneKey, jsonEncode(tombstones));
     } else {
@@ -142,6 +152,16 @@ class LocalBackup {
           else
             r,
       ];
+      final repoTimes = await db.trackChanges('repositories', {
+        for (final r in previousRepos) r.id: r.updatedAt,
+      }, ruleRepositories.map((r) => r.id));
+      restoredRepos = [
+        for (final r in ruleRepositories)
+          if ((repoTimes[r.id] ?? -1) > r.updatedAt)
+            r.copyWith(updatedAt: repoTimes[r.id]!)
+          else
+            r,
+      ];
     }
     if (sourceAliases != null) {
       await db.putSetting(sourceAliasKey, encodeSourceAliases(sourceAliases));
@@ -157,6 +177,10 @@ class LocalBackup {
     await db.putSetting(
       kItemMediaDomainsSettingKey,
       encodeItemMediaDomains(reconciledDomains),
+    );
+    await db.putSetting(
+      kRuleRepositoriesSettingKey,
+      RuleRepository.encodeList(restoredRepos),
     );
     await db.putSetting(
       'theme',
@@ -302,6 +326,10 @@ abstract final class LocalBackupCodec {
     'sources': data.sources.map((s) => s.toJson()).toList(),
     'favorites': data.favorites.map((f) => f.toJson()).toList(),
     'history': data.history.map((h) => h.toJson()).toList(),
+    if (data.ruleRepositories.isNotEmpty)
+      'ruleRepositories': data.ruleRepositories
+          .map((RuleRepository r) => r.toJson())
+          .toList(),
   };
 
   static GemiNekoThemeConfig _theme(_Json m) {
@@ -492,12 +520,18 @@ abstract final class LocalBackupCodec {
           return itemKey(h.itemKey, h.sourceKey, h.vodId, h.title);
         },
       );
+      field = 'ruleRepositories';
+      final List<RuleRepository> ruleRepositories =
+          root.containsKey('ruleRepositories')
+          ? RuleRepository.parseListJson(root['ruleRepositories'])
+          : const <RuleRepository>[];
       return LocalBackup(
         theme: theme,
         prefs: prefs,
         sources: sources,
         favorites: favorites,
         history: history,
+        ruleRepositories: ruleRepositories,
       );
     } on FormatException {
       rethrow;

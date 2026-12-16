@@ -4,38 +4,70 @@ import 'dart:convert';
 import 'package:flutter/physics.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:forui/forui.dart';
+import 'package:go_router/go_router.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../app/app_state.dart';
 import '../../app/motion.dart';
 import '../../protocols/maccms/subscription_parser.dart';
+import '../../protocols/repository/rule_repository.dart';
 import 'expressive_buttons.dart';
 
+sealed class _SourceSheetOutcome {
+  const _SourceSheetOutcome();
+}
+
+class _ImportedOutcome extends _SourceSheetOutcome {
+  const _ImportedOutcome(this.report);
+  final String report;
+}
+
+class _OpenRepositoryOutcome extends _SourceSheetOutcome {
+  const _OpenRepositoryOutcome({this.prefillUrl});
+  final String? prefillUrl;
+}
+
 Future<void> showSourceImportSheet(BuildContext context) async {
-  final String? report = await showModalBottomSheet<String>(
-    context: context,
-    useRootNavigator: true,
-    constraints: const BoxConstraints(maxWidth: 620),
-    useSafeArea: true,
-    isScrollControlled: true,
-    showDragHandle: true,
-    sheetAnimationStyle: const AnimationStyle(
-      duration: GemiNekoMotion.medium,
-      reverseDuration: GemiNekoMotion.fast,
-    ),
-    builder: (context) => const _SourceSheet(),
-  );
-  if (context.mounted && report != null) {
-    final bool wide = MediaQuery.sizeOf(context).width >= 840;
-    ScaffoldMessenger.of(context)
-      ..hideCurrentSnackBar()
-      ..showSnackBar(
-        SnackBar(
-          content: Text('已载入 · $report'),
-          behavior: SnackBarBehavior.floating,
-          margin: EdgeInsets.fromLTRB(16, 0, 16, wide ? 24 : 110),
+  final _SourceSheetOutcome? outcome =
+      await showModalBottomSheet<_SourceSheetOutcome>(
+        context: context,
+        useRootNavigator: true,
+        constraints: const BoxConstraints(maxWidth: 620),
+        useSafeArea: true,
+        isScrollControlled: true,
+        showDragHandle: true,
+        sheetAnimationStyle: const AnimationStyle(
+          duration: GemiNekoMotion.medium,
+          reverseDuration: GemiNekoMotion.fast,
         ),
+        builder: (context) => const _SourceSheet(),
       );
+  if (!context.mounted || outcome == null) return;
+  switch (outcome) {
+    case _ImportedOutcome(:final String report):
+      final bool wide = MediaQuery.sizeOf(context).width >= 840;
+      ScaffoldMessenger.of(context)
+        ..hideCurrentSnackBar()
+        ..showSnackBar(
+          SnackBar(
+            content: Text('已载入 · $report'),
+            behavior: SnackBarBehavior.floating,
+            margin: EdgeInsets.fromLTRB(16, 0, 16, wide ? 24 : 110),
+          ),
+        );
+    case _OpenRepositoryOutcome(:final String? prefillUrl):
+      final GoRouter? router = GoRouter.maybeOf(context);
+      if (router != null) {
+        final String location =
+            prefillUrl != null && prefillUrl.isNotEmpty
+            ? Uri(
+                path: '/repositories',
+                queryParameters: <String, String>{'url': prefillUrl},
+              ).toString()
+            : '/repositories';
+        unawaited(router.push(location));
+      }
   }
 }
 
@@ -55,6 +87,7 @@ class _SourceSheetState extends ConsumerState<_SourceSheet>
   int _revision = 0;
   bool _debouncing = false;
   SubscriptionParseResult? result;
+  String? detectedRepoUrl;
   String? error;
 
   bool showRejectedDetails = false;
@@ -85,6 +118,7 @@ class _SourceSheetState extends ConsumerState<_SourceSheet>
     setState(() {
       _debouncing = true;
       result = null;
+      detectedRepoUrl = null;
       error = null;
       showRejectedDetails = false;
     });
@@ -104,6 +138,13 @@ class _SourceSheetState extends ConsumerState<_SourceSheet>
       _debouncing = false;
       error = null;
       result = null;
+      detectedRepoUrl = null;
+      final String candidateUrl = normalizeRepositoryUrl(value);
+      if (candidateUrl.isNotEmpty) {
+        detectedRepoUrl = candidateUrl;
+        showRejectedDetails = false;
+        return;
+      }
       try {
         final SubscriptionParseResult parsed = SubscriptionParser.parseRaw(
           value,
@@ -131,6 +172,7 @@ class _SourceSheetState extends ConsumerState<_SourceSheet>
     setState(() {
       _debouncing = true;
       result = null;
+      detectedRepoUrl = null;
       error = null;
       showRejectedDetails = false;
     });
@@ -172,18 +214,33 @@ class _SourceSheetState extends ConsumerState<_SourceSheet>
             Wrap(
               alignment: WrapAlignment.spaceBetween,
               crossAxisAlignment: WrapCrossAlignment.center,
+              spacing: 6,
               children: [
                 Text('导入订阅', style: Theme.of(context).textTheme.headlineSmall),
-                TextButton.icon(
-                  onPressed: paste,
-                  icon: const Icon(Icons.content_paste_rounded),
-                  label: const Text('从剪贴板粘贴'),
+                Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    if (GoRouter.maybeOf(context) != null)
+                      TextButton.icon(
+                        onPressed: () => Navigator.pop(
+                          context,
+                          const _OpenRepositoryOutcome(),
+                        ),
+                        icon: const Icon(FLucideIcons.store, size: 16),
+                        label: const Text('规则仓库'),
+                      ),
+                    TextButton.icon(
+                      onPressed: paste,
+                      icon: const Icon(Icons.content_paste_rounded),
+                      label: const Text('从剪贴板粘贴'),
+                    ),
+                  ],
                 ),
               ],
             ),
             const SizedBox(height: 6),
             Text(
-              '支持 MoonTV、TVBox、LibreTV、Kazumi 规则、声明式漫画规则及 Base58 / Base64。\n相同地址会更新并保留启停状态，重名标识自动区分，保存在本机。',
+              '支持 MoonTV、TVBox、LibreTV、Kazumi 规则、声明式漫画规则及 Base58 / Base64；也可粘贴远程规则仓库链接。\n相同地址会更新并保留启停状态，重名标识自动区分，保存在本机。',
               style: Theme.of(context).textTheme.bodySmall,
             ),
             const SizedBox(height: 16),
@@ -194,7 +251,9 @@ class _SourceSheetState extends ConsumerState<_SourceSheet>
               autocorrect: false,
               enableSuggestions: false,
               onChanged: _onChanged,
-              decoration: const InputDecoration(hintText: '粘贴订阅文本或 JSON'),
+              decoration: const InputDecoration(
+                hintText: '粘贴订阅文本、JSON 或规则仓库链接（https://…）',
+              ),
             ),
             Padding(
               padding: const EdgeInsets.symmetric(vertical: 12),
@@ -208,7 +267,9 @@ class _SourceSheetState extends ConsumerState<_SourceSheet>
                           liveRegion: true,
                           child: Text(
                             error ??
-                                (_debouncing
+                                (detectedRepoUrl != null
+                                    ? '检测到远程规则仓库或订阅链接，可在规则仓库中在线浏览、按需安装与自动比对更新。'
+                                    : _debouncing
                                     ? '正在解析订阅内容…'
                                     : result == null
                                     ? '仅在本机解析，不发送网络请求。'
@@ -297,19 +358,32 @@ class _SourceSheetState extends ConsumerState<_SourceSheet>
                 ],
               ),
             ),
-            SquishPlayButton(
-              '解析并载入',
-              icon: Icons.add_rounded,
-              onPressed: result == null || error != null
-                  ? null
-                  : () {
-                      _parseTimer?.cancel();
-                      ref
-                          .read(importedSourcesProvider.notifier)
-                          .importSites(result!.sites);
-                      Navigator.pop(context, report);
-                    },
-            ),
+            if (detectedRepoUrl != null && GoRouter.maybeOf(context) != null)
+              SquishPlayButton(
+                '前往规则仓库添加并浏览',
+                icon: FLucideIcons.store,
+                onPressed: () {
+                  _parseTimer?.cancel();
+                  Navigator.pop(
+                    context,
+                    _OpenRepositoryOutcome(prefillUrl: detectedRepoUrl),
+                  );
+                },
+              )
+            else
+              SquishPlayButton(
+                '解析并载入',
+                icon: Icons.add_rounded,
+                onPressed: result == null || error != null
+                    ? null
+                    : () {
+                        _parseTimer?.cancel();
+                        ref
+                            .read(importedSourcesProvider.notifier)
+                            .importSites(result!.sites);
+                        Navigator.pop(context, _ImportedOutcome(report));
+                      },
+              ),
           ],
         ),
       ),

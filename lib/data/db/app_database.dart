@@ -7,6 +7,7 @@ import 'package:drift/native.dart';
 import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
 
+import '../../protocols/repository/rule_repository.dart';
 import '../sync/tombstones.dart';
 
 part 'app_database.g.dart';
@@ -213,6 +214,47 @@ class AppDatabase extends _$AppDatabase {
       await putSetting(tombstoneKey, jsonEncode(marks));
     }
     return restored;
+  }
+
+  /// 持久化用户自配的规则仓库列表（沿用 AppSettings 键，保持 Drift schemaVersion 1），
+  /// 并在同一事务中维护删除墓碑以支持 WebDAV 跨端双向同步。
+  Future<void> saveRuleRepositories(
+    List<RuleRepository> repos, {
+    Set<String> unchanged = const <String>{},
+  }) {
+    return transaction(() async {
+      final AppSetting? existingRow = await (select(
+        appSettings,
+      )..where((t) => t.key.equals(kRuleRepositoriesSettingKey)))
+          .getSingleOrNull();
+      final Map<String, RuleRepository> oldById = <String, RuleRepository>{
+        for (final RuleRepository r
+            in RuleRepository.decodeSettings(existingRow?.value))
+          r.id: r,
+      };
+      final Set<String> nextIds = repos.map((RuleRepository r) => r.id).toSet();
+      final Map<String, int> restored = await trackChanges(
+        'repositories',
+        <String, int>{
+          for (final RuleRepository r in oldById.values)
+            if (!nextIds.contains(r.id)) r.id: r.updatedAt,
+        },
+        nextIds,
+      );
+      final List<RuleRepository> persisted = <RuleRepository>[
+        for (final RuleRepository r in repos)
+          if (unchanged.contains(r.id) && oldById.containsKey(r.id))
+            oldById[r.id]!
+          else if ((restored[r.id] ?? -1) > r.updatedAt)
+            r.copyWith(updatedAt: restored[r.id]!)
+          else
+            r,
+      ];
+      await putSetting(
+        kRuleRepositoriesSettingKey,
+        RuleRepository.encodeList(persisted),
+      );
+    });
   }
 
   // ── Sources 操作 ──

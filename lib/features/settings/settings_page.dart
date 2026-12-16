@@ -8,6 +8,7 @@ import '../../core/manga_reading_mode.dart';
 import '../../core/network/bounded_http.dart';
 import '../../data/sync/webdav_sync.dart';
 import '../../protocols/metadata/tmdb_client.dart';
+import '../../protocols/repository/rule_repository.dart';
 import '../../app/app_shell.dart';
 import '../../app/app_state.dart';
 import '../../app/motion.dart';
@@ -31,6 +32,9 @@ class SettingsPage extends ConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final List<ManagedSource> sites = ref.watch(importedSourcesProvider);
+    final List<RuleRepository> repositories = ref.watch(
+      ruleRepositoriesProvider,
+    );
     final ImportedSourcesController sources = ref.read(
       importedSourcesProvider.notifier,
     );
@@ -53,8 +57,23 @@ class SettingsPage extends ConsumerWidget {
         ),
       ),
       GemiSectionCard(
-        padding: const EdgeInsets.fromLTRB(16, 12, 16, 8),
+        padding: const EdgeInsets.fromLTRB(16, 6, 16, 8),
         children: [
+          GemiSettingsTile(
+            icon: FLucideIcons.store,
+            title: '规则仓库',
+            subtitle: repositories.isEmpty
+                ? '添加 Kazumi 索引或订阅链接，按需安装与检测更新'
+                : '已配 ${repositories.length} 个仓库 · 在线浏览安装与一键更新',
+            detail: repositories.isEmpty ? '未配置' : '${repositories.length} 个',
+            onTap: () => context.push('/repositories'),
+          ),
+          Divider(
+            height: 1,
+            thickness: 0.55,
+            color: context.gemiColors.glassBorder,
+          ),
+          const SizedBox(height: 8),
           if (sites.length > 5) _SourceHealthSummary(sites),
           if (sites.isNotEmpty) ...[
             Wrap(
@@ -206,7 +225,7 @@ class SettingsPage extends ConsumerWidget {
           GemiSwitchTile(
             icon: FLucideIcons.split,
             title: '元数据 / 视频流代理分流',
-            subtitle: '仅元数据与勾选代理的漫画源使用下方代理，视频流直连。',
+            subtitle: '仅元数据、勾选代理的漫画源与规则仓库使用下方代理，视频流直连。',
             value: prefs.proxySplitEnabled,
             onChanged: ref.read(playerPrefsProvider.notifier).toggleProxySplit,
           ),
@@ -265,7 +284,7 @@ class SettingsPage extends ConsumerWidget {
                   style: TextStyle(fontWeight: FontWeight.w600),
                 ),
                 SizedBox(height: 4),
-                Text('通过剪贴板转移偏好、片源、收藏和历史。', style: TextStyle(fontSize: 13)),
+                Text('通过剪贴板转移偏好、片源、规则仓库、收藏和历史。', style: TextStyle(fontSize: 13)),
                 SizedBox(height: 12),
                 BackupActions(),
               ],

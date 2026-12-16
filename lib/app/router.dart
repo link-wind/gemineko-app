@@ -8,6 +8,7 @@ import '../features/discover/discover_page.dart';
 import '../features/manga/manga_detail_page.dart';
 import '../features/manga/manga_reader_page.dart';
 import '../features/player/player_page.dart';
+import '../features/repository/rule_repositories_page.dart';
 import '../features/settings/settings_page.dart';
 import '../features/shelf/shelf_page.dart';
 import '../protocols/maccms/maccms_client.dart';
@@ -119,6 +120,15 @@ GoRouter createGemiNekoRouter() {
           key: state.pageKey,
           immersive: true,
           child: MangaReaderPage(args: state.extra as MangaReaderLaunchArgs?),
+        ),
+      ),
+      GoRoute(
+        path: '/repositories',
+        pageBuilder: (context, state) => _expressivePage(
+          key: state.pageKey,
+          child: RuleRepositoriesPage(
+            initialUrl: state.uri.queryParameters['url'],
+          ),
         ),
       ),
     ],

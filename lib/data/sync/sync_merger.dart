@@ -2,6 +2,7 @@ import 'dart:convert';
 import 'dart:math';
 
 import '../../protocols/maccms/subscription_parser.dart';
+import '../../protocols/repository/rule_repository.dart';
 import '../backup/local_backup.dart';
 import '../db/app_database.dart';
 import 'tombstones.dart';
@@ -174,7 +175,9 @@ abstract final class SyncMerger {
         in side.tombstones.entries) {
       final Map<String, int> dest = newMarks[group.key] ??= <String, int>{};
       for (final MapEntry<String, int> item in group.value.entries) {
-        if (group.key == 'sources') {
+        if (group.key == 'repositories') {
+          dest[item.key] = max(dest[item.key] ?? 0, item.value);
+        } else if (group.key == 'sources') {
           final String k = remap[item.key] ?? item.key;
           dest[k] = max(dest[k] ?? 0, item.value);
         } else {
@@ -422,6 +425,13 @@ abstract final class SyncMerger {
       (h) => h.updatedAt,
     );
 
+    final List<RuleRepository> repositories = rows<RuleRepository>(
+      'repositories',
+      <RuleRepository>[...a.ruleRepositories, ...b.ruleRepositories],
+      (RuleRepository r) => r.id,
+      (RuleRepository r) => r.updatedAt,
+    );
+
     final theme =
         wins(
           remote.themeUpdatedAt,
@@ -450,6 +460,7 @@ abstract final class SyncMerger {
         sources: sorted,
         favorites: favorites,
         history: history,
+        ruleRepositories: repositories,
       ),
       themeUpdatedAt: max(local.themeUpdatedAt, remote.themeUpdatedAt),
       playerUpdatedAt: max(local.playerUpdatedAt, remote.playerUpdatedAt),

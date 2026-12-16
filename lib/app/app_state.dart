@@ -22,6 +22,8 @@ import '../protocols/maccms/subscription_parser.dart';
 import '../protocols/manga/manga_client.dart';
 import '../protocols/metadata/bangumi_client.dart';
 import '../protocols/metadata/tmdb_client.dart';
+import '../protocols/repository/rule_repository.dart';
+import '../protocols/repository/rule_repository_client.dart';
 import 'theme.dart';
 
 export '../data/backup/local_backup.dart' show PlayerAndNetworkPrefs;
@@ -360,6 +362,73 @@ class ImportedSourcesController extends Notifier<List<ManagedSource>> {
   }
 }
 
+class RuleRepositoriesController extends Notifier<List<RuleRepository>> {
+  @override
+  List<RuleRepository> build() => List<RuleRepository>.unmodifiable(
+    ref.watch(localDataProvider).value?.ruleRepositories ??
+        const <RuleRepository>[],
+  );
+
+  void _save(List<RuleRepository> next) {
+    final Set<RuleRepository> prev = state.toSet();
+    final Set<String> unchanged = <String>{
+      for (final RuleRepository r in next)
+        if (prev.contains(r)) r.id,
+    };
+    state = List<RuleRepository>.unmodifiable(next);
+    _write(
+      ref,
+      (AppDatabase db) => db.saveRuleRepositories(next, unchanged: unchanged),
+    );
+  }
+
+  /// 添加或更新一条自配规则仓库（按规范化 URL 去重，自动生成跨端稳定 ID）。
+  RuleRepository saveRepository({
+    required String url,
+    String name = '',
+    bool useProxy = true,
+    String? editingId,
+  }) {
+    final RuleRepository created = RuleRepository.create(
+      url: url,
+      name: name,
+      useProxy: useProxy,
+    );
+    final List<RuleRepository> next = List<RuleRepository>.of(state);
+    if (editingId != null && editingId != created.id) {
+      next.removeWhere((RuleRepository r) => r.id == editingId);
+    }
+    final int existingIdx = next.indexWhere(
+      (RuleRepository r) => r.id == created.id,
+    );
+    if (existingIdx >= 0) {
+      next[existingIdx] = created;
+    } else {
+      if (next.length >= kMaxRuleRepositories) {
+        throw const FormatException('规则仓库数量已达到 $kMaxRuleRepositories 个上限');
+      }
+      next.insert(0, created);
+    }
+    _save(next);
+    return created;
+  }
+
+  void toggleUseProxy(String id) {
+    final int now = DateTime.now().millisecondsSinceEpoch;
+    _save(<RuleRepository>[
+      for (final RuleRepository r in state)
+        r.id == id ? r.copyWith(useProxy: !r.useProxy, updatedAt: now) : r,
+    ]);
+  }
+
+  void removeRepository(String id) {
+    _save(<RuleRepository>[
+      for (final RuleRepository r in state)
+        if (r.id != id) r,
+    ]);
+  }
+}
+
 class PlayerPrefsController extends Notifier<PlayerAndNetworkPrefs> {
   @override
   PlayerAndNetworkPrefs build() =>
@@ -423,6 +492,12 @@ final NotifierProvider<ImportedSourcesController, List<ManagedSource>>
 importedSourcesProvider =
     NotifierProvider<ImportedSourcesController, List<ManagedSource>>(
       ImportedSourcesController.new,
+    );
+
+final NotifierProvider<RuleRepositoriesController, List<RuleRepository>>
+ruleRepositoriesProvider =
+    NotifierProvider<RuleRepositoriesController, List<RuleRepository>>(
+      RuleRepositoriesController.new,
     );
 
 final NotifierProvider<PlayerPrefsController, PlayerAndNetworkPrefs>
@@ -801,6 +876,20 @@ final webDavSettingsProvider = FutureProvider<WebDavSettings>((ref) {
   final db = ref.watch(appDatabaseProvider);
   return db.enqueue(() => WebDavSettings.read(db));
 }, retry: (_, _) => null);
+
+final directHttpDioProvider = Provider<Dio>((ref) {
+  final Dio dio = DioFactory.create();
+  ref.onDispose(() => dio.close(force: true));
+  return dio;
+});
+
+final ruleRepositoryClientProvider =
+    Provider.family<RuleRepositoryClient, bool>((ref, useProxy) {
+      final Dio dio = useProxy
+          ? ref.watch(metadataDioProvider)
+          : ref.watch(directHttpDioProvider);
+      return RuleRepositoryClient(dio: dio);
+    });
 
 final webDavDioProvider = Provider<Dio>((ref) {
   final dio = DioFactory.create();
