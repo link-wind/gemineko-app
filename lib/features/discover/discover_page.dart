@@ -57,7 +57,6 @@ class _DiscoverPageState extends ConsumerState<DiscoverPage> {
         ref.watch(secretsProvider).value?.tmdbApiKey.trim().isNotEmpty == true;
     final bool showTmdb = channel == GemiNekoChannel.cinema && hasTmdbKey;
     final bool isMangaChannel = channel == GemiNekoChannel.manga;
-    final history = ref.watch(watchHistoryProvider);
     final TextTheme text = Theme.of(context).textTheme;
 
     return LayoutBuilder(
@@ -74,10 +73,7 @@ class _DiscoverPageState extends ConsumerState<DiscoverPage> {
           );
         }
         if (!empty || channel == GemiNekoChannel.anime || hasTmdbKey) {
-          final double cardWidth = wide
-              ? 248
-              : ((box.maxWidth - 42) / 1.34).clamp(190, 360);
-          final Widget noticesAndContinue = Column(
+          final Widget notices = Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               if (!empty && enabled.isEmpty)
@@ -88,25 +84,6 @@ class _DiscoverPageState extends ConsumerState<DiscoverPage> {
                     child: const Text('所有片源已停用，前往设置启用'),
                   ),
                 ),
-              if (history.isNotEmpty) ...[
-                const GemiSectionHeader(
-                  '继续观看',
-                  padding: EdgeInsets.fromLTRB(0, 4, 0, 10),
-                ),
-                SizedBox(
-                  height: cardWidth * 9 / 16,
-                  child: ListView.separated(
-                    scrollDirection: Axis.horizontal,
-                    itemCount: history.length,
-                    separatorBuilder: (_, _) => const SizedBox(width: 12),
-                    itemBuilder: (_, i) => SizedBox(
-                      width: cardWidth,
-                      child: ContinueWatchingCard(history[i]),
-                    ),
-                  ),
-                ),
-                const SizedBox(height: 18),
-              ],
               if (channel == GemiNekoChannel.anime)
                 const _AnimeSchedule()
               else if (!hasTmdbKey)
@@ -172,7 +149,7 @@ class _DiscoverPageState extends ConsumerState<DiscoverPage> {
                 ? _TmdbCatalog(
                     key: _tmdbKey,
                     sidePad: sidePad,
-                    leadingContent: noticesAndContinue,
+                    leadingContent: notices,
                     trailing: trailing,
                   )
                 : CustomScrollView(
@@ -185,7 +162,7 @@ class _DiscoverPageState extends ConsumerState<DiscoverPage> {
                           sidePad,
                           0,
                         ),
-                        sliver: SliverToBoxAdapter(child: noticesAndContinue),
+                        sliver: SliverToBoxAdapter(child: notices),
                       ),
                       ...trailing,
                     ],
@@ -838,7 +815,7 @@ class _TmdbCatalogState extends ConsumerState<_TmdbCatalog> {
                   ),
                 ),
               ),
-            // 2. 继续观看 & 轻量提示区
+            // 2. 轻量提示区
             SliverPadding(
               padding: EdgeInsets.fromLTRB(
                 sidePad,

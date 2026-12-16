@@ -876,7 +876,8 @@ void main() {
       expect(find.text('TMDB'), findsNothing);
       expect(find.text('TMDB 影片库'), findsNothing);
       expect(find.byType(ChoiceChip), findsNothing);
-      // 第二批验收：全出血 Hero 顶置 y = 0 且宽满屏，位于「继续观看」与无框筛选条上方
+      // 第二批验收：全出血 Hero 顶置 y = 0 且宽满屏，位于无框筛选条上方，发现页不再展示「继续观看」
+      expect(find.text('继续观看'), findsNothing);
       final Rect heroRect = tester.getRect(
         find.byKey(const Key('discover-hero-carousel')),
       );
@@ -884,7 +885,16 @@ void main() {
       expect(heroRect.width, closeTo(390, 0.5));
       expect(
         heroRect.bottom,
-        lessThanOrEqualTo(tester.getTopLeft(find.text('继续观看')).dy),
+        lessThanOrEqualTo(
+          tester
+              .getTopLeft(
+                find.descendant(
+                  of: find.byType(SpringSegments),
+                  matching: find.text('电影'),
+                ),
+              )
+              .dy,
+        ),
       );
       // 海报卡片仅缩放海报画面，标题文字不包在 AnimatedScale 内
       final Finder titleFinder = find.text('画报2');
@@ -895,9 +905,6 @@ void main() {
         ),
         findsNothing,
       );
-      final size = tester.getSize(find.byType(ContinueWatchingCard));
-      expect(size.aspectRatio, closeTo(16 / 9, .01));
-      expect((390 - 32) / size.width, inInclusiveRange(1.3, 1.4));
       final carousel = find.byType(PageView);
       final grid = find.byType(AdaptivePosterGrid).first;
       expect(tester.widget<AdaptivePosterGrid>(grid).itemCount, 2);
@@ -2417,28 +2424,8 @@ void main() {
         container.invalidate(secretsProvider);
         await tester.pumpAndSettle();
 
-        // 1. 浅色默认极简黑白下，ContinueWatchingCard 进度条自动使用高对比亮色（≥ 3.5:1）
-        container
-            .read(themeConfigProvider.notifier)
-            .setSurfaceMode(GemiNekoSurfaceMode.magazineLight);
-        await tester.pumpAndSettle();
-        final LinearProgressIndicator lightBar = tester
-            .widget<LinearProgressIndicator>(
-              find.descendant(
-                of: find.byType(ContinueWatchingCard),
-                matching: find.byType(LinearProgressIndicator),
-              ),
-            );
-        final Color trackOverWhite = GemiNekoTheme.alphaComposite(
-          lightBar.backgroundColor!,
-          Colors.white,
-        );
-        expect(
-          GemiNekoTheme.contrastRatio(lightBar.color!, trackOverWhite),
-          greaterThanOrEqualTo(3.5),
-        );
-
-        // 2. OLED 纯黑下有 Hero/续看/海报内容时全页零装饰 Gradient
+        // 1. 发现页已移除「继续观看」，切到 OLED 纯黑下有 Hero/海报内容时全页零装饰 Gradient
+        expect(find.text('继续观看'), findsNothing);
         container
             .read(themeConfigProvider.notifier)
             .setSurfaceMode(GemiNekoSurfaceMode.oledBlack);
@@ -2452,13 +2439,6 @@ void main() {
         expect(
           find.descendant(
             of: find.byKey(const Key('discover-hero-carousel')),
-            matching: contentGradients,
-          ),
-          findsNothing,
-        );
-        expect(
-          find.descendant(
-            of: find.byType(ContinueWatchingCard),
             matching: contentGradients,
           ),
           findsNothing,

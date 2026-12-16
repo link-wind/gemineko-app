@@ -64,7 +64,7 @@
 | **Sonner 悬浮轻通知** | `lib/shared/widgets/gemi_toast.dart` | 基于 `FToaster` / `showFToast`，移动端顶部居中避让底岛，桌面端右下角堆叠，无 `FToaster` 独立子树自动回退 |
 | **对称底岛与原生侧栏** | `lib/shared/widgets/floating_glass_dock.dart`<br>`lib/app/app_shell.dart` | 窄屏 4 等分光学液态底岛 + 滚动自动收拢胶囊；宽屏原生毛玻璃 `GemiDesktopSidebar` 支持展开/折叠与键盘焦点可达 |
 | **形变搜索与 `⌘K` 命令面板** | `lib/shared/widgets/morphing_top_search.dart` | 窄屏右上玻璃球原地展开；桌面端居中 `cmdk` 命令面板，支持 `⌘K`/`Ctrl+K`、影视 / 番剧 / 漫画三档检索（影视排除 Kazumi 与动漫命中，番剧聚合 Kazumi 与动漫命中）、最近 10 条历史、三类本地源按域对称直达 `/browse` 与 `Esc` 恢复原焦点 |
-| **影院海报与续看体系** | `lib/shared/widgets/catalog.dart` | `MediaPosterCard` 统一 `10px` 圆角、`0.6px` 内镜面边框、仅缩放海报画面（标题固定）、高对比评分丸子；`ContinueWatchingCard` 16:9 宽幅续看卡 + 亮图高对比进度条 |
+| **影院海报与续播体系** | `lib/shared/widgets/catalog.dart` | `MediaPosterCard` 统一 `10px` 圆角、`0.6px` 内镜面边框、仅缩放海报画面（标题固定）、高对比评分丸子；`ResumeTile` 历史续看行带三类媒体发丝微标与永不截断进度数字 |
 | **沉浸详情共享组件** | `lib/shared/widgets/detail_components.dart` | `DetailBackdropSliverAppBar` 5 段溶入画布、折叠前 65% 即铺满实色 canvas 保障标题全程 ≥ 15:1、`DetailPoster` 10px 圆角、`DetailRangeChunkBar` 50 集/话虚拟分段与字号缩放自适应 |
 | **NipaPlay 沉浸播放与阅读** | `lib/features/player/*`<br>`lib/features/manga/manga_reader_page.dart` | `16px` 扁平磨砂顶/底 HUD 与 Specular Rim、全屏右侧玻璃选集/换源抽屉、10px 剧集网格、Lucide 图标、波浪进度条、双击累加反馈（OLED 改实色胶囊）、Canvas 弹幕与 Anime4K 超清抽屉；漫画支持四阅读模式、双页中缝（OLED 实色黑线）、三档阅读底色与高对比章末过渡卡 |
 
@@ -76,7 +76,7 @@
 
 | 路由 | 一级 Tab / 路由 | 移动端（`< 840px`） | 桌面端（`≥ 840px`） |
 | --- | --- | --- | --- |
-| `/discover` | 发现 | 影视全出血 Hero 顶置 `y = 0`（无横图项自动过滤、切换榜单保高占位防跳动）、16:9 宽幅续看、`FPopover` 题材筛选浮层（`rootOverlay` + `Esc` 恢复焦点）；番剧无框周历；漫画精选横条与热门墙 | 左侧 `GemiDesktopSidebar` + 宽屏沉浸 Hero 悬停翻页控制 + 自适应多列海报墙 |
+| `/discover` | 发现 | 影视全出血 Hero 顶置 `y = 0`（无横图项自动过滤、切换榜单保高占位防跳动）、`FPopover` 题材筛选浮层（`rootOverlay` + `Esc` 恢复焦点）；番剧无框周历；漫画精选横条与热门墙 | 左侧 `GemiDesktopSidebar` + 宽屏沉浸 Hero 悬停翻页控制 + 自适应多列海报墙 |
 | `/browse` | 索引 | 顶部「影视 / 番剧 / 漫画」三域胶囊切换（自动适配当前频道与可用源）；影视域展示 MacCMS 源并剔除动漫分类，番剧域聚合 Kazumi 规则源与 MacCMS 动漫分类，漫画域展示单源排行榜与纯搜索引导；实色 `gemi.canvas` 吸顶筛选栏 + shadcn 选源器（按测活延迟排序搜索） | 同左，网格列数随窗口宽度自适应 |
 | `/shelf` | 收藏 | 稳定常驻「全部 / 影视 / 番剧 / 漫画」跨分段保持的媒体筛选（带分段实时计数，会话内切换状态分段不重置）；动态分段标签（全部/影视/番剧为在追/看完，漫画自动切为在读/读完）与动态菜单动作；收藏三列 `10px` 海报墙带高对比进度条，历史行带三类发丝媒体微标且支持左滑删除，离线缓存按影视/番剧精准过滤，漫画筛选给出清晰规划提示与一键切回 | 收藏海报墙按内容宽度自适应 4–6 列，历史与离线支持双列 |
 | `/settings` | 设置 | 单列 `GemiSectionCard` 分组、`28×28` Lucide 图标徽章、`GemiSettingsTile` 与 `FSwitch` 开关行、真实顶光玻璃预览与 HSL 取色器 | 内容区 `≥ 1040px` 启用 1180px 居中双栏（共用单条 `Scrollable` 轴，零嵌套滚动），窄于 `1040px` 自动单列 760px |

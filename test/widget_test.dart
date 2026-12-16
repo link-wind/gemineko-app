@@ -2086,12 +2086,10 @@ void main() {
     expect(tester.takeException(), isNull);
     await tap(tester, find.byTooltip('返回'));
     await tap(tester, find.byTooltip('返回'));
-    await tester.drag(
-      find.byType(CustomScrollView).first,
-      const Offset(0, 400),
-    );
-    await tester.pumpAndSettle();
-    await tap(tester, find.textContaining('第1集 · 0:00'));
+    expect(find.text('继续观看'), findsNothing);
+    await tap(tester, find.text('收藏'));
+    await tap(tester, find.text('历史'));
+    await tap(tester, find.text('星河'));
     expect(find.textContaining('HLS ·'), findsOneWidget);
   });
   testWidgets('代理地址拒绝无效输入，合法值在本地设置中可恢复', (tester) async {
@@ -2235,7 +2233,7 @@ void main() {
     await tap(tester, find.byTooltip('返回'));
     expect(find.text('续播'), findsOneWidget);
     await tap(tester, find.byTooltip('返回'));
-    expect(find.text('继续观看'), findsOneWidget);
+    expect(find.text('继续观看'), findsNothing);
     await tap(tester, find.text('收藏'));
     await tap(tester, find.text('历史'));
     await tap(tester, find.text('星河'));
