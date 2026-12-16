@@ -87,7 +87,7 @@ class BangumiClient {
   }
 
   static const String _userAgent =
-      'GemiNeko/0.1.0 (https://github.com/link-wind/gemineko-app)';
+      'GemiNeko/0.1.1 (https://github.com/link-wind/gemineko-app)';
 
   Future<String> fetchCalendar({CancelToken? cancelToken}) async {
     final response = await boundedRequest(
