@@ -132,7 +132,10 @@ void main() {
     );
     final calendar = BangumiClient.parse(await client.fetchCalendar());
     expect(request.uri.path, '/calendar');
-    expect(request.headers['User-Agent'], 'GemiNeko/1.0');
+    expect(
+      request.headers['User-Agent'],
+      'GemiNeko/0.1.0 (https://github.com/link-wind/gemineko-app)',
+    );
     expect(calendar.length, 7);
     expect(calendar[1]!.single.title, '原名');
     expect(calendar[1]!.single.posterUrl, isEmpty);

@@ -11,13 +11,13 @@ import '../../app/theme.dart';
 import '../../core/network/bounded_http.dart';
 import '../../data/cache/meta_cache_repository.dart';
 import '../../protocols/metadata/bangumi_client.dart';
+import '../../protocols/metadata/douban_client.dart';
 import '../../protocols/metadata/tmdb_client.dart';
 import '../../shared/theme/cover_palette.dart';
 import '../../shared/widgets/catalog.dart';
 import '../../shared/widgets/expressive_buttons.dart';
 import '../../shared/widgets/floating_glass_dock.dart';
 import '../../shared/widgets/gemi_surfaces.dart';
-import '../../shared/widgets/moon_scene.dart';
 import '../../shared/widgets/morphing_top_search.dart';
 import '../../shared/widgets/shimmer_skeleton.dart';
 import '../../shared/widgets/source_import_sheet.dart';
@@ -38,6 +38,9 @@ class DiscoverPage extends ConsumerStatefulWidget {
 
 class _DiscoverPageState extends ConsumerState<DiscoverPage> {
   final GlobalKey<_TmdbCatalogState> _tmdbKey = GlobalKey<_TmdbCatalogState>();
+  final GlobalKey<_DoubanCatalogState> _doubanKey =
+      GlobalKey<_DoubanCatalogState>();
+  bool _preferDouban = false;
 
   @override
   Widget build(BuildContext context) {
@@ -53,7 +56,8 @@ class _DiscoverPageState extends ConsumerState<DiscoverPage> {
     final bool empty = videoSites.isEmpty;
     final bool hasTmdbKey =
         ref.watch(secretsProvider).value?.tmdbApiKey.trim().isNotEmpty == true;
-    final bool showTmdb = channel == GemiNekoChannel.cinema && hasTmdbKey;
+    final bool showTmdb =
+        channel == GemiNekoChannel.cinema && hasTmdbKey && !_preferDouban;
     final bool isMangaChannel = channel == GemiNekoChannel.manga;
     final bool isAnimeChannel = channel == GemiNekoChannel.anime;
     final TextTheme text = Theme.of(context).textTheme;
@@ -112,6 +116,7 @@ class _DiscoverPageState extends ConsumerState<DiscoverPage> {
               key: _tmdbKey,
               sidePad: sidePad,
               leadingContent: notices,
+              onSwitchToDouban: () => setState(() => _preferDouban = true),
               trailing: <Widget>[
                 SliverToBoxAdapter(child: SizedBox(height: bottom)),
               ],
@@ -119,183 +124,91 @@ class _DiscoverPageState extends ConsumerState<DiscoverPage> {
           );
         }
 
-        if (!empty) {
-          final bool allDisabled = enabled.isEmpty;
-          return Align(
-            alignment: Alignment.topCenter,
-            child: ConstrainedBox(
-              constraints: const BoxConstraints(maxWidth: 1260),
-              child: ListView(
-                padding: EdgeInsets.fromLTRB(
-                  sidePad,
-                  kGemiNekoHeaderHeight + 16,
-                  sidePad,
-                  bottom,
+        // 未配置 TMDB Key 或用户选择国内直连时，默认展示免梯子豆瓣公开影视片库。
+        final Widget doubanLeading;
+        if (empty) {
+          doubanLeading = Padding(
+            padding: const EdgeInsets.only(bottom: 14),
+            child: GemiSectionCard(
+              padding: const EdgeInsets.all(16),
+              children: <Widget>[
+                Text(
+                  '零内置源 · 纯本地客户端',
+                  style: text.titleSmall?.copyWith(fontWeight: FontWeight.w600),
                 ),
-                children: <Widget>[
-                  GemiSectionCard(
-                    padding: const EdgeInsets.all(18),
-                    children: <Widget>[
-                      Text(
-                        allDisabled
-                            ? '所有片源已停用'
-                            : '已就绪 · ${enabled.length} 个可用片源',
-                        style: text.titleMedium?.copyWith(
-                          fontWeight: FontWeight.w600,
-                        ),
-                      ),
-                      const SizedBox(height: 6),
-                      Text(
-                        allDisabled
-                            ? '可在设置中启用片源，或配置 TMDB 凭据浏览全球电影与剧集片库。'
-                            : '配置 TMDB 凭据即可在发现页浏览全球电影与剧集片库；也可以直接前往资源索引或搜索播放。',
-                        style: text.bodySmall,
-                      ),
-                      const SizedBox(height: 16),
-                      Wrap(
-                        spacing: 10,
-                        runSpacing: 10,
-                        children: <Widget>[
-                          SquishPlayButton(
-                            '配置 TMDB 凭据',
-                            icon: FLucideIcons.slidersHorizontal,
-                            onPressed: () => context.go('/settings'),
-                          ),
-                          if (!allDisabled) ...<Widget>[
-                            FilledButton.tonalIcon(
-                              onPressed: () => context.go('/browse'),
-                              icon: const Icon(FLucideIcons.compass, size: 15),
-                              label: const Text('前往资源索引'),
-                            ),
-                            OutlinedButton.icon(
-                              onPressed: () => GemiNekoShell.searchOf(
-                                context,
-                              ).open(domain: SearchDomain.cinema),
-                              icon: const Icon(FLucideIcons.search, size: 15),
-                              label: const Text('搜索影片'),
-                            ),
-                          ],
-                        ],
-                      ),
-                    ],
+                const SizedBox(height: 4),
+                Text(
+                  '下方已为你加载国内直连影视片单；导入外部片源或规则仓库后，点击任意海报即可搜片播放。',
+                  style: text.bodySmall,
+                ),
+                const SizedBox(height: 12),
+                Wrap(
+                  spacing: 10,
+                  runSpacing: 8,
+                  crossAxisAlignment: WrapCrossAlignment.center,
+                  children: <Widget>[
+                    SquishPlayButton(
+                      '导入外部片源',
+                      icon: FLucideIcons.plus,
+                      onPressed: () => showSourceImportSheet(context),
+                    ),
+                    TextButton.icon(
+                      onPressed: () => context.push('/player'),
+                      icon: const Icon(FLucideIcons.play, size: 15),
+                      label: const Text('体验播放器交互'),
+                    ),
+                  ],
+                ),
+              ],
+            ),
+          );
+        } else {
+          final bool allDisabled = enabled.isEmpty;
+          doubanLeading = Padding(
+            padding: const EdgeInsets.only(bottom: 14),
+            child: Wrap(
+              spacing: 10,
+              runSpacing: 8,
+              crossAxisAlignment: WrapCrossAlignment.center,
+              children: <Widget>[
+                if (allDisabled)
+                  TextButton(
+                    onPressed: () => context.go('/settings'),
+                    child: const Text('所有片源已停用，前往设置启用'),
+                  )
+                else
+                  FilledButton.tonalIcon(
+                    onPressed: () => context.go('/browse'),
+                    icon: const Icon(FLucideIcons.compass, size: 15),
+                    label: const Text('前往资源索引'),
                   ),
-                ],
-              ),
+                if (!hasTmdbKey)
+                  OutlinedButton.icon(
+                    onPressed: () => context.go('/settings'),
+                    icon: const Icon(FLucideIcons.slidersHorizontal, size: 15),
+                    label: const Text('配置 TMDB 凭据'),
+                  ),
+              ],
             ),
           );
         }
 
-        final GemiNekoSemanticColors gemi = context.gemiColors;
-        final Widget scene = SizedBox(
-          height: (box.maxHeight * (wide ? 0.57 : 0.39)).clamp(172, 360),
-          width: double.infinity,
-          child: ShaderMask(
-            blendMode: BlendMode.dstIn,
-            shaderCallback: (Rect bounds) =>
-                (wide
-                        ? const RadialGradient(
-                            radius: 0.5,
-                            colors: [Colors.white, Colors.transparent],
-                            stops: [0.76, 1],
-                          )
-                        : const LinearGradient(
-                            begin: Alignment.topCenter,
-                            end: Alignment.bottomCenter,
-                            colors: [
-                              Colors.transparent,
-                              Colors.white,
-                              Colors.white,
-                              Colors.transparent,
-                            ],
-                            stops: [0, 0.16, 0.79, 1],
-                          ))
-                    .createShader(bounds),
-            child: MoonScene(anime: channel == GemiNekoChannel.anime),
-          ),
-        );
-        final Widget actions = Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 22),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Text(
-                '从这里开始观影',
-                textAlign: TextAlign.center,
-                style: text.headlineMedium,
-              ),
-              const SizedBox(height: 10),
-              Text('零内置源 · 纯本地客户端', style: text.bodyMedium),
-              const SizedBox(height: 24),
-              SquishPlayButton(
-                '导入外部片源',
-                icon: FLucideIcons.plus,
-                onPressed: () => showSourceImportSheet(context),
-              ),
-              const SizedBox(height: 18),
-              Wrap(
-                spacing: 6,
-                runSpacing: 6,
-                alignment: WrapAlignment.center,
-                children: [
-                  for (final String format in const [
-                    'MoonTV',
-                    'TVBox',
-                    'LibreTV',
-                    'Base58',
-                    'Base64',
-                    'Kazumi',
-                  ])
-                    Container(
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 10,
-                        vertical: 5,
-                      ),
-                      decoration: BoxDecoration(
-                        color: gemi.subtleSurface,
-                        borderRadius: BorderRadius.circular(8),
-                        border: Border.all(
-                          color: gemi.glassBorder,
-                          width: 0.6,
-                        ),
-                      ),
-                      child: Text(format, style: text.labelMedium),
-                    ),
-                ],
-              ),
-              const SizedBox(height: 24),
-              TextButton.icon(
-                onPressed: () => context.push('/player'),
-                icon: const Icon(FLucideIcons.play, size: 15),
-                label: const Text('体验播放器交互'),
-              ),
+        return RefreshIndicator(
+          edgeOffset: kGemiNekoHeaderHeight,
+          onRefresh: () async {
+            _doubanKey.currentState?.refresh();
+          },
+          child: _DoubanCatalog(
+            key: _doubanKey,
+            sidePad: sidePad,
+            leadingContent: doubanLeading,
+            canSwitchToTmdb: hasTmdbKey,
+            onSwitchToTmdb: hasTmdbKey
+                ? () => setState(() => _preferDouban = false)
+                : null,
+            trailing: <Widget>[
+              SliverToBoxAdapter(child: SizedBox(height: bottom)),
             ],
-          ),
-        );
-        return SingleChildScrollView(
-          padding: EdgeInsets.fromLTRB(0, kGemiNekoHeaderHeight, 0, bottom),
-          child: ConstrainedBox(
-            constraints: BoxConstraints(
-              minHeight: (box.maxHeight - kGemiNekoHeaderHeight - bottom).clamp(
-                0,
-                double.infinity,
-              ),
-            ),
-            child: Center(
-              child: ConstrainedBox(
-                constraints: const BoxConstraints(maxWidth: 1120),
-                child: wide
-                    ? Row(
-                        children: [
-                          Expanded(child: scene),
-                          Expanded(child: actions),
-                        ],
-                      )
-                    : Column(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [scene, actions],
-                      ),
-              ),
-            ),
           ),
         );
       },
@@ -847,11 +760,13 @@ class _TmdbCatalog extends ConsumerStatefulWidget {
     required this.sidePad,
     required this.leadingContent,
     required this.trailing,
+    required this.onSwitchToDouban,
   });
 
   final double sidePad;
   final Widget leadingContent;
   final List<Widget> trailing;
+  final VoidCallback onSwitchToDouban;
 
   @override
   ConsumerState<_TmdbCatalog> createState() => _TmdbCatalogState();
@@ -1082,6 +997,11 @@ class _TmdbCatalogState extends ConsumerState<_TmdbCatalog> {
                               reset();
                             }),
                           ),
+                        _BorderlessPill(
+                          label: '豆瓣直连',
+                          selected: false,
+                          onTap: widget.onSwitchToDouban,
+                        ),
                         IconButton(
                           tooltip: '刷新影片库',
                           visualDensity: VisualDensity.compact,
@@ -1214,22 +1134,325 @@ class _TmdbCatalogState extends ConsumerState<_TmdbCatalog> {
     final bool auth =
         error is NetworkFailure &&
         (error.statusCode == 401 || error.statusCode == 403);
-    return Row(
+    final String message = auth
+        ? 'TMDB 凭据无效'
+        : error is NetworkFailure
+        ? error.message
+        : error is FormatException
+        ? error.message
+        : (genre ? '暂时无法加载题材' : '暂时无法加载影片');
+    return Wrap(
+      spacing: 4,
+      runSpacing: 4,
+      crossAxisAlignment: WrapCrossAlignment.center,
       children: [
-        Expanded(
-          child: Text(
-            auth ? 'TMDB 凭据无效' : (genre ? '暂时无法加载题材' : '暂时无法加载影片'),
-            style: Theme.of(context).textTheme.bodySmall,
-            maxLines: 1,
-            overflow: TextOverflow.ellipsis,
-          ),
+        Text(
+          message,
+          style: Theme.of(context).textTheme.bodySmall,
+          maxLines: 2,
+          overflow: TextOverflow.ellipsis,
         ),
         TextButton(onPressed: retry, child: const Text('重试')),
+        TextButton(
+          onPressed: widget.onSwitchToDouban,
+          child: const Text('改用豆瓣直连'),
+        ),
         TextButton(
           onPressed: () => context.go('/settings'),
           child: const Text('前往设置'),
         ),
       ],
+    );
+  }
+}
+
+class _DoubanCatalog extends ConsumerStatefulWidget {
+  const _DoubanCatalog({
+    super.key,
+    required this.sidePad,
+    required this.leadingContent,
+    required this.trailing,
+    this.canSwitchToTmdb = false,
+    this.onSwitchToTmdb,
+  });
+
+  final double sidePad;
+  final Widget leadingContent;
+  final List<Widget> trailing;
+  final bool canSwitchToTmdb;
+  final VoidCallback? onSwitchToTmdb;
+
+  @override
+  ConsumerState<_DoubanCatalog> createState() => _DoubanCatalogState();
+}
+
+class _DoubanCatalogState extends ConsumerState<_DoubanCatalog> {
+  String _type = 'movie';
+  String _tag = DoubanClient.movieTags.first;
+  String _sort = 'recommend';
+  int _start = 0;
+  int _revision = 0;
+  final Map<String, DoubanCatalogItem> _previous =
+      <String, DoubanCatalogItem>{};
+  bool _previousStale = false;
+  final GlobalKey _footerKey = GlobalKey();
+
+  void _reset({bool refresh = false}) {
+    _start = 0;
+    _previous.clear();
+    _previousStale = false;
+    _revision = refresh ? _revision + 1 : 0;
+  }
+
+  void refresh() => setState(() => _reset(refresh: true));
+
+  @override
+  Widget build(BuildContext context) {
+    final bool tv = _type == 'tv';
+    final List<String> tags = tv ? DoubanClient.tvTags : DoubanClient.movieTags;
+    final DoubanCatalogQuery query = DoubanCatalogQuery(
+      type: _type,
+      tag: _tag,
+      sort: _sort,
+      start: _start,
+      revision: _revision,
+    );
+    final AsyncValue<CacheResult<DoubanCatalogPage>> catalog = ref.watch(
+      doubanCatalogProvider(query),
+    );
+    final CacheResult<DoubanCatalogPage>? result = catalog.asData?.value;
+    final Map<String, DoubanCatalogItem> merged = <String, DoubanCatalogItem>{
+      ..._previous,
+      for (final DoubanCatalogItem item
+          in result?.data.items ?? const <DoubanCatalogItem>[])
+        item.id: item,
+    };
+    final List<DoubanCatalogItem> items = merged.values.toList();
+    final bool stale = _previousStale || result?.stale == true;
+    final int loadedStart = _start;
+    final bool validPage = result != null && result.data.start == _start;
+    final bool hasNewItems =
+        validPage &&
+        result.data.items.any((DoubanCatalogItem item) => !_previous.containsKey(item.id));
+    final bool more =
+        validPage && !catalog.isLoading && result.data.hasMore && hasNewItems;
+    final double sidePad = widget.sidePad;
+    final TextTheme text = Theme.of(context).textTheme;
+
+    void loadMore() {
+      if (!more || _start != loadedStart) return;
+      setState(() {
+        _previous.addAll(merged);
+        _previousStale = stale;
+        _start += result.data.limit;
+      });
+    }
+
+    bool approachingFooter(ScrollNotification event) {
+      if (event.depth != 0 || event.metrics.axis != Axis.vertical) return false;
+      final bool downward = switch (event) {
+        ScrollUpdateNotification() => (event.scrollDelta ?? 0) > 0,
+        OverscrollNotification() => event.overscroll > 0,
+        _ => false,
+      };
+      if (!downward) return false;
+      final BuildContext? footerCtx = _footerKey.currentContext;
+      if (footerCtx == null) return false;
+      final RenderObject? ro = footerCtx.findRenderObject();
+      if (ro is! RenderBox || !ro.attached) return false;
+      final double footerTop = ro.localToGlobal(Offset.zero).dy;
+      final double viewportHeight = MediaQuery.sizeOf(context).height;
+      return footerTop >= -160 && footerTop <= viewportHeight + 320;
+    }
+
+    return NotificationListener<ScrollNotification>(
+      onNotification: (ScrollNotification event) {
+        if (more && approachingFooter(event)) loadMore();
+        return false;
+      },
+      child: CustomScrollView(
+        physics: const AlwaysScrollableScrollPhysics(),
+        slivers: <Widget>[
+          SliverPadding(
+            padding: EdgeInsets.fromLTRB(
+              sidePad,
+              kGemiNekoHeaderHeight + 12,
+              sidePad,
+              0,
+            ),
+            sliver: SliverToBoxAdapter(child: widget.leadingContent),
+          ),
+          SliverPadding(
+            padding: EdgeInsets.fromLTRB(sidePad, 0, sidePad, 12),
+            sliver: SliverToBoxAdapter(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: <Widget>[
+                  Wrap(
+                    spacing: 8,
+                    runSpacing: 8,
+                    crossAxisAlignment: WrapCrossAlignment.center,
+                    children: <Widget>[
+                      SizedBox(
+                        width: 112,
+                        child: SpringSegments(
+                          labels: const <String>['电影', '剧集'],
+                          index: tv ? 1 : 0,
+                          onChanged: (int i) => setState(() {
+                            _type = i == 0 ? 'movie' : 'tv';
+                            _tag = i == 0
+                                ? DoubanClient.movieTags.first
+                                : DoubanClient.tvTags.first;
+                            _sort = 'recommend';
+                            _reset();
+                          }),
+                        ),
+                      ),
+                      for (final MapEntry<String, String> entry
+                          in const <String, String>{
+                            'recommend': '热门',
+                            'rank': '高分',
+                            'time': '最新',
+                          }.entries)
+                        _BorderlessPill(
+                          label: entry.value,
+                          selected: _sort == entry.key,
+                          onTap: () => setState(() {
+                            _sort = entry.key;
+                            _reset();
+                          }),
+                        ),
+                      if (widget.canSwitchToTmdb &&
+                          widget.onSwitchToTmdb != null)
+                        _BorderlessPill(
+                          label: '切回 TMDB',
+                          selected: false,
+                          onTap: widget.onSwitchToTmdb!,
+                        ),
+                      IconButton(
+                        tooltip: '刷新豆瓣片库',
+                        visualDensity: VisualDensity.compact,
+                        onPressed: catalog.isLoading ? null : refresh,
+                        icon: const Icon(FLucideIcons.refreshCw, size: 15),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 10),
+                  SingleChildScrollView(
+                    scrollDirection: Axis.horizontal,
+                    child: Row(
+                      children: <Widget>[
+                        for (int i = 0; i < tags.length; i++)
+                          Padding(
+                            padding: EdgeInsets.only(
+                              right: i < tags.length - 1 ? 6 : 0,
+                            ),
+                            child: _BorderlessPill(
+                              label: tags[i],
+                              selected: _tag == tags[i],
+                              onTap: () => setState(() {
+                                _tag = tags[i];
+                                _reset();
+                              }),
+                            ),
+                          ),
+                      ],
+                    ),
+                  ),
+                  if (stale)
+                    Padding(
+                      padding: const EdgeInsets.only(top: 8),
+                      child: Text(
+                        '暂时无法更新，正在显示上次缓存的豆瓣片单',
+                        style: text.bodySmall,
+                      ),
+                    ),
+                ],
+              ),
+            ),
+          ),
+          if (items.isNotEmpty)
+            SliverPadding(
+              padding: EdgeInsets.symmetric(horizontal: sidePad),
+              sliver: AdaptivePosterGrid(
+                itemCount: items.length,
+                itemBuilder: (BuildContext ctx, int i) {
+                  final DoubanCatalogItem item = items[i];
+                  return MediaPosterCard(
+                    title: item.title,
+                    coverUrl: item.coverUrl,
+                    headers: DoubanClient.imageHeaders,
+                    subtitle: item.episodesInfo.isNotEmpty
+                        ? item.episodesInfo
+                        : (item.isNew ? '新片' : ''),
+                    bottomBadge: item.rate != null
+                        ? '★ ${item.rate!.toStringAsFixed(1)}'
+                        : '',
+                    onTap: () => GemiNekoShell.searchOf(ctx).openWithQuery(
+                      item.title,
+                      domain: SearchDomain.cinema,
+                    ),
+                  );
+                },
+              ),
+            )
+          else if (catalog.isLoading)
+            SliverPadding(
+              padding: EdgeInsets.symmetric(horizontal: sidePad),
+              sliver: const SliverPosterGridSkeleton(itemCount: 8),
+            ),
+          SliverPadding(
+            padding: EdgeInsets.fromLTRB(sidePad, 12, sidePad, 20),
+            sliver: SliverToBoxAdapter(
+              child: KeyedSubtree(
+                key: _footerKey,
+                child: catalog.when(
+                  skipLoadingOnRefresh: false,
+                  loading: () => items.isEmpty
+                      ? const SizedBox.shrink()
+                      : const CatalogLoading('正在加载豆瓣片单'),
+                  error: (Object error, _) => Wrap(
+                    spacing: 8,
+                    runSpacing: 6,
+                    crossAxisAlignment: WrapCrossAlignment.center,
+                    children: <Widget>[
+                      Text(
+                        switch (error) {
+                          NetworkFailure() => error.message,
+                          FormatException() => error.message,
+                          _ => '暂时无法加载豆瓣片单，请稍后重试',
+                        },
+                        style: text.bodySmall,
+                      ),
+                      TextButton(
+                        onPressed: () => ref.invalidate(
+                          doubanCatalogProvider(query),
+                        ),
+                        child: const Text('重试'),
+                      ),
+                    ],
+                  ),
+                  data: (_) {
+                    if (more) {
+                      return Center(
+                        child: TextButton.icon(
+                          onPressed: loadMore,
+                          icon: const Icon(FLucideIcons.chevronDown, size: 15),
+                          label: const Text('继续浏览影片'),
+                        ),
+                      );
+                    }
+                    return items.isEmpty
+                        ? Text('暂无匹配影片', style: text.bodySmall)
+                        : const SizedBox.shrink();
+                  },
+                ),
+              ),
+            ),
+          ),
+          ...widget.trailing,
+        ],
+      ),
     );
   }
 }

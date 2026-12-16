@@ -86,11 +86,14 @@ class BangumiClient {
     return '';
   }
 
+  static const String _userAgent =
+      'GemiNeko/0.1.0 (https://github.com/link-wind/gemineko-app)';
+
   Future<String> fetchCalendar({CancelToken? cancelToken}) async {
     final response = await boundedRequest(
       dio,
       '$baseUrl/calendar',
-      headers: const {'User-Agent': 'GemiNeko/1.0'},
+      headers: const {'User-Agent': _userAgent},
       cancelToken: cancelToken,
     );
     if (response.status != 200) {
@@ -144,7 +147,7 @@ class BangumiClient {
       '$baseUrl/v0/search/subjects',
       method: 'POST',
       headers: const <String, String>{
-        'User-Agent': 'GemiNeko/1.0',
+        'User-Agent': _userAgent,
         'Content-Type': 'application/json',
       },
       query: <String, String>{'limit': '$limit', 'offset': '$offset'},

@@ -76,6 +76,9 @@ Widget offlineApp([
       metadataDioProvider.overrideWithValue(
         mockDio(metadata ?? (_) => ResponseBody.fromString('', 503)),
       ),
+      directHttpDioProvider.overrideWithValue(
+        mockDio((_) => jsonBody({'subjects': []})),
+      ),
       webDavDioProvider.overrideWithValue(
         mockDio(dav ?? (_) => ResponseBody.fromString('', 503)),
       ),

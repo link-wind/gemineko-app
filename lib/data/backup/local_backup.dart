@@ -101,6 +101,7 @@ class LocalBackup {
     int? playerUpdatedAt,
     Tombstones? tombstones,
     SourceAliases? sourceAliases,
+    bool preserveLocalProxy = false,
   }) => db.transaction(() async {
     final Map<String, String> previousSettings = await db.loadAllSettings();
     final List<Source> previousSources = await db.loadAllSources();
@@ -182,6 +183,18 @@ class LocalBackup {
       kRuleRepositoriesSettingKey,
       RuleRepository.encodeList(restoredRepos),
     );
+    PlayerAndNetworkPrefs restoredPrefs = prefs;
+    if (preserveLocalProxy && previousSettings['player'] != null) {
+      try {
+        final PlayerAndNetworkPrefs prevPrefs = LocalBackupCodec._player(
+          jsonDecode(previousSettings['player']!),
+        );
+        restoredPrefs = prefs.copyWith(
+          metadataProxyUrl: prevPrefs.metadataProxyUrl,
+          proxySplitEnabled: prevPrefs.proxySplitEnabled,
+        );
+      } catch (_) {}
+    }
     await db.putSetting(
       'theme',
       jsonEncode(LocalBackupCodec.themeJson(theme)),
@@ -189,7 +202,7 @@ class LocalBackup {
     );
     await db.putSetting(
       'player',
-      jsonEncode(LocalBackupCodec.playerJson(prefs)),
+      jsonEncode(LocalBackupCodec.playerJson(restoredPrefs)),
       updatedAt: playerUpdatedAt,
     );
     await db.delete(db.sources).go();

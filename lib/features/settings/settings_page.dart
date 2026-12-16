@@ -256,7 +256,7 @@ class SettingsPage extends ConsumerWidget {
           GemiSettingsTile(
             icon: FLucideIcons.flaskConical,
             title: '播放器交互预览',
-            subtitle: '波浪进度、长按倍速与错误恢复',
+            subtitle: '进度拖动、长按倍速与错误恢复',
             onTap: () => context.push('/player'),
           ),
         ],
@@ -284,7 +284,7 @@ class SettingsPage extends ConsumerWidget {
                   style: TextStyle(fontWeight: FontWeight.w600),
                 ),
                 SizedBox(height: 4),
-                Text('通过剪贴板转移偏好、片源、规则仓库、收藏和历史。', style: TextStyle(fontSize: 13)),
+                Text('导出或导入 .json 配置文件，也支持剪贴板转移偏好、片源、规则仓库、收藏和历史。', style: TextStyle(fontSize: 13)),
                 SizedBox(height: 12),
                 BackupActions(),
               ],

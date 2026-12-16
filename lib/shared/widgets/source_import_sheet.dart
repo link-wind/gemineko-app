@@ -12,6 +12,7 @@ import '../../app/app_state.dart';
 import '../../app/motion.dart';
 import '../../protocols/maccms/subscription_parser.dart';
 import '../../protocols/repository/rule_repository.dart';
+import 'backup_file_port.dart';
 import 'expressive_buttons.dart';
 
 sealed class _SourceSheetOutcome {
@@ -166,6 +167,45 @@ class _SourceSheetState extends ConsumerState<_SourceSheet>
   String get report =>
       '有效 ${result!.sites.length} · 忽略 ${result!.rejected.length}';
 
+  Future<void> pickFile() async {
+    final int rev = ++_revision;
+    _parseTimer?.cancel();
+    setState(() {
+      _debouncing = true;
+      result = null;
+      detectedRepoUrl = null;
+      error = null;
+      showRejectedDetails = false;
+    });
+    try {
+      final ({String name, String content})? picked = await ref
+          .read(backupFilePortProvider)
+          .pickJsonFile();
+      if (!mounted || rev != _revision) return;
+      if (picked == null) {
+        setState(() => _debouncing = false);
+        return;
+      }
+      _parseTimer?.cancel();
+      input.text = picked.content;
+      parse(input.text);
+    } on FormatException catch (e) {
+      if (mounted && rev == _revision) {
+        setState(() {
+          _debouncing = false;
+          error = e.message;
+        });
+      }
+    } catch (_) {
+      if (mounted && rev == _revision) {
+        setState(() {
+          _debouncing = false;
+          error = '读取文件失败，请检查文件权限后重试。';
+        });
+      }
+    }
+  }
+
   Future<void> paste() async {
     final int rev = ++_revision;
     _parseTimer?.cancel();
@@ -217,8 +257,8 @@ class _SourceSheetState extends ConsumerState<_SourceSheet>
               spacing: 6,
               children: [
                 Text('导入订阅', style: Theme.of(context).textTheme.headlineSmall),
-                Row(
-                  mainAxisSize: MainAxisSize.min,
+                Wrap(
+                  spacing: 4,
                   children: [
                     if (GoRouter.maybeOf(context) != null)
                       TextButton.icon(
@@ -229,6 +269,11 @@ class _SourceSheetState extends ConsumerState<_SourceSheet>
                         icon: const Icon(FLucideIcons.store, size: 16),
                         label: const Text('规则仓库'),
                       ),
+                    TextButton.icon(
+                      onPressed: pickFile,
+                      icon: const Icon(FLucideIcons.folderOpen, size: 16),
+                      label: const Text('导入文件'),
+                    ),
                     TextButton.icon(
                       onPressed: paste,
                       icon: const Icon(Icons.content_paste_rounded),

@@ -16,8 +16,12 @@ String playbackTime(Duration duration) {
   return '${minutes.toString().padLeft(2, '0')}:${seconds.toString().padLeft(2, '0')}';
 }
 
-class WavyProgressBar extends StatefulWidget {
-  const WavyProgressBar({
+/// 兼容别名，避免旧测试引用失效；组件本身已彻底移除波浪特效，采用极简平直细轨。
+typedef WavyProgressBar = PlaybackProgressBar;
+
+/// 极简平直播放器进度条（无波浪动画，支持点击/拖动定位、缓冲轨与悬浮时间气泡）。
+class PlaybackProgressBar extends StatefulWidget {
+  const PlaybackProgressBar({
     super.key,
     required this.value,
     required this.duration,
@@ -27,6 +31,7 @@ class WavyProgressBar extends StatefulWidget {
     this.bufferedValue = 0.0,
     this.compact = false,
   });
+
   final double value;
   final double bufferedValue;
   final Duration duration;
@@ -36,131 +41,100 @@ class WavyProgressBar extends StatefulWidget {
   final ValueChanged<double>? onChangeEnd;
 
   @override
-  State<WavyProgressBar> createState() => _WavyProgressBarState();
+  State<PlaybackProgressBar> createState() => _PlaybackProgressBarState();
 }
 
-class _WavyProgressBarState extends State<WavyProgressBar>
-    with TickerProviderStateMixin {
-  late final AnimationController phase = AnimationController(
-    vsync: this,
-    duration: const Duration(milliseconds: 1300),
-  );
-  late final AnimationController amplitude = AnimationController(
-    vsync: this,
-    duration: GemiNekoMotion.medium,
-  );
-  late final AnimationController bubble = AnimationController(
+class _PlaybackProgressBarState extends State<PlaybackProgressBar>
+    with SingleTickerProviderStateMixin {
+  late final AnimationController _bubble = AnimationController(
     vsync: this,
     duration: GemiNekoMotion.fast,
   );
-  late final Listenable _waveRepaint = Listenable.merge(<Listenable>[
-    phase,
-    amplitude,
-  ]);
-
-  @override
-  void initState() {
-    super.initState();
-    sync();
-  }
-
-  @override
-  void didUpdateWidget(WavyProgressBar oldWidget) {
-    super.didUpdateWidget(oldWidget);
-    if (oldWidget.isPlaying != widget.isPlaying) sync();
-  }
-
-  void sync() {
-    if (widget.isPlaying) {
-      phase.repeat();
-      amplitude.forward();
-    } else {
-      phase.stop();
-      amplitude.reverse();
-    }
-  }
+  bool _dragging = false;
 
   @override
   void dispose() {
-    phase.dispose();
-    amplitude.dispose();
-    bubble.dispose();
+    _bubble.dispose();
     super.dispose();
   }
 
   @override
   Widget build(BuildContext context) {
-    final double value = widget.value.clamp(0, 1);
+    final double value = widget.value.clamp(0.0, 1.0);
+    final double buffered = widget.bufferedValue.clamp(0.0, 1.0);
     final String time = playbackTime(widget.duration * value);
+    final Color activeColor = GemiNekoTheme.glassActiveAccent(
+      context.gemiColors.accent,
+      isDark: true,
+    );
     return Semantics(
       label: '播放进度',
       value: time,
       increasedValue: playbackTime(
-        widget.duration * (value + 0.05).clamp(0, 1),
+        widget.duration * (value + 0.05).clamp(0.0, 1.0),
       ),
       decreasedValue: playbackTime(
-        widget.duration * (value - 0.05).clamp(0, 1),
+        widget.duration * (value - 0.05).clamp(0.0, 1.0),
       ),
       slider: true,
       onIncrease: () {
-        final double next = (value + 0.05).clamp(0, 1);
+        final double next = (value + 0.05).clamp(0.0, 1.0);
         widget.onChanged(next);
         widget.onChangeEnd?.call(next);
       },
       onDecrease: () {
-        final double next = (value - 0.05).clamp(0, 1);
+        final double next = (value - 0.05).clamp(0.0, 1.0);
         widget.onChanged(next);
         widget.onChangeEnd?.call(next);
       },
       child: LayoutBuilder(
-        builder: (context, box) {
+        builder: (BuildContext context, BoxConstraints box) {
           double lastRatio = value;
           double seek(Offset position) {
-            bubble.value = 1;
-            lastRatio = (position.dx / box.maxWidth).clamp(0, 1);
+            if (!_dragging) setState(() => _dragging = true);
+            _bubble.value = 1;
+            lastRatio = box.maxWidth <= 0
+                ? 0.0
+                : (position.dx / box.maxWidth).clamp(0.0, 1.0);
             widget.onChanged(lastRatio);
             return lastRatio;
           }
 
+          void endSeek() {
+            if (_dragging) setState(() => _dragging = false);
+            widget.onChangeEnd?.call(lastRatio);
+            _bubble.reverse();
+          }
+
           return GestureDetector(
             behavior: HitTestBehavior.opaque,
-            onTapUp: (details) {
-              final double ratio = seek(details.localPosition);
-              widget.onChangeEnd?.call(ratio);
-              bubble.reverse();
+            onTapUp: (TapUpDetails details) {
+              seek(details.localPosition);
+              endSeek();
             },
-            onHorizontalDragStart: (details) => seek(details.localPosition),
-            onHorizontalDragUpdate: (details) => seek(details.localPosition),
-            onHorizontalDragEnd: (_) {
-              widget.onChangeEnd?.call(lastRatio);
-              bubble.reverse();
-            },
-            onHorizontalDragCancel: () {
-              widget.onChangeEnd?.call(lastRatio);
-              bubble.reverse();
-            },
+            onHorizontalDragStart: (DragStartDetails details) =>
+                seek(details.localPosition),
+            onHorizontalDragUpdate: (DragUpdateDetails details) =>
+                seek(details.localPosition),
+            onHorizontalDragEnd: (_) => endSeek(),
+            onHorizontalDragCancel: endSeek,
             child: SizedBox(
-              height: widget.compact ? 44 : 58,
+              height: widget.compact ? 42 : 52,
               child: Stack(
                 fit: StackFit.expand,
-                children: [
+                children: <Widget>[
                   Positioned(
                     left: 0,
                     right: 0,
                     bottom: 0,
-                    height: widget.compact ? 24 : 30,
+                    height: widget.compact ? 22 : 26,
                     child: RepaintBoundary(
                       child: CustomPaint(
-                        painter: _WavePainter(
-                          _waveRepaint,
-                          phase,
-                          amplitude,
-                          value,
-                          widget.bufferedValue.clamp(0.0, 1.0),
-                          GemiNekoTheme.glassActiveAccent(
-                            context.gemiColors.accent,
-                            isDark: true,
-                          ),
+                        painter: _LinearTrackPainter(
+                          value: value,
+                          bufferedValue: buffered,
+                          activeColor: activeColor,
+                          dragging: _dragging,
                         ),
                       ),
                     ),
@@ -173,7 +147,7 @@ class _WavyProgressBarState extends State<WavyProgressBar>
                     ),
                     width: 68,
                     child: FadeTransition(
-                      opacity: bubble,
+                      opacity: _bubble,
                       child: DecoratedBox(
                         decoration: BoxDecoration(
                           color: context.gemiColors.isOled
@@ -218,67 +192,74 @@ class _WavyProgressBarState extends State<WavyProgressBar>
   }
 }
 
-class _WavePainter extends CustomPainter {
-  _WavePainter(
-    Listenable repaint,
-    this.phase,
-    this.amplitude,
-    this.value,
-    this.bufferedValue,
-    this.color,
-  ) : super(repaint: repaint);
-  final Animation<double> phase;
-  final Animation<double> amplitude;
+class _LinearTrackPainter extends CustomPainter {
+  const _LinearTrackPainter({
+    required this.value,
+    required this.bufferedValue,
+    required this.activeColor,
+    required this.dragging,
+  });
+
   final double value;
   final double bufferedValue;
-  final Color color;
+  final Color activeColor;
+  final bool dragging;
+
   @override
   void paint(Canvas canvas, Size size) {
-    final double middle = size.height / 2;
-    final double end = value * size.width;
-    final double bufferedEnd = bufferedValue * size.width;
-    final Paint brush = Paint()
-      ..strokeWidth = 4
-      ..strokeCap = StrokeCap.round
-      ..style = PaintingStyle.stroke
-      ..color = const Color(0x7AFFFFFF);
-    if (end + 10 < size.width) {
-      canvas.drawLine(
-        Offset(end + 10, middle),
-        Offset(size.width, middle),
-        brush,
+    final double midY = size.height / 2;
+    final double trackHeight = dragging ? 4.5 : 3.5;
+    final double radius = trackHeight / 2;
+    final double endX = (value * size.width).clamp(0.0, size.width);
+    final double bufferedX = (bufferedValue * size.width).clamp(0.0, size.width);
+
+    // 1. 底轨
+    final RRect baseRect = RRect.fromRectAndRadius(
+      Rect.fromLTRB(0, midY - radius, size.width, midY + radius),
+      Radius.circular(radius),
+    );
+    canvas.drawRRect(baseRect, Paint()..color = const Color(0x4DFFFFFF));
+
+    // 2. 缓冲轨
+    if (bufferedX > endX) {
+      final RRect bufRect = RRect.fromRectAndRadius(
+        Rect.fromLTRB(0, midY - radius, bufferedX, midY + radius),
+        Radius.circular(radius),
       );
-      if (bufferedEnd > end + 10) {
-        canvas.drawLine(
-          Offset(end + 10, middle),
-          Offset(math.min(bufferedEnd, size.width), middle),
-          brush..color = const Color(0xB3FFFFFF),
-        );
-      }
+      canvas.drawRRect(bufRect, Paint()..color = const Color(0x7AFFFFFF));
     }
-    final Path line = Path()..moveTo(0, middle);
-    for (double x = 2; x < end; x += 3) {
-      final double taper = math.min(1.0, math.min(x, end - x) / 10);
-      line.lineTo(
-        x,
-        middle +
-            4 *
-                amplitude.value *
-                taper *
-                math.sin(2 * math.pi * (x / 32 - phase.value)),
+
+    // 3. 已播放平直进度轨
+    if (endX > 0) {
+      final RRect activeRect = RRect.fromRectAndRadius(
+        Rect.fromLTRB(0, midY - radius, endX, midY + radius),
+        Radius.circular(radius),
       );
+      canvas.drawRRect(activeRect, Paint()..color = activeColor);
     }
-    canvas.drawPath(line..lineTo(end, middle), brush..color = color);
-    canvas.drawLine(
-      Offset(end, middle - 9),
-      Offset(end, middle + 9),
-      brush..strokeWidth = 6,
+
+    // 4. 圆形拖动手柄（拖动时略放大提升手感）
+    final double thumbRadius = dragging ? 7.0 : 5.5;
+    final double clampedThumbX = endX.clamp(
+      thumbRadius,
+      math.max(thumbRadius, size.width - thumbRadius),
+    );
+    canvas.drawCircle(
+      Offset(clampedThumbX, midY),
+      thumbRadius + 1.0,
+      Paint()..color = const Color(0x40000000),
+    );
+    canvas.drawCircle(
+      Offset(clampedThumbX, midY),
+      thumbRadius,
+      Paint()..color = Colors.white,
     );
   }
 
   @override
-  bool shouldRepaint(_WavePainter old) =>
+  bool shouldRepaint(_LinearTrackPainter old) =>
       old.value != value ||
       old.bufferedValue != bufferedValue ||
-      old.color != color;
+      old.activeColor != activeColor ||
+      old.dragging != dragging;
 }

@@ -168,6 +168,7 @@ class Cover extends ConsumerWidget {
       }
       return Image.network(
         url,
+        headers: headers.isEmpty ? null : headers,
         fit: BoxFit.cover,
         alignment: alignment,
         cacheWidth: cacheWidth,

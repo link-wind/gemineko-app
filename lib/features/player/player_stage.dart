@@ -761,7 +761,7 @@ class _PlayerStageState extends State<_PlayerStage> {
               children: [
                 IgnorePointer(
                   ignoring: duration == Duration.zero,
-                  child: WavyProgressBar(
+                  child: PlaybackProgressBar(
                     compact: compact,
                     value: duration.inMilliseconds == 0
                         ? 0

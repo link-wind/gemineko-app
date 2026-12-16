@@ -21,6 +21,7 @@ import '../protocols/maccms/maccms_client.dart';
 import '../protocols/maccms/subscription_parser.dart';
 import '../protocols/manga/manga_client.dart';
 import '../protocols/metadata/bangumi_client.dart';
+import '../protocols/metadata/douban_client.dart';
 import '../protocols/metadata/tmdb_client.dart';
 import '../protocols/repository/rule_repository.dart';
 import '../protocols/repository/rule_repository_client.dart';
@@ -1080,4 +1081,69 @@ final tmdbCatalogProvider = FutureProvider.autoDispose
         ),
         parse: (raw) => TmdbClient.parseCatalog(raw, query.type),
       );
+    }, retry: (_, _) => null);
+
+class DoubanCatalogQuery {
+  const DoubanCatalogQuery({
+    required this.type,
+    required this.tag,
+    this.sort = 'recommend',
+    this.start = 0,
+    this.limit = DoubanClient.defaultLimit,
+    this.revision = 0,
+  });
+
+  final String type;
+  final String tag;
+  final String sort;
+  final int start;
+  final int limit;
+  final int revision;
+
+  String get cacheKey =>
+      'douban:subjects:v1:${jsonEncode([type, tag, sort, start, limit])}';
+
+  @override
+  bool operator ==(Object other) =>
+      other is DoubanCatalogQuery &&
+      type == other.type &&
+      tag == other.tag &&
+      sort == other.sort &&
+      start == other.start &&
+      limit == other.limit &&
+      revision == other.revision;
+
+  @override
+  int get hashCode => Object.hash(type, tag, sort, start, limit, revision);
+}
+
+final doubanCatalogProvider = FutureProvider.autoDispose
+    .family<CacheResult<DoubanCatalogPage>, DoubanCatalogQuery>((ref, query) {
+      final DoubanClient client = DoubanClient(
+        dio: ref.watch(directHttpDioProvider),
+      );
+      final CancelToken token = CancelToken();
+      ref.onDispose(token.cancel);
+      return ref
+          .watch(metaCacheProvider)
+          .getOrFetch(
+            cacheKey: query.cacheKey,
+            ttl: const Duration(minutes: 30),
+            staleTtl: const Duration(days: 7),
+            forceRefresh: query.revision > 0,
+            fetcher: () => client.fetchSubjects(
+              type: query.type,
+              tag: query.tag,
+              sort: query.sort,
+              start: query.start,
+              limit: query.limit,
+              cancelToken: token,
+            ),
+            parse: (String raw) => DoubanClient.parseSubjects(
+              raw,
+              type: query.type,
+              start: query.start,
+              limit: query.limit,
+            ),
+          );
     }, retry: (_, _) => null);
