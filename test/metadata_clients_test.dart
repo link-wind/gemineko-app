@@ -134,7 +134,7 @@ void main() {
     expect(request.uri.path, '/calendar');
     expect(
       request.headers['User-Agent'],
-      'GemiNeko/0.1.1 (https://github.com/link-wind/gemineko-app)',
+      'GemiNeko/0.1.2 (https://github.com/link-wind/gemineko-app)',
     );
     expect(calendar.length, 7);
     expect(calendar[1]!.single.title, '原名');
