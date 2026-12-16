@@ -12,12 +12,12 @@ import 'liquid_glass_shader.dart';
 
 const destinations = [
   ('发现', FLucideIcons.compass, FLucideIcons.compass),
-  ('片库', FLucideIcons.layoutGrid, FLucideIcons.layoutGrid),
-  ('片架', FLucideIcons.bookmark, FLucideIcons.bookmark),
+  ('索引', FLucideIcons.layoutGrid, FLucideIcons.layoutGrid),
+  ('收藏', FLucideIcons.bookmark, FLucideIcons.bookmark),
   ('设置', FLucideIcons.settings, FLucideIcons.settings),
 ];
 
-/// 对称 4 等分液态玻璃悬浮底岛（发现 / 片库 / 片架 / 设置）。
+/// 对称 4 等分液态玻璃悬浮底岛（发现 / 索引 / 收藏 / 设置）。
 ///
 /// 采用中性水晶光学玻璃壳体 + 可滑动内嵌透明折射透镜，无荧光彩边阴影，
 /// 保持对称 4 格移动端布局；支持 iOS 26 风格的向下滚动自动收拢为紧凑玻璃胶囊，

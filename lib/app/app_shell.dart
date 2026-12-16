@@ -799,7 +799,7 @@ class _Header extends StatelessWidget {
                     child: Padding(
                       padding: EdgeInsets.only(left: wide ? 0 : 6),
                       child: Text(
-                        const ['', '片库索引', '我的片架', '设置'][index],
+                        const ['', '资源索引', '我的收藏', '设置'][index],
                         style: Theme.of(context).textTheme.headlineSmall,
                       ),
                     ),

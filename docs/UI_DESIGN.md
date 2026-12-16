@@ -10,10 +10,10 @@
    - 彻底取消整屏极光、光束、胶片颗粒等装饰性背景层，所有页面统一落于纯净中性画布（曜石深 `#09090B` / OLED 纯黑 `#000000` / 晨雾浅 `#F5F5F7`）；
    - 仅在发现页顶部全出血 Hero 与详情页头图保留由真实封面主色驱动的 **封面动态氛围光**（可关闭，OLED 下强制熄灭）。
 2. **严格双层分离：内容层锐利实色，控制层光学玻璃**
-   - 列表卡片、海报网格、片库吸顶筛选栏、详情区与设置分组卡均为实色中性表面 + `0.55–0.7px` 发丝微边（`10–14px` 同心圆角），绝不滥用全屏模糊；
+   - 列表卡片、海报网格、资源索引吸顶筛选栏、详情区与设置分组卡均为实色中性表面 + `0.55–0.7px` 发丝微边（`10–14px` 同心圆角），绝不滥用全屏模糊；
    - 光学液态玻璃与 Specular Top Rim 顶部高光棱边严格限定于 **4 个悬浮导航与控制层**：移动端悬浮底岛与搜索球、桌面端原生毛玻璃侧栏与居中 `⌘K` 命令面板、播放器与漫画阅读器悬浮 HUD/全屏抽屉、设置页真实玻璃预览卡。
 3. **双端一等公民与对称人体工学**
-   - **窄屏（`< 840px`）**：精简 `60px` 顶栏（左侧下划线频道切换 + 右上 `48×48` 搜索球），底部为 4 等分完全对称悬浮液态玻璃底岛（`发现` / `片库` / `片架` / `设置`），列表下滑自动收拢为紧凑胶囊、上滑或轻点即时弹簧展开；
+   - **窄屏（`< 840px`）**：精简 `60px` 顶栏（左侧下划线频道切换 + 右上 `48×48` 搜索球），底部为 4 等分完全对称悬浮液态玻璃底岛（`发现` / `索引` / `收藏` / `设置`），列表下滑自动收拢为紧凑胶囊、上滑或轻点即时弹簧展开；
    - **宽屏（`≥ 840px`）**：左侧原生半透明毛玻璃侧栏 `GemiDesktopSidebar`（`216px` 展开 / `72px` 折叠，含品牌标识、频道区、导航区、全局 `⌘K` 搜索触发器），居中 `cmdk` 命令面板支持 `⌘K` / `Ctrl+K` 唤醒与 `Esc` 恢复原焦点。
 4. **物理弹簧微交互、统一 Forui 体系与零内置源红线**
    - 引入 `forui 0.28.1`（`FTheme` + `FToaster` + `FPopover` + `FSwitch` + `FLucideIcons`），全站清零旧 Material `ChoiceChip` / `FilterChip` / `SwitchListTile`；
@@ -63,7 +63,7 @@
 | **Forui 底座与设置行** | `lib/shared/widgets/gemi_surfaces.dart` | `GemiSectionCard`（支持文本对齐缩进分隔线）、`GemiFilterPill`（实色背板抗氛围光穿透 + 反色高对比选中态 + 键盘焦点环）、`GemiActionButton`（42px 等高次级操作键含禁用态与无障碍去重语义）、`GemiIconBadge`（28×28 圆角徽章）、`GemiSettingsTile`、`GemiSwitchTile`（集成校准对比度的 Forui `FSwitch`） |
 | **Sonner 悬浮轻通知** | `lib/shared/widgets/gemi_toast.dart` | 基于 `FToaster` / `showFToast`，移动端顶部居中避让底岛，桌面端右下角堆叠，无 `FToaster` 独立子树自动回退 |
 | **对称底岛与原生侧栏** | `lib/shared/widgets/floating_glass_dock.dart`<br>`lib/app/app_shell.dart` | 窄屏 4 等分光学液态底岛 + 滚动自动收拢胶囊；宽屏原生毛玻璃 `GemiDesktopSidebar` 支持展开/折叠与键盘焦点可达 |
-| **形变搜索与 `⌘K` 命令面板** | `lib/shared/widgets/morphing_top_search.dart` | 窄屏右上玻璃球原地展开；桌面端居中 `cmdk` 命令面板，支持 `⌘K`/`Ctrl+K`、最近 10 条历史、本地源直达与 `Esc` 恢复原焦点 |
+| **形变搜索与 `⌘K` 命令面板** | `lib/shared/widgets/morphing_top_search.dart` | 窄屏右上玻璃球原地展开；桌面端居中 `cmdk` 命令面板，支持 `⌘K`/`Ctrl+K`、最近 10 条历史、影视与漫画本地源对称直达 `/browse` 对应域与 `Esc` 恢复原焦点 |
 | **影院海报与续看体系** | `lib/shared/widgets/catalog.dart` | `MediaPosterCard` 统一 `10px` 圆角、`0.6px` 内镜面边框、仅缩放海报画面（标题固定）、高对比评分丸子；`ContinueWatchingCard` 16:9 宽幅续看卡 + 亮图高对比进度条 |
 | **沉浸详情共享组件** | `lib/shared/widgets/detail_components.dart` | `DetailBackdropSliverAppBar` 5 段溶入画布、折叠前 65% 即铺满实色 canvas 保障标题全程 ≥ 15:1、`DetailPoster` 10px 圆角、`DetailRangeChunkBar` 50 集/话虚拟分段与字号缩放自适应 |
 | **NipaPlay 沉浸播放与阅读** | `lib/features/player/*`<br>`lib/features/manga/manga_reader_page.dart` | `16px` 扁平磨砂顶/底 HUD 与 Specular Rim、全屏右侧玻璃选集/换源抽屉、10px 剧集网格、Lucide 图标、波浪进度条、双击累加反馈（OLED 改实色胶囊）、Canvas 弹幕与 Anime4K 超清抽屉；漫画支持四阅读模式、双页中缝（OLED 实色黑线）、三档阅读底色与高对比章末过渡卡 |
@@ -77,8 +77,8 @@
 | 路由 | 一级 Tab / 路由 | 移动端（`< 840px`） | 桌面端（`≥ 840px`） |
 | --- | --- | --- | --- |
 | `/discover` | 发现 | 影视全出血 Hero 顶置 `y = 0`（无横图项自动过滤、切换榜单保高占位防跳动）、16:9 宽幅续看、`FPopover` 题材筛选浮层（`rootOverlay` + `Esc` 恢复焦点）；番剧无框周历；漫画精选横条与热门墙 | 左侧 `GemiDesktopSidebar` + 宽屏沉浸 Hero 悬停翻页控制 + 自适应多列海报墙 |
-| `/browse` | 片库 | 实色 `gemi.canvas` 吸顶筛选栏（保障白图滚动对比度与 4 层玻璃纪律）、shadcn 风格选源按钮、无框 `GemiFilterPill` 分类、源抽屉按延迟排序搜索、自动分页与空页熔断 | 同左，网格列数随窗口宽度自适应 |
-| `/shelf` | 片架 | 在看 / 已看 / 历史 / 离线四段切换，收藏三列 `10px` 海报墙带高对比追更进度条与更多菜单，历史支持左滑删除，离线缓存页为 `12px` 发丝表面 | 收藏海报墙按内容宽度自适应 4–6 列，历史与离线支持双列 |
+| `/browse` | 索引 | 顶部「影视番剧 / 漫画」双域胶囊切换（自动适配当前导入源与频道）；实色 `gemi.canvas` 吸顶筛选栏 + shadcn 选源器（按测活延迟排序搜索）；影视 MacCMS 分类与自动分页/空页熔断、Kazumi 一键搜番；漫画单源排行榜（遵循规则代理与请求头）及纯搜索源一键搜漫 | 同左，网格列数随窗口宽度自适应 |
+| `/shelf` | 收藏 | 稳定常驻「全部 / 影视 / 漫画」跨分段保持的媒体筛选（带分段实时计数，会话内切换状态分段不重置）；动态分段标签（全部/影视为在追/看完，漫画自动切为在读/读完）与动态菜单动作；收藏三列 `10px` 海报墙带高对比进度条，历史行带发丝媒体微标且支持左滑删除，离线缓存漫画筛选给出清晰规划提示与一键切回 | 收藏海报墙按内容宽度自适应 4–6 列，历史与离线支持双列 |
 | `/settings` | 设置 | 单列 `GemiSectionCard` 分组、`28×28` Lucide 图标徽章、`GemiSettingsTile` 与 `FSwitch` 开关行、真实顶光玻璃预览与 HSL 取色器 | 内容区 `≥ 1040px` 启用 1180px 居中双栏（共用单条 `Scrollable` 轴，零嵌套滚动），窄于 `1040px` 自动单列 760px |
 | `/detail/:sourceKey/:vodId`<br>`/manga/detail/:sourceKey/:mangaId` | 详情页 | `Hero` 封面飞入 + 全出血头图 + 统一 `SquishPlayButton` / `42px` `GemiActionButton` 动作栏 + `10px` 选集/章节网格与 `2.5px` 底部实绘进度丝线 + 异步离屉仍可达的离线缓存吐司 | 边缘到边缘全宽头图 + `940px` 居中排版 |
 | `/player` | 视频播放 | `14–16px` NipaPlay 风格悬浮磨砂 HUD、矮屏紧凑进度条、左右双击 ±10s 累加、左亮右音与长按 2x 涡轮倍速、锁屏防误触、真全屏沉浸 | 8:4 影院双栏、全屏右侧玻璃选集/切线/换源抽屉、播放隐针与移动唤醒、完整键盘快捷键 |

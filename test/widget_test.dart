@@ -346,7 +346,7 @@ void main() {
     // 确认导入提示出现后再推进计时令其自动退场，模拟真实操作间隔避免跨页残留遮挡
     await tester.pump(const Duration(seconds: 5));
     await tester.pumpAndSettle();
-    await tap(tester, find.text('片库'));
+    await tap(tester, find.text('索引'));
     await tap(tester, find.widgetWithText(GemiFilterPill, '规则甲'));
     expect(find.textContaining('该源为 Kazumi'), findsOneWidget);
     expect(requests, isEmpty);
@@ -645,7 +645,7 @@ void main() {
     remoteOnline = false;
     await tester.pump(const Duration(seconds: 5));
     await tester.pumpAndSettle();
-    await tap(tester, find.text('片架'));
+    await tap(tester, find.text('收藏'));
     await tap(tester, find.text('离线'));
     expect(find.textContaining('已缓存 1 / 1 集'), findsOneWidget);
     tester.view.physicalSize = const Size(840, 640);
@@ -947,7 +947,7 @@ void main() {
     await tap(tester, find.byTooltip('返回'));
 
     // 片架 → 历史正确显示页码，且点击可回到漫画详情页
-    await tap(tester, find.text('片架'));
+    await tap(tester, find.text('收藏'));
     await tap(tester, find.text('历史'));
     expect(find.text('银月编年史'), findsOneWidget);
     expect(find.textContaining('第 1 / 2 页'), findsOneWidget);
@@ -1154,7 +1154,7 @@ void main() {
         expect((await LocalSecrets.read(db)).webDavPassword, isEmpty);
         expect((await LocalSecrets.read(db)).tmdbApiKey, tmdbKey);
       }
-      await tap(tester, find.text('片架'));
+      await tap(tester, find.text('收藏'));
       expect(find.text('远端收藏'), findsOneWidget);
       await tap(tester, find.text('历史'));
       expect(find.text('远端进度'), findsOneWidget);
@@ -2133,10 +2133,10 @@ void main() {
     expect(find.text('乙站简介'), findsOneWidget);
     await tap(tester, find.byTooltip('收藏'));
     await tap(tester, find.byTooltip('返回'));
-    await tap(tester, find.text('片架'));
+    await tap(tester, find.text('收藏'));
     await tap(tester, find.byTooltip('更多操作'));
-    await tap(tester, find.text('标为已看'));
-    await tap(tester, find.text('已看'));
+    await tap(tester, find.text('标为看完'));
+    await tap(tester, find.text('看完'));
     expect(find.text('星·河'), findsOneWidget);
     final db = container.read(appDatabaseProvider);
     expect((await db.loadFavorites()).single.status, 'COMPLETED');
@@ -2156,7 +2156,7 @@ void main() {
     expect(LocalBackupCodec.importJson(copy!).favorites.single.itemKey, 'b:2');
     await tester.pump(const Duration(seconds: 5));
     await tester.pumpAndSettle();
-    await tap(tester, find.text('片架'));
+    await tap(tester, find.text('收藏'));
     await tap(tester, find.byTooltip('更多操作'));
     await tap(tester, find.text('取消收藏'));
     expect(await db.loadFavorites(), isEmpty);
@@ -2169,7 +2169,7 @@ void main() {
     await tap(tester, find.text('确认覆盖导入'));
     await tester.pump(const Duration(seconds: 5));
     await tester.pumpAndSettle();
-    await tap(tester, find.text('片架'));
+    await tap(tester, find.text('收藏'));
     expect(find.text('星·河'), findsOneWidget);
     expect((await db.loadFavorites()).single.status, 'COMPLETED');
   });
@@ -2191,7 +2191,7 @@ void main() {
     expect(find.text('续播'), findsOneWidget);
     await tap(tester, find.byTooltip('返回'));
     expect(find.text('继续观看'), findsOneWidget);
-    await tap(tester, find.text('片架'));
+    await tap(tester, find.text('收藏'));
     await tap(tester, find.text('历史'));
     await tap(tester, find.text('星河'));
     expect(
@@ -2236,7 +2236,7 @@ void main() {
       }
       return catalogResponse(request);
     });
-    await tap(tester, find.text('片库'));
+    await tap(tester, find.text('索引'));
     await tap(tester, find.text('科幻片'));
     await tester.drag(
       find.byType(CustomScrollView).first,
@@ -2273,24 +2273,24 @@ void main() {
     await tap(tester, find.text('从剪贴板粘贴'));
     expect(find.text('有效 1 · 忽略 1'), findsOneWidget);
     await tap(tester, find.text('解析并载入'));
-    await tap(tester, find.text('片库'));
+    await tap(tester, find.text('索引'));
     expect(find.text('测试站'), findsOneWidget);
   });
 
   testWidgets('839 到 840 像素切换主壳，保留片架分段', (tester) async {
     await launch(tester, const Size(839, 600));
     expect(find.byType(FloatingGlassDock), findsOneWidget);
-    await tap(tester, find.text('片架'));
+    await tap(tester, find.text('收藏'));
     await tap(tester, find.text('历史'));
     tester.view.physicalSize = const Size(840, 600);
     await tester.pumpAndSettle();
     expect(find.byType(GemiDesktopSidebar), findsOneWidget);
     expect(tester.getSize(find.byType(GemiDesktopSidebar)).width, 72);
-    expect(find.text('还没有观看记录'), findsOneWidget);
+    expect(find.text('还没有观看或阅读记录'), findsOneWidget);
     tester.view.physicalSize = const Size(320, 568);
     await tester.pumpAndSettle();
     expect(find.byType(FloatingGlassDock), findsOneWidget);
-    expect(find.text('还没有观看记录'), findsOneWidget);
+    expect(find.text('还没有观看或阅读记录'), findsOneWidget);
   });
 
   testWidgets('窄屏底岛四等分，零片源启动，右上搜索展开和收起', (tester) async {
@@ -2299,7 +2299,7 @@ void main() {
     expect(find.byType(GemiDesktopSidebar), findsNothing);
     expect(find.text('零内置源 · 纯本地客户端'), findsOneWidget);
     final List<double> centers = [
-      for (final String name in ['发现', '片库', '片架', '设置'])
+      for (final String name in ['发现', '索引', '收藏', '设置'])
         tester.getCenter(find.text(name)).dx,
     ];
     expect(centers.first + centers.last, closeTo(420, 0.1));
@@ -2364,7 +2364,7 @@ void main() {
     await importSource(tester);
     await tester.pump(const Duration(seconds: 5));
     await tester.pumpAndSettle();
-    await tap(tester, find.text('片库'));
+    await tap(tester, find.text('索引'));
     await tap(tester, find.text('电影'));
     await tap(tester, find.byTooltip('搜索'));
     await tester.enterText(find.byType(TextField), 'DEMO');
@@ -2374,8 +2374,8 @@ void main() {
     await tester.pump();
     expect(find.text('未找到匹配片源'), findsOneWidget);
     await tap(tester, find.byTooltip('关闭搜索'));
-    await tap(tester, find.text('片架'));
-    await tap(tester, find.text('片库'));
+    await tap(tester, find.text('收藏'));
+    await tap(tester, find.text('索引'));
     expect(
       tester
           .widget<GemiFilterPill>(find.widgetWithText(GemiFilterPill, '电影'))
@@ -2396,7 +2396,7 @@ void main() {
     if (find.byKey(const Key('dock-minimized-pill')).evaluate().isNotEmpty) {
       await tap(tester, find.byKey(const Key('dock-minimized-pill')));
     }
-    await tap(tester, find.text('片库'));
+    await tap(tester, find.text('索引'));
     expect(find.textContaining('所有片源均已停用'), findsOneWidget);
     await tap(tester, find.text('设置'));
     await tap(tester, find.byTooltip('删除片源'));
@@ -2438,7 +2438,7 @@ void main() {
     );
     await tap(tester, find.text('设置'));
     await tap(tester, find.text('鸢尾紫'));
-    await tap(tester, find.text('片库'));
+    await tap(tester, find.text('索引'));
     expect(
       tester
           .widget<GemiFilterPill>(find.widgetWithText(GemiFilterPill, '甲站'))
@@ -2617,7 +2617,7 @@ void main() {
         await tap(tester, find.byTooltip('关闭搜索'));
 
         // 遍历四个一级页，滚至底部验证最末项不被底岛遮挡且可点击
-        await tap(tester, find.text('片库'));
+        await tap(tester, find.text('索引'));
         await tester.drag(
           find.byType(CustomScrollView).first,
           const Offset(0, -300),
@@ -2633,13 +2633,13 @@ void main() {
           findsOneWidget,
         );
 
-        await tap(tester, find.text('片架'));
+        await tap(tester, find.text('收藏'));
         await tester.drag(
           find.byType(CustomScrollView).first,
           const Offset(0, -300),
         );
         await tester.pumpAndSettle();
-        expect(find.text('在看').hitTestable(), findsOneWidget);
+        expect(find.text('在追').hitTestable(), findsOneWidget);
 
         await tap(tester, find.text('设置'));
         final Finder settingsList = find.byType(ListView).first;

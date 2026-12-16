@@ -24,6 +24,8 @@ class ShelfPage extends ConsumerStatefulWidget {
 
 class _ShelfPageState extends ConsumerState<ShelfPage> {
   int index = 0;
+
+  /// 会话内跨状态分段保持的媒体筛选（0: 全部，1: 影视，2: 漫画）。
   int filter = 0;
 
   Future<void> _confirmClearOffline(
@@ -64,29 +66,74 @@ class _ShelfPageState extends ConsumerState<ShelfPage> {
     }
   }
 
+  void _goDiscover({GemiNekoChannel? targetChannel}) {
+    if (targetChannel != null) {
+      ref.read(activeChannelProvider.notifier).setChannel(targetChannel);
+    }
+    context.go('/discover');
+  }
+
   @override
   Widget build(BuildContext context) {
     final bool wide = MediaQuery.sizeOf(context).width >= 840;
-    final favorites = ref
-        .watch(favoritesProvider)
-        .where((f) => f.status == (index == 0 ? 'WATCHING' : 'COMPLETED'))
-        .toList();
-    final history = ref.watch(watchHistoryProvider);
-    // 本地历史以 itemKey 为主键，每部作品只保留最新进度。
-    final progress = {for (final row in history) row.itemKey: row};
-    bool mangaHistory(WatchProgressData row) => row.isMangaProgress(ref);
-    final kinds = index == 2
-        ? history.map(mangaHistory).toSet()
-        : favorites.map((f) => f.channel == 'manga').toSet();
-    final mixed = index != 3 && kinds.length > 1;
-    bool matches(bool manga) => !mixed || filter == 0 || manga == (filter == 2);
-    final visibleFavorites = favorites
-        .where((f) => matches(f.channel == 'manga'))
-        .toList();
-    final visibleHistory = history
-        .where((h) => matches(mangaHistory(h)))
-        .toList();
+    bool matches(bool manga) => filter == 0 || manga == (filter == 2);
+
+    // 按当前分段按需订阅对应数据源，避免无关变更触发全量重算。
+    int allCount = 0;
+    int videoCount = 0;
+    int mangaCount = 0;
+    List<Favorite> visibleFavorites = const <Favorite>[];
+    Map<String, WatchProgressData> progress =
+        const <String, WatchProgressData>{};
+    List<WatchProgressData> visibleHistory = const <WatchProgressData>[];
+    List<OfflineEpisodeTask> offlineTasks = const <OfflineEpisodeTask>[];
+
+    if (index == 3) {
+      offlineTasks = ref.watch(offlineDownloadsProvider);
+      allCount = offlineTasks.length;
+      videoCount = offlineTasks.length;
+      mangaCount = 0;
+    } else if (index == 2) {
+      final List<WatchProgressData> history = ref.watch(watchHistoryProvider);
+      final List<({WatchProgressData row, bool isManga})> tagged =
+          <({WatchProgressData row, bool isManga})>[
+            for (final WatchProgressData row in history)
+              (row: row, isManga: row.isMangaProgress(ref)),
+          ];
+      allCount = tagged.length;
+      mangaCount = tagged.where((e) => e.isManga).length;
+      videoCount = allCount - mangaCount;
+      visibleHistory = <WatchProgressData>[
+        for (final entry in tagged)
+          if (matches(entry.isManga)) entry.row,
+      ];
+    } else {
+      final String status = index == 0 ? 'WATCHING' : 'COMPLETED';
+      final List<Favorite> favorites = ref
+          .watch(favoritesProvider)
+          .where((Favorite f) => f.status == status)
+          .toList();
+      allCount = favorites.length;
+      mangaCount = favorites.where((Favorite f) => f.channel == 'manga').length;
+      videoCount = allCount - mangaCount;
+      visibleFavorites = favorites
+          .where((Favorite f) => matches(f.channel == 'manga'))
+          .toList();
+      if (index == 0) {
+        // 本地历史以 itemKey 为主键，每部作品只保留最新进度。
+        final List<WatchProgressData> history = ref.watch(watchHistoryProvider);
+        progress = <String, WatchProgressData>{
+          for (final WatchProgressData row in history) row.itemKey: row,
+        };
+      }
+    }
+
+    final bool mangaFilter = filter == 2;
+    final List<String> segmentLabels = mangaFilter
+        ? const <String>['在读', '读完', '历史', '离线']
+        : const <String>['在追', '看完', '历史', '离线'];
     final double textHeight = MediaQuery.textScalerOf(context).scale(14);
+
     return Align(
       alignment: Alignment.topCenter,
       child: ConstrainedBox(
@@ -98,7 +145,7 @@ class _ShelfPageState extends ConsumerState<ShelfPage> {
                 16,
                 kGemiNekoHeaderHeight + 12,
                 16,
-                18,
+                16,
               ),
               sliver: SliverToBoxAdapter(
                 child: Column(
@@ -109,29 +156,53 @@ class _ShelfPageState extends ConsumerState<ShelfPage> {
                     ConstrainedBox(
                       constraints: const BoxConstraints(maxWidth: 480),
                       child: SpringSegments(
-                        labels: const ['在看', '已看', '历史', '离线'],
+                        labels: segmentLabels,
                         index: index,
-                        onChanged: (i) => setState(() {
-                          index = i;
-                          filter = 0;
-                        }),
+                        onChanged: (i) => setState(() => index = i),
                       ),
                     ),
-                    if (mixed) ...[
-                      const SizedBox(height: 10),
-                      Wrap(
-                        spacing: 6,
-                        runSpacing: 6,
+                    const SizedBox(height: 10),
+                    SingleChildScrollView(
+                      scrollDirection: Axis.horizontal,
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
                         children: [
-                          for (final entry in const ['全部', '影视', '漫画'].indexed)
-                            GemiFilterPill(
-                              label: entry.$2,
-                              selected: filter == entry.$1,
-                              onTap: () => setState(() => filter = entry.$1),
+                          for (final (
+                            int idx,
+                            String label,
+                            IconData? icon,
+                            int count,
+                          ) in <(int, String, IconData?, int)>[
+                            (0, '全部', null, allCount),
+                            (1, '影视', FLucideIcons.clapperboard, videoCount),
+                            (2, '漫画', FLucideIcons.bookOpen, mangaCount),
+                          ])
+                            Padding(
+                              padding: EdgeInsets.only(right: idx < 2 ? 6 : 0),
+                              child: GemiFilterPill(
+                                key: Key('shelf-filter-$idx'),
+                                label: label,
+                                selected: filter == idx,
+                                leading: icon == null
+                                    ? null
+                                    : Padding(
+                                        padding: const EdgeInsets.only(
+                                          right: 5,
+                                        ),
+                                        child: Icon(icon),
+                                      ),
+                                trailing: count > 0
+                                    ? Padding(
+                                        padding: const EdgeInsets.only(left: 5),
+                                        child: Text('$count'),
+                                      )
+                                    : null,
+                                onTap: () => setState(() => filter = idx),
+                              ),
                             ),
                         ],
                       ),
-                    ],
+                    ),
                   ],
                 ),
               ),
@@ -139,17 +210,11 @@ class _ShelfPageState extends ConsumerState<ShelfPage> {
             SliverPadding(
               padding: EdgeInsets.fromLTRB(16, 0, 16, wide ? 32 : 120),
               sliver: index == 3
-                  ? _offline(wide)
+                  ? _offline(wide, offlineTasks)
                   : index == 2
                   ? _history(wide, visibleHistory)
                   : visibleFavorites.isEmpty
-                  ? _empty(
-                      index == 0
-                          ? FLucideIcons.bookmark
-                          : FLucideIcons.circleCheck,
-                      index == 0 ? '还没有在看的影片' : '还没有已看完的影片',
-                      '在作品详情页点击收藏按钮即可加入片架追踪。',
-                    )
+                  ? _emptyFavorite()
                   : SliverLayoutBuilder(
                       builder: (_, constraints) {
                         final extent = constraints.crossAxisExtent;
@@ -186,16 +251,82 @@ class _ShelfPageState extends ConsumerState<ShelfPage> {
     );
   }
 
-  Widget _empty(IconData icon, String title, String subtitle) =>
-      SliverToBoxAdapter(
-        child: _EmptyShelfState(
-          icon: icon,
-          title: title,
-          subtitle: subtitle,
-          actionLabel: '去发现逛逛',
-          onAction: () => context.go('/discover'),
-        ),
-      );
+  Widget _emptyFavorite() {
+    final bool watching = index == 0;
+    final (
+      IconData icon,
+      String title,
+      String subtitle,
+      String action,
+      GemiNekoChannel? targetChannel,
+    ) = switch ((watching, filter)) {
+      (true, 2) => (
+        FLucideIcons.bookOpen,
+        '还没有在读的漫画',
+        '在漫画详情页点击收藏按钮即可加入追踪。',
+        '去发现漫画',
+        GemiNekoChannel.manga,
+      ),
+      (true, 1) => (
+        FLucideIcons.bookmark,
+        '还没有在追的影视',
+        '在影片详情页点击收藏按钮即可加入追踪。',
+        '去发现影视',
+        GemiNekoChannel.cinema,
+      ),
+      (true, _) => (
+        FLucideIcons.bookmark,
+        '还没有在追的作品',
+        '在影视或漫画详情页点击收藏按钮即可加入我的收藏。',
+        '去发现逛逛',
+        null,
+      ),
+      (false, 2) => (
+        FLucideIcons.circleCheck,
+        '还没有读完的漫画',
+        '可在在读列表中将漫画标为读完。',
+        '去发现漫画',
+        GemiNekoChannel.manga,
+      ),
+      (false, 1) => (
+        FLucideIcons.circleCheck,
+        '还没有看完的影视',
+        '可在在追列表中将影片标为看完。',
+        '去发现影视',
+        GemiNekoChannel.cinema,
+      ),
+      (false, _) => (
+        FLucideIcons.circleCheck,
+        '还没有看完的作品',
+        '可在作品卡片更多菜单中标为看完或读完。',
+        '去发现逛逛',
+        null,
+      ),
+    };
+    return _empty(
+      icon,
+      title,
+      subtitle,
+      actionLabel: action,
+      onAction: () => _goDiscover(targetChannel: targetChannel),
+    );
+  }
+
+  Widget _empty(
+    IconData icon,
+    String title,
+    String subtitle, {
+    String actionLabel = '去发现逛逛',
+    VoidCallback? onAction,
+  }) => SliverToBoxAdapter(
+    child: _EmptyShelfState(
+      icon: icon,
+      title: title,
+      subtitle: subtitle,
+      actionLabel: actionLabel,
+      onAction: onAction ?? () => _goDiscover(),
+    ),
+  );
 
   Widget _rows(bool wide, int count, IndexedWidgetBuilder builder) {
     if (!wide) {
@@ -219,10 +350,37 @@ class _ShelfPageState extends ConsumerState<ShelfPage> {
 
   Widget _history(bool wide, List<WatchProgressData> history) {
     if (history.isEmpty) {
+      final (
+        String title,
+        String subtitle,
+        String action,
+        GemiNekoChannel? targetChannel,
+      ) = switch (filter) {
+        2 => (
+          '还没有漫画阅读记录',
+          '阅读漫画后，章节与页码进度会自动保存在本机便于续读。',
+          '去发现漫画',
+          GemiNekoChannel.manga,
+        ),
+        1 => (
+          '还没有影视观看记录',
+          '观看影视或番剧后，播放进度会自动保存在本机便于续看。',
+          '去发现影视',
+          GemiNekoChannel.cinema,
+        ),
+        _ => (
+          '还没有观看或阅读记录',
+          '观看影视或阅读漫画后，进度会自动保存在本机便于续看。',
+          '去发现逛逛',
+          null,
+        ),
+      };
       return _empty(
         FLucideIcons.history,
-        '还没有观看记录',
-        '观看影视或阅读漫画后，进度会自动保存在本机便于续看。',
+        title,
+        subtitle,
+        actionLabel: action,
+        onAction: () => _goDiscover(targetChannel: targetChannel),
       );
     }
     return _rows(wide, history.length, (context, i) {
@@ -252,8 +410,24 @@ class _ShelfPageState extends ConsumerState<ShelfPage> {
     });
   }
 
-  Widget _offline(bool wide) {
-    final offlineTasks = ref.watch(offlineDownloadsProvider);
+  Widget _offline(bool wide, List<OfflineEpisodeTask> offlineTasks) {
+    if (filter == 2) {
+      final int completedCount = offlineTasks
+          .where((OfflineEpisodeTask t) => t.isCompleted)
+          .length;
+      final String subtitle = completedCount > 0
+          ? '当前有 $completedCount 个已缓存可播剧集（共 ${offlineTasks.length} 个离线任务），切回全部即可离线播放。'
+          : offlineTasks.isNotEmpty
+          ? '当前有 ${offlineTasks.length} 个进行中或暂停的影视缓存任务，切回全部即可管理。'
+          : '当前仅支持影视剧集离线缓存，漫画本地离线包将在后续版本支持。';
+      return _empty(
+        FLucideIcons.bookOpen,
+        '漫画离线缓存规划中',
+        subtitle,
+        actionLabel: '查看全部离线缓存',
+        onAction: () => setState(() => filter = 0),
+      );
+    }
     final offlineController = ref.read(offlineDownloadsProvider.notifier);
     if (offlineTasks.isEmpty) {
       return _empty(
@@ -436,7 +610,9 @@ class _FavoritePoster extends ConsumerWidget {
     final manga = f.channel == 'manga';
     final watching = f.status == 'WATCHING';
     final actions = {
-      _FavoriteAction.changeStatus: watching ? '标为已看' : '移回在看',
+      _FavoriteAction.changeStatus: manga
+          ? (watching ? '标为读完' : '移回在读')
+          : (watching ? '标为看完' : '移回在追'),
       _FavoriteAction.remove: '取消收藏',
     };
     void apply(_FavoriteAction action) {
@@ -536,7 +712,10 @@ class _FavoritePoster extends ConsumerWidget {
                   bottom: 8,
                   child: Align(
                     alignment: Alignment.bottomLeft,
-                    child: GemiMediaBadge(h?.episode(manga) ?? '漫画'),
+                    child: GemiMediaBadge(
+                      h?.episode(manga) ?? '漫画',
+                      icon: manga ? FLucideIcons.bookOpen : null,
+                    ),
                   ),
                 ),
               if (h != null)

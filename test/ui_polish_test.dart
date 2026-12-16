@@ -10,6 +10,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:forui/forui.dart';
 import 'package:gemineko_app/app/app_shell.dart';
 import 'package:gemineko_app/app/app_state.dart';
+import 'package:gemineko_app/app/offline_state.dart';
 import 'package:gemineko_app/app/theme.dart';
 import 'package:gemineko_app/core/anime4k_preset.dart';
 import 'package:gemineko_app/core/manga_reading_mode.dart';
@@ -31,6 +32,7 @@ import 'package:gemineko_app/shared/widgets/detail_components.dart';
 import 'package:gemineko_app/shared/widgets/expressive_buttons.dart';
 import 'package:gemineko_app/shared/widgets/floating_glass_dock.dart';
 import 'package:gemineko_app/shared/widgets/gemi_surfaces.dart';
+import 'package:gemineko_app/shared/widgets/proxied_image.dart';
 import 'package:gemineko_app/shared/widgets/theme_wave_overlay.dart';
 import 'package:gemineko_app/shared/widgets/wavy_progress_bar.dart';
 import 'package:go_router/go_router.dart';
@@ -163,7 +165,7 @@ void main() {
         find.descendant(of: panel, matching: find.text('样例站7')),
       );
       expect(panel, findsNothing);
-      expect(find.text('片库索引'), findsOneWidget);
+      expect(find.text('资源索引'), findsOneWidget);
       expect(find.text('样例站7'), findsOneWidget);
     });
 
@@ -347,11 +349,35 @@ void main() {
       await tester.pumpWidget(const SizedBox.shrink());
     });
 
-    testWidgets('频道随动从影视银幕红切至番剧海盐青，匹配漫画源直达发现胶片琥', (tester) async {
+    testWidgets('频道随动从影视银幕红切至番剧海盐青与漫画胶片琥，影视频道搜索匹配第二个漫画源直达索引并保留选择', (tester) async {
       final container = await launchPage(tester, size: desktop);
+      final ParsedSourceSite secondManga = SubscriptionParser.parseRaw(
+        jsonEncode({
+          'type': 'manga',
+          'mode': 'api',
+          'name': '二次元漫库',
+          'baseURL': 'https://comic2.example.test',
+          'searchURL': '/search?q=@keyword',
+          'rankURL': '/rank',
+          'searchList': 'list',
+          'searchTitle': 'name',
+          'searchUrl': 'id',
+          'searchAuthor': 'author',
+          'detailURL': '/comic/{id}',
+          'detailTitle': 'name',
+          'chaptersURL': '/comic/{id}/chapters',
+          'chapterList': 'list',
+          'chapterTitle': 'name',
+          'chapterUrl': 'id',
+          'pagesURL': '/comic/{mangaId}/{chapterId}',
+          'pageList': 'pages',
+          'pageImage': 'url',
+        }),
+      ).sites.single;
       container.read(importedSourcesProvider.notifier).importSites([
         site,
         _mangaSite(),
+        secondManga,
       ]);
       container
           .read(themeConfigProvider.notifier)
@@ -362,20 +388,48 @@ void main() {
       expect(accent(), const Color(0xfff43f5e));
       await tap(tester, find.text('番剧'));
       expect(accent(), const Color(0xff38bdf8));
-      await tap(tester, find.text('片架'));
+      await tap(tester, find.text('漫画'));
+      expect(accent(), const Color(0xfff59e0b));
+      // 显式切回影视频道后，从收藏页通过全局搜索直达「第二个漫画源」，确保真实消费 extra 而非依赖默认首源/频道
+      await tap(tester, find.text('影视'));
+      expect(container.read(activeChannelProvider), GemiNekoChannel.cinema);
+      await tap(tester, find.text('收藏'));
       await tap(tester, find.byTooltip('搜索'));
-      await tester.enterText(find.byType(TextField), '绘本馆');
+      await tester.enterText(find.byType(TextField), '二次元漫库');
       await tester.pump();
       await tap(
         tester,
         find.descendant(
           of: find.byKey(const Key('search-results')),
-          matching: find.text('绘本馆'),
+          matching: find.text('二次元漫库'),
         ),
       );
-      expect(container.read(activeChannelProvider), GemiNekoChannel.manga);
-      expect(find.byType(SpringChannelSwitcher), findsOneWidget);
-      expect(accent(), const Color(0xfff59e0b));
+      expect(find.text('资源索引'), findsOneWidget);
+      expect(
+        tester
+            .widget<GemiFilterPill>(
+              find.byKey(const Key('browse-domain-manga')),
+            )
+            .selected,
+        isTrue,
+      );
+      expect(
+        find.descendant(
+          of: find.byKey(const Key('browse-source-trigger')),
+          matching: find.text('二次元漫库'),
+        ),
+        findsOneWidget,
+      );
+      // 切到影视域再切回漫画域，仍稳定记住已消费的目标漫画源
+      await tap(tester, find.byKey(const Key('browse-domain-video')));
+      await tap(tester, find.byKey(const Key('browse-domain-manga')));
+      expect(
+        find.descendant(
+          of: find.byKey(const Key('browse-source-trigger')),
+          matching: find.text('二次元漫库'),
+        ),
+        findsOneWidget,
+      );
     });
   });
 
@@ -635,7 +689,7 @@ void main() {
       expect(hosts, unorderedEquals(['a.example.test', 'b.example.test']));
       expect(find.text('2 / 2 源'), findsOneWidget);
       await tap(tester, find.byTooltip('关闭搜索'));
-      await tap(tester, find.text('片架'));
+      await tap(tester, find.text('收藏'));
       expect(hosts, hasLength(2));
     });
 
@@ -928,7 +982,7 @@ void main() {
       ]);
       c.invalidate(localDataProvider);
       await tester.pumpAndSettle();
-      await tap(tester, find.text('片库'));
+      await tap(tester, find.text('索引'));
       expect(find.byType(FilterChip), findsNothing);
       expect(find.byType(ChoiceChip), findsNothing);
       expect(find.text('70ms'), findsOneWidget);
@@ -1023,7 +1077,7 @@ void main() {
       );
       c.invalidate(localDataProvider);
       await tester.pumpAndSettle();
-      await tap(tester, find.text('片架'));
+      await tap(tester, find.text('收藏'));
       expect(find.byType(ChoiceChip), findsNothing);
       expect(find.byType(MediaPosterCard), findsNWidgets(2));
       await tap(tester, find.widgetWithText(GemiFilterPill, '漫画'));
@@ -1044,7 +1098,7 @@ void main() {
         await db.upsertWatchProgress(row.toCompanion(false));
         c.invalidate(localDataProvider);
         await tester.pumpAndSettle();
-        await tap(tester, find.text('片架'));
+        await tap(tester, find.text('收藏'));
         expect(find.text('导出备份'), findsNothing);
         expect(find.text('导入备份'), findsNothing);
         expect(find.byType(MediaPosterCard), findsOneWidget);
@@ -1063,14 +1117,14 @@ void main() {
           .21,
         );
         await tap(tester, find.byTooltip('更多操作'));
-        await tap(tester, find.text('标为已看'));
+        await tap(tester, find.text('标为看完'));
         expect(find.text('星河'), findsNothing);
-        await tap(tester, find.text('已看'));
+        await tap(tester, find.text('看完'));
         expect(find.text('第2集'), findsNothing);
         await tester.longPress(find.byType(MediaPosterCard));
         await tester.pumpAndSettle();
-        await tap(tester, find.text('移回在看'));
-        await tap(tester, find.text('在看'));
+        await tap(tester, find.text('移回在追'));
+        await tap(tester, find.text('在追'));
         await tap(tester, find.byTooltip('更多操作'));
         await tap(tester, find.text('取消收藏'));
         expect(await db.loadFavorites(), isEmpty);
@@ -1083,7 +1137,7 @@ void main() {
           expect(columns(), 2);
           await tap(tester, find.byTooltip('删除记录'));
         }
-        expect(find.text('还没有观看记录'), findsOneWidget);
+        expect(find.text('还没有观看或阅读记录'), findsOneWidget);
         expect(await db.loadWatchHistory(), isEmpty);
         expect(tester.takeException(), isNull);
       });
@@ -1648,15 +1702,16 @@ void main() {
       await tester.pumpAndSettle();
 
       // 1. 验证片架历史中已删源的漫画仍按页码展示，而非显示为 0:00 播放时间
-      await tester.tap(find.text('片架'));
+      await tester.tap(find.text('收藏'));
       await tester.pumpAndSettle();
       await tester.tap(find.text('历史'));
       await tester.pumpAndSettle();
-      expect(find.textContaining('第3话 · 第 8 / 24 页'), findsOneWidget);
+      expect(find.text('第3话'), findsOneWidget);
+      expect(find.textContaining('第 8 / 24 页'), findsOneWidget);
 
       // 2. 切到片库验证跨页去重与空增量自动分页熔断
       pageCalls = 0;
-      await tester.tap(find.text('片库'));
+      await tester.tap(find.text('索引'));
       await tester.pumpAndSettle();
       expect(pageCalls, 1);
 
@@ -1945,7 +2000,7 @@ void main() {
       );
       await tester.pumpAndSettle();
       expect(find.textContaining('已停用，请在设置中启用'), findsOneWidget);
-      expect(find.text('片库索引'), findsNothing);
+      expect(find.text('资源索引'), findsNothing);
       await tester.tap(
         find.widgetWithText(TextButton, '设置').last,
       );
@@ -2579,7 +2634,7 @@ void main() {
             .read(themeConfigProvider.notifier)
             .setSurfaceMode(GemiNekoSurfaceMode.magazineLight);
         await tester.pumpAndSettle();
-        await tap(tester, find.text('片架'));
+        await tap(tester, find.text('收藏'));
         expect(find.byType(ChoiceChip), findsNothing);
         expect(
           find.descendant(
@@ -2609,7 +2664,7 @@ void main() {
             .read(themeConfigProvider.notifier)
             .selectCustomColor(const Color(0xFFFFFFFF));
         await tester.pumpAndSettle();
-        await tap(tester, find.text('片库'));
+        await tap(tester, find.text('索引'));
         expect(find.byType(ChoiceChip), findsNothing);
         expect(find.byType(FilterChip), findsNothing);
         final Finder trigger = find.byKey(const Key('browse-source-trigger'));
@@ -2752,7 +2807,7 @@ void main() {
 
         // 4. 漫画详情页验证真实 2.5px 高度章节进度丝线，以及零进度不绘制满条
         await tap(tester, find.byTooltip('返回'));
-        await tap(tester, find.text('片架'));
+        await tap(tester, find.text('收藏'));
         await tap(tester, find.text('分镜1'));
         await tester.drag(
           find.byType(CustomScrollView).last,
@@ -3331,6 +3386,808 @@ void main() {
           (cornerBadge.decoration as BoxDecoration).color,
           const Color(0xFF000000),
         );
+        expect(tester.takeException(), isNull);
+      },
+    );
+  });
+
+  group('索引与收藏漫画全面适配', () {
+    ParsedSourceSite makeMangaSite({
+      required String name,
+      required String host,
+      String rankUrl = '/rank',
+    }) => SubscriptionParser.parseRaw(
+      jsonEncode({
+        'type': 'manga',
+        'mode': 'api',
+        'name': name,
+        'baseURL': 'https://$host',
+        'searchURL': '/search?q=@keyword',
+        'rankURL': rankUrl,
+        'searchList': 'list',
+        'searchTitle': 'name',
+        'searchUrl': 'id',
+        'searchAuthor': 'author',
+        'detailURL': '/comic/{id}',
+        'detailTitle': 'name',
+        'chaptersURL': '/comic/{id}/chapters',
+        'chapterList': 'list',
+        'chapterTitle': 'name',
+        'chapterUrl': 'id',
+        'pagesURL': '/comic/{mangaId}/{chapterId}',
+        'pageList': 'pages',
+        'pageImage': 'url',
+      }),
+    ).sites.single;
+
+    testWidgets(
+      '索引页仅导入漫画源时自动进入漫画域，支持单源榜加载、下拉刷新、纯搜索源一键搜漫与选源抽屉延迟排序',
+      (tester) async {
+        int rankCalls = 0;
+        final c = await launchPage(
+          tester,
+          size: const Size(390, 844),
+          catalog: (RequestOptions r) {
+            if (r.uri.host == 'rank.comic.example.test' &&
+                r.uri.path == '/rank') {
+              rankCalls++;
+              return jsonBody({
+                'list': [
+                  {
+                    'id': 'm1',
+                    'name': '第$rankCalls轮连载',
+                    'author': '小林',
+                  },
+                  {'id': 'm2', 'name': '夜空手账', 'author': '南风'},
+                ],
+              });
+            }
+            return jsonBody({'list': []});
+          },
+        );
+        final ParsedSourceSite rankSource = makeMangaSite(
+          name: '榜单一号',
+          host: 'rank.comic.example.test',
+          rankUrl: '/rank',
+        );
+        final ParsedSourceSite searchOnlySource = makeMangaSite(
+          name: '纯搜漫画站',
+          host: 'search.comic.example.test',
+          rankUrl: '',
+        );
+        final AppDatabase db = c.read(appDatabaseProvider);
+        await db.replaceAllSources([
+          ManagedSource(
+            site: rankSource,
+            lastStatus: 'OK',
+            lastLatencyMs: 68,
+          ).toRow(0).toCompanion(false),
+          ManagedSource(
+            site: searchOnlySource,
+            lastStatus: 'OK',
+            lastLatencyMs: 22,
+          ).toRow(1).toCompanion(false),
+        ]);
+        c.invalidate(localDataProvider);
+        await tester.pumpAndSettle();
+
+        // 零影视源 -> 切至索引自动停在漫画域并直接展示单源榜单
+        await tap(tester, find.text('索引'));
+        expect(find.text('资源索引'), findsOneWidget);
+        expect(
+          tester
+              .widget<GemiFilterPill>(
+                find.byKey(const Key('browse-domain-manga')),
+              )
+              .selected,
+          isTrue,
+        );
+        expect(rankCalls, 1);
+        expect(find.text('第1轮连载'), findsOneWidget);
+        expect(find.text('小林'), findsOneWidget);
+
+        // 下拉刷新重新拉取当前漫画源榜单
+        await tester.drag(find.byType(CustomScrollView), const Offset(0, 380));
+        await tester.pumpAndSettle();
+        expect(rankCalls, 2);
+        expect(find.text('第2轮连载'), findsOneWidget);
+
+        // 选源抽屉按测活延迟升序排列，且当前源 selectedColor 对比度 ≥ 4.5:1
+        await tap(tester, find.byKey(const Key('browse-source-trigger')));
+        expect(
+          tester.widget<ListTile>(find.byType(ListTile).first).title,
+          isA<Text>().having((t) => t.data, '最快可用漫画源', '纯搜漫画站'),
+        );
+        final ListTile activeTile = tester.widget<ListTile>(
+          find.byWidgetPredicate((Widget w) => w is ListTile && w.selected),
+        );
+        final GemiNekoSemanticColors gemi = Theme.of(
+          tester.element(find.byType(ListTile).first),
+        ).extension<GemiNekoSemanticColors>()!;
+        expect(
+          GemiNekoTheme.contrastRatio(
+            activeTile.selectedColor!,
+            gemi.elevatedSurface,
+          ),
+          greaterThanOrEqualTo(4.5),
+        );
+
+        // 切换至纯搜索漫画源 -> 展示清晰引导与一键搜漫按钮
+        await tap(tester, find.widgetWithText(ListTile, '纯搜漫画站'));
+        expect(find.text('纯搜漫画站 仅支持按关键词搜索'), findsOneWidget);
+        await tap(tester, find.text('搜索漫画'));
+        expect(find.text('搜索漫画名称或匹配漫画源'), findsOneWidget);
+        await tap(tester, find.byTooltip('关闭搜索'));
+
+        // 切至影视番剧域显示空态及「浏览漫画索引」一键返回，并保留先前选中的纯搜漫画站
+        await tap(tester, find.byKey(const Key('browse-domain-video')));
+        expect(find.text('尚未导入外部片源'), findsOneWidget);
+        await tap(tester, find.text('浏览漫画索引'));
+        expect(
+          tester
+              .widget<GemiFilterPill>(
+                find.byKey(const Key('browse-domain-manga')),
+              )
+              .selected,
+          isTrue,
+        );
+        expect(find.text('纯搜漫画站 仅支持按关键词搜索'), findsOneWidget);
+        expect(tester.takeException(), isNull);
+      },
+    );
+
+    testWidgets(
+      '索引页影视与漫画双域各自记忆选中源，Kazumi 一键搜番，漫画榜单异常可重试恢复',
+      (tester) async {
+        int mangaRankAttempt = 0;
+        final c = await launchPage(
+          tester,
+          size: const Size(1280, 800),
+          catalog: (RequestOptions r) {
+            if (r.uri.host == 'flaky.comic.example.test' &&
+                r.uri.path == '/rank') {
+              mangaRankAttempt++;
+              if (mangaRankAttempt == 1) {
+                return ResponseBody.fromString('upstream error', 500);
+              }
+              return jsonBody({
+                'list': [
+                  {'id': 'ok1', 'name': '重试恢复漫画', 'author': '雪城'},
+                ],
+              });
+            }
+            return jsonBody({
+              'class': [
+                {'type_id': 1, 'type_name': '电影'},
+              ],
+              'page': 1,
+              'pagecount': 1,
+              'list': [
+                {'vod_id': 'v1', 'vod_name': '普通影视'},
+              ],
+            });
+          },
+        );
+        final ParsedSourceSite kazumiSite = SubscriptionParser.parseRaw(
+          jsonEncode({
+            'name': '番剧规则源',
+            'baseURL': 'https://anime.example.test',
+            'searchURL': 'https://anime.example.test/search?q=@keyword',
+            'searchList': '//li',
+            'searchName': './/a/text()',
+            'searchResult': './/a/@href',
+            'chapterRoads': '//ul',
+            'chapterResult': './/a',
+          }),
+        ).sites.single;
+        final ParsedSourceSite flakyManga = makeMangaSite(
+          name: '波动漫画站',
+          host: 'flaky.comic.example.test',
+        );
+        c.read(importedSourcesProvider.notifier).importSites([
+          site,
+          kazumiSite,
+          flakyManga,
+        ]);
+        await tester.pumpAndSettle();
+
+        await tap(tester, find.text('索引'));
+        await tap(tester, find.widgetWithText(GemiFilterPill, '番剧规则源'));
+        expect(find.textContaining('该源为 Kazumi 规则源'), findsOneWidget);
+        await tap(tester, find.text('去搜索番剧'));
+        expect(find.text('搜片或匹配片源标识'), findsOneWidget);
+        await tap(tester, find.byTooltip('关闭搜索'));
+
+        // 切至漫画域：首次 500 展示错误恢复，点重试成功出图
+        await tap(tester, find.byKey(const Key('browse-domain-manga')));
+        expect(find.textContaining('漫画列表加载失败'), findsOneWidget);
+        expect(find.text('切换漫画源'), findsOneWidget);
+        await tap(tester, find.text('重试'));
+        expect(find.text('重试恢复漫画'), findsOneWidget);
+
+        // 切回影视番剧域依然记住先前选中的 Kazumi 番剧规则源
+        await tap(tester, find.byKey(const Key('browse-domain-video')));
+        expect(find.textContaining('该源为 Kazumi 规则源'), findsOneWidget);
+        expect(tester.takeException(), isNull);
+      },
+    );
+
+    testWidgets(
+      '收藏页持久化媒体筛选与动态标签、漫画读完菜单、历史微标及离线漫画规划引导（360x640 @ 1.3x 与 1280x800 OLED）',
+      (tester) async {
+        tester.platformDispatcher.textScaleFactorTestValue = 1.3;
+        addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+        final c = await launchPage(tester, size: const Size(360, 640));
+        final ParsedSourceSite manga = makeMangaSite(
+          name: '收藏测试漫画站',
+          host: 'shelf.comic.example.test',
+        );
+        c.read(importedSourcesProvider.notifier).importSites([site, manga]);
+        final AppDatabase db = c.read(appDatabaseProvider);
+        await db.flush();
+        final String mangaKey = '${manga.sourceKey}:m9';
+        await db.upsertFavorite(fav.toCompanion(false));
+        await db.upsertFavorite(
+          fav
+              .copyWith(
+                channel: 'manga',
+                sourceKey: manga.sourceKey,
+                vodId: 'm9',
+                itemKey: mangaKey,
+                title: '长夜漫画',
+              )
+              .toCompanion(false),
+        );
+        await db.upsertWatchProgress(row.toCompanion(false));
+        await db.upsertWatchProgress(
+          row
+              .copyWith(
+                sourceKey: manga.sourceKey,
+                vodId: 'm9',
+                itemKey: mangaKey,
+                title: '长夜漫画',
+                episodeLabel: '第8话',
+                episodeOrdinal: 8,
+                positionMs: 14,
+                durationMs: 40,
+              )
+              .toCompanion(false),
+        );
+        c.invalidate(localDataProvider);
+        await tester.pumpAndSettle();
+
+        await tap(tester, find.text('收藏'));
+        expect(find.text('我的收藏'), findsOneWidget);
+        expect(find.text('在追'), findsOneWidget);
+        expect(find.text('看完'), findsOneWidget);
+        expect(find.byKey(const Key('shelf-filter-0')), findsOneWidget);
+        expect(find.byKey(const Key('shelf-filter-1')), findsOneWidget);
+        expect(find.byKey(const Key('shelf-filter-2')), findsOneWidget);
+        // 实时分段计数展示
+        expect(
+          find.descendant(
+            of: find.byKey(const Key('shelf-filter-0')),
+            matching: find.text('2'),
+          ),
+          findsOneWidget,
+        );
+
+        // 选「漫画」后分段动态变为「在读 / 读完」，且切至「历史」不重置筛选
+        await tap(tester, find.byKey(const Key('shelf-filter-2')));
+        expect(find.text('在读'), findsOneWidget);
+        expect(find.text('读完'), findsOneWidget);
+        expect(find.text('长夜漫画'), findsOneWidget);
+        expect(find.text('星河'), findsNothing);
+
+        await tap(tester, find.text('历史'));
+        expect(
+          tester
+              .widget<GemiFilterPill>(find.byKey(const Key('shelf-filter-2')))
+              .selected,
+          isTrue,
+        );
+        expect(find.text('长夜漫画'), findsOneWidget);
+        expect(find.text('星河'), findsNothing);
+        expect(
+          find.descendant(
+            of: find.byType(ResumeTile),
+            matching: find.text('漫画'),
+          ),
+          findsOneWidget,
+        );
+
+        // 切至「影视」历史，展示影视历史与「影视」微标
+        await tap(tester, find.byKey(const Key('shelf-filter-1')));
+        expect(find.text('星河'), findsOneWidget);
+        expect(find.text('长夜漫画'), findsNothing);
+        expect(
+          find.descendant(
+            of: find.byType(ResumeTile),
+            matching: find.text('影视'),
+          ),
+          findsOneWidget,
+        );
+
+        // 切回「漫画」+「在读」验证漫画专属「标为读完 / 移回在读」动作
+        await tap(tester, find.byKey(const Key('shelf-filter-2')));
+        await tap(tester, find.text('在读'));
+        await tap(tester, find.byTooltip('更多操作'));
+        expect(find.text('标为读完'), findsOneWidget);
+        await tap(tester, find.text('标为读完'));
+        await tap(tester, find.text('读完'));
+        expect(find.text('长夜漫画'), findsOneWidget);
+        await tester.longPress(find.byType(MediaPosterCard));
+        await tester.pumpAndSettle();
+        expect(find.text('移回在读'), findsOneWidget);
+        await tap(tester, find.text('移回在读'));
+
+        // 「漫画」筛选下点「离线」展示规划提示与一键切回全部按钮
+        await tap(tester, find.text('离线'));
+        expect(find.text('漫画离线缓存规划中'), findsOneWidget);
+        await tap(tester, find.text('查看全部离线缓存'));
+        expect(
+          tester
+              .widget<GemiFilterPill>(find.byKey(const Key('shelf-filter-0')))
+              .selected,
+          isTrue,
+        );
+        expect(find.text('在追'), findsOneWidget);
+
+        // 1280x800 + OLED 模式零溢出且零启用模糊、零渐变且画布严格 #000000
+        tester.view.physicalSize = const Size(1280, 800);
+        tester.platformDispatcher.textScaleFactorTestValue = 1.0;
+        c
+            .read(themeConfigProvider.notifier)
+            .setSurfaceMode(GemiNekoSurfaceMode.oledBlack);
+        await tester.pumpAndSettle();
+        await tap(tester, find.text('历史'));
+        expect(find.byType(ResumeTile), findsNWidgets(2));
+        expect(
+          find.byWidgetPredicate(
+            (Widget w) => w is BackdropFilter && w.enabled,
+          ),
+          findsNothing,
+        );
+        expect(
+          Theme.of(
+            tester.element(find.byType(ResumeTile).first),
+          ).extension<GemiNekoSemanticColors>()!.canvas,
+          const Color(0xFF000000),
+        );
+        expect(tester.takeException(), isNull);
+      },
+    );
+
+    testWidgets(
+      '审查回归 P0/P2：漫画收藏与历史封面仅发送 imageHeaders 不泄露接口认证头，且 DioNetworkImage 哈希一致',
+      (tester) async {
+        final Dio dummyDio = Dio();
+        final DioNetworkImage imgA = DioNetworkImage(
+          'https://cdn.example.test/cover.png',
+          dio: dummyDio,
+          proxyKey: 'k',
+          headers: const <String, String>{
+            'User-Agent': 'GemiNekoTest',
+            'Referer': 'https://comic.example.test/',
+          },
+        );
+        final DioNetworkImage imgB = DioNetworkImage(
+          'https://cdn.example.test/cover.png',
+          dio: dummyDio,
+          proxyKey: 'k',
+          headers: const <String, String>{
+            'Referer': 'https://comic.example.test/',
+            'User-Agent': 'GemiNekoTest',
+          },
+        );
+        expect(imgA, equals(imgB));
+        expect(imgA.hashCode, equals(imgB.hashCode));
+
+        final List<Map<String, dynamic>> coverRequests =
+            <Map<String, dynamic>>[];
+        final c = await launchPage(
+          tester,
+          size: const Size(390, 844),
+          catalog: (RequestOptions r) {
+            if (r.uri.host == 'cdn.other.example.test') {
+              coverRequests.add(Map<String, dynamic>.from(r.headers));
+              return ResponseBody.fromBytes(
+                png1x1,
+                200,
+                headers: {
+                  Headers.contentTypeHeader: ['image/png'],
+                  Headers.contentLengthHeader: ['${png1x1.length}'],
+                },
+              );
+            }
+            return jsonBody({'list': []});
+          },
+        );
+        final ParsedSourceSite authManga = SubscriptionParser.parseRaw(
+          jsonEncode({
+            'type': 'manga',
+            'mode': 'api',
+            'name': '带认证漫画站',
+            'baseURL': 'https://api.comic.example.test',
+            'searchURL': '/search?q=@keyword',
+            'rankURL': '/rank',
+            'userAgent': 'MangaUA/1.0',
+            'referer': 'https://api.comic.example.test/',
+            'headers': {
+              'Authorization': 'Bearer secret-token',
+              'Accept': 'application/json',
+              'X-Api-Key': 'private-key',
+            },
+            'searchList': 'list',
+            'searchTitle': 'name',
+            'searchUrl': 'id',
+            'detailURL': '/comic/{id}',
+            'detailTitle': 'name',
+            'chaptersURL': '/comic/{id}/chapters',
+            'chapterList': 'list',
+            'chapterTitle': 'name',
+            'chapterUrl': 'id',
+            'pagesURL': '/comic/{mangaId}/{chapterId}',
+            'pageList': 'pages',
+            'pageImage': 'url',
+          }),
+        ).sites.single;
+        c.read(importedSourcesProvider.notifier).importSites([authManga]);
+        final AppDatabase db = c.read(appDatabaseProvider);
+        await db.flush();
+        final String key = '${authManga.sourceKey}:m77';
+        await db.upsertFavorite(
+          fav
+              .copyWith(
+                channel: 'manga',
+                sourceKey: authManga.sourceKey,
+                vodId: 'm77',
+                itemKey: key,
+                title: '密钥隔离漫画',
+                coverUrl: 'https://cdn.other.example.test/m77.png',
+              )
+              .toCompanion(false),
+        );
+        c.invalidate(localDataProvider);
+        await tester.pumpAndSettle();
+
+        await tap(tester, find.text('收藏'));
+        expect(coverRequests, isNotEmpty);
+        for (final Map<String, dynamic> hdr in coverRequests) {
+          expect(hdr['User-Agent'], 'MangaUA/1.0');
+          expect(hdr['Referer'], 'https://api.comic.example.test/');
+          expect(hdr.containsKey('Authorization'), isFalse);
+          expect(hdr.containsKey('Accept'), isFalse);
+          expect(hdr.containsKey('X-Api-Key'), isFalse);
+        }
+        expect(tester.takeException(), isNull);
+      },
+    );
+
+    testWidgets(
+      '审查回归 P1：已有漫画榜单下拉刷新失败置顶可见、停用与不存在源直达不静默替换、自动选域对称与代理变更热重载',
+      (tester) async {
+        int rankCalls = 0;
+        bool failNextRank = false;
+        int proxyRankCalls = 0;
+        final c = await launchPage(
+          tester,
+          size: const Size(390, 844),
+          metadata: (RequestOptions r) {
+            if (r.uri.host == 'proxy.comic.example.test' &&
+                r.uri.path == '/rank') {
+              proxyRankCalls++;
+              return jsonBody({
+                'list': [
+                  {
+                    'id': 'p$proxyRankCalls',
+                    'name': '代理榜单第$proxyRankCalls次',
+                    'author': '代理作者',
+                  },
+                ],
+              });
+            }
+            return jsonBody({'list': []});
+          },
+          catalog: (RequestOptions r) {
+            if (r.uri.host == 'toperr.comic.example.test' &&
+                r.uri.path == '/rank') {
+              rankCalls++;
+              if (failNextRank) {
+                return ResponseBody.fromString('bad gateway', 502);
+              }
+              return jsonBody({
+                'list': [
+                  for (int i = 1; i <= 6; i++)
+                    {'id': 'c$i', 'name': '常驻连载$i', 'author': '画师$i'},
+                ],
+              });
+            }
+            return jsonBody({
+              'class': [
+                {'type_id': 1, 'type_name': '电影'},
+              ],
+              'page': 1,
+              'pagecount': 1,
+              'list': [
+                {'vod_id': 'v1', 'vod_name': '可用影视'},
+              ],
+            });
+          },
+        );
+        final ParsedSourceSite disabledManga = makeMangaSite(
+          name: '停用漫画站',
+          host: 'disabled.comic.example.test',
+        );
+        final ParsedSourceSite topErrManga = makeMangaSite(
+          name: '置顶报错漫画站',
+          host: 'toperr.comic.example.test',
+        );
+        final ParsedSourceSite proxyManga = SubscriptionParser.parseRaw(
+          jsonEncode({
+            'type': 'manga',
+            'mode': 'api',
+            'name': '代理漫画站',
+            'baseURL': 'https://proxy.comic.example.test',
+            'searchURL': '/search?q=@keyword',
+            'rankURL': '/rank',
+            'useProxy': true,
+            'searchList': 'list',
+            'searchTitle': 'name',
+            'searchUrl': 'id',
+            'searchAuthor': 'author',
+            'detailURL': '/comic/{id}',
+            'detailTitle': 'name',
+            'chaptersURL': '/comic/{id}/chapters',
+            'chapterList': 'list',
+            'chapterTitle': 'name',
+            'chapterUrl': 'id',
+            'pagesURL': '/comic/{mangaId}/{chapterId}',
+            'pageList': 'pages',
+            'pageImage': 'url',
+          }),
+        ).sites.single;
+
+        // 1. 漫画频道 + 漫画源全停用 + 影视源可用 -> 进入索引自动对称落到影视番剧域，而非停用空态
+        final AppDatabase db = c.read(appDatabaseProvider);
+        await db.replaceAllSources([
+          ManagedSource(site: site, enabled: true).toRow(0).toCompanion(false),
+          ManagedSource(
+            site: disabledManga,
+            enabled: false,
+          ).toRow(1).toCompanion(false),
+        ]);
+        c.invalidate(localDataProvider);
+        c
+            .read(activeChannelProvider.notifier)
+            .setChannel(GemiNekoChannel.manga);
+        await tester.pumpAndSettle();
+
+        await tap(tester, find.text('索引'));
+        expect(
+          tester
+              .widget<GemiFilterPill>(
+                find.byKey(const Key('browse-domain-video')),
+              )
+              .selected,
+          isTrue,
+        );
+        expect(find.text('可用影视'), findsOneWidget);
+
+        // 2. 路由直接指向停用源 / 不存在源 -> 展示明确提示卡片，绝不静默替换到其他源
+        final GoRouter router = GoRouter.of(tester.element(find.text('索引')));
+        router.go('/browse', extra: disabledManga.sourceKey);
+        await tester.pumpAndSettle();
+        expect(find.text('停用漫画站 已停用'), findsOneWidget);
+        expect(find.text('可用影视'), findsNothing);
+
+        router.go('/browse', extra: 'non-existent-source');
+        await tester.pumpAndSettle();
+        expect(find.text('未找到目标源'), findsOneWidget);
+
+        // 3. 已有长榜单下拉刷新失败时，错误与重试位于旧榜单上方且不丢失旧内容
+        c
+            .read(activeChannelProvider.notifier)
+            .setChannel(GemiNekoChannel.cinema);
+        await db.replaceAllSources([
+          ManagedSource(site: site, enabled: true).toRow(0).toCompanion(false),
+          ManagedSource(
+            site: topErrManga,
+            enabled: true,
+          ).toRow(1).toCompanion(false),
+          ManagedSource(
+            site: proxyManga,
+            enabled: true,
+          ).toRow(2).toCompanion(false),
+        ]);
+        c.invalidate(localDataProvider);
+        await tester.pumpAndSettle();
+        rankCalls = 0;
+        router.go('/browse', extra: topErrManga.sourceKey);
+        await tester.pumpAndSettle();
+        expect(rankCalls, 1);
+        expect(find.text('常驻连载1'), findsOneWidget);
+
+        failNextRank = true;
+        await tester.drag(find.byType(CustomScrollView), const Offset(0, 380));
+        await tester.pumpAndSettle();
+        expect(rankCalls, 2);
+        final Finder refreshErr = find.textContaining('漫画列表刷新失败');
+        expect(refreshErr, findsOneWidget);
+        expect(find.text('常驻连载1'), findsOneWidget);
+        expect(
+          tester.getTopLeft(refreshErr).dy,
+          lessThan(tester.getTopLeft(find.text('常驻连载1')).dy),
+        );
+        failNextRank = false;
+        await tap(tester, find.text('重试'));
+        expect(find.textContaining('漫画列表刷新失败'), findsNothing);
+        expect(rankCalls, 3);
+
+        // 4. useProxy 漫画源变更代理配置时主动重载排行榜
+        await tap(tester, find.widgetWithText(GemiFilterPill, '代理漫画站'));
+        expect(proxyRankCalls, 1);
+        expect(find.text('代理榜单第1次'), findsOneWidget);
+        c
+            .read(playerPrefsProvider.notifier)
+            .setMetadataProxyUrl('http://127.0.0.1:7890');
+        c.read(playerPrefsProvider.notifier).toggleProxySplit(true);
+        await tester.pumpAndSettle();
+        expect(proxyRankCalls, 2);
+        expect(find.text('代理榜单第2次'), findsOneWidget);
+        expect(tester.takeException(), isNull);
+      },
+    );
+
+    testWidgets(
+      '审查回归 P1/P2：银幕红胶囊交互对比度 ≥ 4.5:1、空态跳目标频道、离线提示区分可播数及删除源历史精确判定',
+      (tester) async {
+        final c = await launchPage(tester, size: const Size(390, 844));
+        // 深色 + 银幕红主题：验证选中态 GemiFilterPill 焦点无底罩且悬停合成对比度 ≥ 4.5:1
+        c.read(themeConfigProvider.notifier).selectPreset('crimson');
+        await tester.pumpAndSettle();
+
+        final AppDatabase db = c.read(appDatabaseProvider);
+        await db.flush();
+        final int now = DateTime(2026, 6, 1).millisecondsSinceEpoch;
+        final List<OfflineEpisodeTask> offlineFixtures = <OfflineEpisodeTask>[
+          OfflineEpisodeTask(
+            taskId: 't-done',
+            sourceKey: site.sourceKey,
+            sourceName: site.name,
+            vodId: '1',
+            title: '已完成剧集',
+            lineIndex: 0,
+            lineName: '直连',
+            episodeOrdinal: 1,
+            episodeLabel: '第1集',
+            sourceUrl: 'https://video.example.test/1.mp4',
+            kind: 'direct',
+            status: OfflineDownloadStatus.completed,
+            downloadedBytes: 1024 * 1024,
+            totalBytes: 1024 * 1024,
+            localDirName: 't-done',
+            entryFileName: 'video.mp4',
+            createdAt: now,
+            updatedAt: now,
+          ),
+          OfflineEpisodeTask(
+            taskId: 't-paused',
+            sourceKey: site.sourceKey,
+            sourceName: site.name,
+            vodId: '2',
+            title: '暂停中剧集',
+            lineIndex: 0,
+            lineName: '直连',
+            episodeOrdinal: 2,
+            episodeLabel: '第2集',
+            sourceUrl: 'https://video.example.test/2.mp4',
+            kind: 'direct',
+            status: OfflineDownloadStatus.paused,
+            downloadedBytes: 512 * 1024,
+            totalBytes: 2048 * 1024,
+            localDirName: 't-paused',
+            createdAt: now,
+            updatedAt: now,
+          ),
+        ];
+        await db.putSetting(
+          kOfflineDownloadsSettingKey,
+          jsonEncode(offlineFixtures.map((e) => e.toJson()).toList()),
+        );
+        // 写入 2 条已删源历史：1) 仅靠关联漫画收藏判定（标题不含“话”且长时长）；2) 纯影视反例
+        await db.upsertFavorite(
+          fav
+              .copyWith(
+                channel: 'manga',
+                sourceKey: 'removed-manga-src',
+                vodId: 'c88',
+                itemKey: 'removed-manga-src:c88',
+                title: '仅靠收藏判定漫画',
+                status: 'COMPLETED',
+              )
+              .toCompanion(false),
+        );
+        await db.upsertWatchProgress(
+          row
+              .copyWith(
+                sourceKey: 'removed-manga-src',
+                vodId: 'c88',
+                itemKey: 'removed-manga-src:c88',
+                title: '仅靠收藏判定漫画',
+                episodeLabel: 'Chapter 03',
+                episodeOrdinal: 3,
+                positionMs: 12,
+                durationMs: 60000,
+              )
+              .toCompanion(false),
+        );
+        await db.upsertWatchProgress(
+          row
+              .copyWith(
+                sourceKey: 'removed-video-src',
+                vodId: 'v99',
+                itemKey: 'removed-video-src:v99',
+                title: '已删源影视反例',
+                episodeLabel: 'EP05',
+                episodeOrdinal: 5,
+                positionMs: 95000,
+                durationMs: 2400000,
+              )
+              .toCompanion(false),
+        );
+        c.invalidate(localDataProvider);
+        c.invalidate(offlineDownloadsProvider);
+        await tester.pumpAndSettle();
+
+        await tap(tester, find.text('收藏'));
+
+        // 验证银幕红选中态 GemiFilterPill 焦点无叠加色、悬停合成背景对比度 ≥ 4.5:1
+        final Finder selectedPill = find.byKey(const Key('shelf-filter-0'));
+        final InkWell pillInk = tester.widget<InkWell>(
+          find.descendant(of: selectedPill, matching: find.byType(InkWell)),
+        );
+        expect(pillInk.focusColor, Colors.transparent);
+        final Material pillMat = tester.widget<Material>(
+          find.descendant(of: selectedPill, matching: find.byType(Material)),
+        );
+        final Text pillLabel = tester.widget<Text>(
+          find.descendant(of: selectedPill, matching: find.text('全部')),
+        );
+        final Color hoveredBg = GemiNekoTheme.alphaComposite(
+          pillInk.hoverColor!,
+          pillMat.color!,
+        );
+        expect(
+          GemiNekoTheme.contrastRatio(pillLabel.style!.color!, hoveredBg),
+          greaterThanOrEqualTo(4.5),
+        );
+
+        // 验证删除源历史精确分流：关联漫画收藏归入漫画，已删影视源归入影视
+        await tap(tester, find.text('历史'));
+        await tap(tester, find.byKey(const Key('shelf-filter-2')));
+        expect(find.text('仅靠收藏判定漫画'), findsOneWidget);
+        expect(find.text('已删源影视反例'), findsNothing);
+        await tap(tester, find.byKey(const Key('shelf-filter-1')));
+        expect(find.text('已删源影视反例'), findsOneWidget);
+        expect(find.text('仅靠收藏判定漫画'), findsNothing);
+
+        // 验证离线分段漫画筛选准确区分「1 个已缓存可播剧集（共 2 个离线任务）」
+        await tap(tester, find.text('离线'));
+        await tap(tester, find.byKey(const Key('shelf-filter-2')));
+        expect(
+          find.textContaining('1 个已缓存可播剧集（共 2 个离线任务）'),
+          findsOneWidget,
+        );
+
+        // 验证「漫画」空态点「去发现漫画」真正切到发现页漫画频道；再切回「影视」空态点「去发现影视」切回影视频道
+        await tap(tester, find.text('在读'));
+        await tap(tester, find.text('去发现漫画'));
+        expect(c.read(activeChannelProvider), GemiNekoChannel.manga);
+        await tap(tester, find.text('收藏'));
+        await tap(tester, find.byKey(const Key('shelf-filter-1')));
+        await tap(tester, find.text('去发现影视'));
+        expect(c.read(activeChannelProvider), GemiNekoChannel.cinema);
         expect(tester.takeException(), isNull);
       },
     );

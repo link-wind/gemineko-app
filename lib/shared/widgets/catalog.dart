@@ -603,7 +603,11 @@ resolveMangaCoverTransport(WidgetRef ref, String sourceKey) {
   final String proxyKey = useProxy && prefs.proxySplitEnabled
       ? 'manga-cover-proxy-${prefs.metadataProxyUrl}'
       : 'manga-cover';
-  return (dio: dio, proxyKey: proxyKey, headers: matched.site.mangaRule.headers);
+  return (
+    dio: dio,
+    proxyKey: proxyKey,
+    headers: matched.site.mangaRule.imageHeaders,
+  );
 }
 
 extension CatalogProgress on WatchProgressData {
@@ -614,9 +618,12 @@ extension CatalogProgress on WatchProgressData {
       ? episodeLabel
       : '第$episodeOrdinal${manga ? '话' : '集'}';
 
-  String _description(bool manga) => manga
-      ? '${episode(true)} · 第 $positionMs / $durationMs 页'
-      : '${episode(false)} · ${positionMs ~/ 60000}:${(positionMs ~/ 1000 % 60).toString().padLeft(2, '0')}';
+  String _positionMetric(bool manga) => manga
+      ? '第 $positionMs / $durationMs 页'
+      : '${positionMs ~/ 60000}:${(positionMs ~/ 1000 % 60).toString().padLeft(2, '0')}';
+
+  String _description(bool manga) =>
+      '${episode(manga)} · ${_positionMetric(manga)}';
 
   /// 判定观看/阅读历史属于漫画还是影视：
   /// 1. 优先匹配当前已导入源；
@@ -813,7 +820,8 @@ class ResumeTile extends ConsumerWidget {
     final coverNet = isManga
         ? resolveMangaCoverTransport(ref, row.sourceKey)
         : (dio: null, proxyKey: null, headers: const <String, String>{});
-    final String progressText = row._description(isManga);
+    final String episodeText = row.episode(isManga);
+    final String metricText = row._positionMetric(isManga);
     final double ratio = row.fraction;
 
     return Material(
@@ -852,23 +860,99 @@ class ResumeTile extends ConsumerWidget {
                   mainAxisSize: MainAxisSize.min,
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    Text(
-                      row.title,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: Theme.of(context).textTheme.titleSmall?.copyWith(
-                        fontWeight: FontWeight.w600,
-                      ),
+                    Row(
+                      children: [
+                        Expanded(
+                          child: Text(
+                            row.title,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: Theme.of(context).textTheme.titleSmall
+                                ?.copyWith(fontWeight: FontWeight.w600),
+                          ),
+                        ),
+                        const SizedBox(width: 6),
+                        DecoratedBox(
+                          decoration: BoxDecoration(
+                            color: gemi.subtleSurface,
+                            borderRadius: BorderRadius.circular(5),
+                            border: Border.all(
+                              color: gemi.glassBorder,
+                              width: 0.5,
+                            ),
+                          ),
+                          child: Padding(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 5,
+                              vertical: 2,
+                            ),
+                            child: Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                Icon(
+                                  isManga
+                                      ? FLucideIcons.bookOpen
+                                      : FLucideIcons.film,
+                                  size: 10.5,
+                                  color: gemi.mutedText,
+                                ),
+                                const SizedBox(width: 3),
+                                Text(
+                                  isManga ? '漫画' : '影视',
+                                  maxLines: 1,
+                                  style: TextStyle(
+                                    fontSize: 10.5,
+                                    height: 1.15,
+                                    fontWeight: FontWeight.w600,
+                                    color: gemi.mutedText,
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                        ),
+                      ],
                     ),
                     const SizedBox(height: 3),
-                    Text(
-                      progressText,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                        fontFeatures: const <FontFeature>[
-                          FontFeature.tabularFigures(),
-                        ],
+                    Semantics(
+                      container: true,
+                      label: row._description(isManga),
+                      child: ExcludeSemantics(
+                        child: LayoutBuilder(
+                          builder: (BuildContext context, BoxConstraints box) =>
+                              Row(
+                                children: [
+                                  Flexible(
+                                    child: Text(
+                                      episodeText,
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: Theme.of(
+                                        context,
+                                      ).textTheme.bodySmall,
+                                    ),
+                                  ),
+                                  ConstrainedBox(
+                                    constraints: BoxConstraints(
+                                      maxWidth: box.maxWidth,
+                                    ),
+                                    child: Text(
+                                      ' · $metricText',
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: Theme.of(context)
+                                          .textTheme
+                                          .bodySmall
+                                          ?.copyWith(
+                                            fontFeatures: const <FontFeature>[
+                                              FontFeature.tabularFigures(),
+                                            ],
+                                          ),
+                                    ),
+                                  ),
+                                ],
+                              ),
+                        ),
                       ),
                     ),
                     const SizedBox(height: 6),

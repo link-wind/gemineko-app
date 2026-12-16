@@ -770,20 +770,13 @@ class _MorphingTopSearchOverlayState
                   );
                   return;
                 }
-                if (source.site.isManga) {
-                  ref
-                      .read(activeChannelProvider.notifier)
-                      .setChannel(GemiNekoChannel.manga);
-                  context.go('/discover');
-                } else {
-                  context.go(
-                    '/browse',
-                    extra: (
-                      sourceKey: source.site.sourceKey,
-                      nonce: ++_browseJumpNonce,
-                    ),
-                  );
-                }
+                context.go(
+                  '/browse',
+                  extra: (
+                    sourceKey: source.site.sourceKey,
+                    nonce: ++_browseJumpNonce,
+                  ),
+                );
               },
               child: Padding(
                 padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 8),

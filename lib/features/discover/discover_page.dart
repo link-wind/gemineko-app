@@ -420,7 +420,7 @@ List<Widget> _buildLatestSlivers(
                 if (items.isEmpty && feed.pending == 0)
                   if (!feed.allFailed)
                     Text(
-                      '当前频道暂无更新，可前往片库浏览全部分类。',
+                      '当前频道暂无更新，可前往索引浏览全部分类。',
                       style: Theme.of(context).textTheme.bodySmall,
                     )
                   else if (!showTmdb)

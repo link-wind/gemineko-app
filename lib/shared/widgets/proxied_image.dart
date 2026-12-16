@@ -92,6 +92,14 @@ class DioNetworkImage extends ImageProvider<DioNetworkImage> {
       mapEquals(other.headers, headers);
 
   @override
-  int get hashCode =>
-      Object.hash(url, proxyKey, Object.hashAllUnordered(headers.entries));
+  int get hashCode => Object.hash(
+    url,
+    proxyKey,
+    Object.hashAllUnordered(
+      headers.entries.map(
+        (MapEntry<String, String> entry) =>
+            Object.hash(entry.key, entry.value),
+      ),
+    ),
+  );
 }

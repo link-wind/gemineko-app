@@ -301,6 +301,13 @@ class _GemiFilterPillState extends State<GemiFilterPill> {
         : widget.selected
         ? BorderSide.none
         : BorderSide(color: gemi.glassBorder, width: 0.65);
+    // 选中态悬停朝远离前景色的方向微移背景亮度（深字提亮、浅字压暗），保证对比度只增不减；
+    // 焦点态仅使用 1.8px 高对比描边，避免双层半透明叠加拉低对比度。
+    final Color hoverTint = widget.selected
+        ? (fg.computeLuminance() < 0.5
+              ? Colors.white.withValues(alpha: 0.08)
+              : Colors.black.withValues(alpha: 0.08))
+        : fg.withValues(alpha: 0.05);
     return Semantics(
       button: true,
       selected: widget.selected,
@@ -311,8 +318,8 @@ class _GemiFilterPillState extends State<GemiFilterPill> {
         clipBehavior: Clip.antiAlias,
         child: InkWell(
           borderRadius: radius,
-          focusColor: fg.withValues(alpha: 0.06),
-          hoverColor: fg.withValues(alpha: 0.06),
+          focusColor: Colors.transparent,
+          hoverColor: hoverTint,
           onFocusChange: (bool value) {
             if (value != _focused) setState(() => _focused = value);
           },
@@ -324,27 +331,41 @@ class _GemiFilterPillState extends State<GemiFilterPill> {
             constraints: const BoxConstraints(minHeight: 34),
             child: Padding(
               padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 7),
-              child: Row(
-                mainAxisSize: MainAxisSize.min,
-                children: <Widget>[
-                  ?widget.leading,
-                  Flexible(
-                    child: Text(
-                      widget.label,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: TextStyle(
-                        fontSize: 13,
-                        height: 1.2,
-                        fontWeight: widget.selected
-                            ? FontWeight.w600
-                            : FontWeight.w500,
-                        color: fg,
-                      ),
-                    ),
+              child: IconTheme.merge(
+                data: IconThemeData(color: fg, size: 14),
+                child: DefaultTextStyle.merge(
+                  style: TextStyle(
+                    fontSize: 11.5,
+                    height: 1.2,
+                    fontWeight: FontWeight.w500,
+                    color: fg,
+                    fontFeatures: const <FontFeature>[
+                      FontFeature.tabularFigures(),
+                    ],
                   ),
-                  ?widget.trailing,
-                ],
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: <Widget>[
+                      ?widget.leading,
+                      Flexible(
+                        child: Text(
+                          widget.label,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            fontSize: 13,
+                            height: 1.2,
+                            fontWeight: widget.selected
+                                ? FontWeight.w600
+                                : FontWeight.w500,
+                            color: fg,
+                          ),
+                        ),
+                      ),
+                      ?widget.trailing,
+                    ],
+                  ),
+                ),
               ),
             ),
           ),
