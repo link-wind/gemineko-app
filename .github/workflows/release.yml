@@ -161,12 +161,22 @@ jobs:
           TAG: ${{ needs.verify.outputs.tag }}
         run: |
           set -euo pipefail
+          SDK_ROOT="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-/usr/local/lib/android/sdk}}"
+          APKSIGNER=$(find "${SDK_ROOT}/build-tools" -name apksigner -type f | sort -V | tail -n1)
+          if [ -z "${APKSIGNER}" ]; then
+            echo "ERROR: apksigner not found under ${SDK_ROOT}/build-tools"
+            exit 1
+          fi
           for apk in dist/*.apk; do
             echo "Verifying ${apk}..."
-            CERT_INFO=$(keytool -printcert -jarfile "${apk}")
-            echo "${CERT_INFO}" | grep -E "Owner:|SHA256:"
-            if echo "${CERT_INFO}" | grep -q "CN=Android Debug"; then
+            CERT_INFO=$("${APKSIGNER}" verify --print-certs "${apk}")
+            echo "${CERT_INFO}"
+            if echo "${CERT_INFO}" | grep -qi "Android Debug"; then
               echo "ERROR: ${apk} was signed with debug key instead of release keystore!"
+              exit 1
+            fi
+            if ! echo "${CERT_INFO}" | grep -q "CN=GemiNeko"; then
+              echo "ERROR: ${apk} certificate subject does not match CN=GemiNeko!"
               exit 1
             fi
           done
