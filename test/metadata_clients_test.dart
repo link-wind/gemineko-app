@@ -666,4 +666,99 @@ void main() {
     await db.flush();
     expect(seen, [true, false]);
   });
+
+  test('TMDB 镜像地址规范化、非法拦截与接口/海报重写', () async {
+    expect(TmdbClient.normalizeMirrorBaseUrl(null), '');
+    expect(TmdbClient.normalizeMirrorBaseUrl('   '), '');
+    expect(
+      TmdbClient.normalizeMirrorBaseUrl('https://TMDB.Example.TEST:443///'),
+      'https://tmdb.example.test',
+    );
+    expect(
+      TmdbClient.normalizeMirrorBaseUrl('http://127.0.0.1:80/'),
+      'http://127.0.0.1',
+    );
+    expect(
+      TmdbClient.normalizeMirrorBaseUrl('https://tmdb.example.test:8443/sub/'),
+      'https://tmdb.example.test:8443/sub',
+    );
+    for (final String bad in const <String>[
+      'tmdb.example.test',
+      'ftp://tmdb.example.test',
+      'https://user:pass@tmdb.example.test',
+      'https://tmdb.example.test?a=1',
+      'https://tmdb.example.test#frag',
+      'https://tmdb.example.test/with space',
+      'https://tmdb.example.test:0',
+      'https://tmdb.example.test:99999',
+    ]) {
+      expect(
+        () => TmdbClient.normalizeMirrorBaseUrl(bad),
+        throwsFormatException,
+        reason: '非法镜像地址应被拒绝：$bad',
+      );
+    }
+
+    final List<RequestOptions> requests = <RequestOptions>[];
+    const String mirror = 'https://tmdb.example.test';
+    final TmdbClient client = TmdbClient(
+      dio: mockDio((RequestOptions r) {
+        requests.add(r);
+        return jsonBody(<String, Object>{
+          'page': 1,
+          'total_pages': 1,
+          'total_results': 1,
+          'results': <Map<String, Object>>[
+            <String, Object>{
+              'media_type': 'movie',
+              'id': 99,
+              'title': '镜像测试片',
+              'original_title': 'Mirror Film',
+              'release_date': '2026-01-01',
+              'overview': '简介',
+              'vote_average': 8.9,
+              'poster_path': '/mirror_poster.jpg',
+              'backdrop_path': '/mirror_backdrop.jpg',
+            },
+          ],
+        });
+      }),
+      baseUrl: mirror,
+      imageBaseUrl: mirror,
+    );
+
+    final String rawCatalog = await client.fetchCatalog(
+      apiKey: secret,
+      type: 'movie',
+    );
+    expect(requests.single.uri.host, 'tmdb.example.test');
+    expect(requests.single.uri.path, '/3/trending/movie/week');
+
+    final TmdbCatalogPage page = TmdbClient.parseCatalog(
+      rawCatalog,
+      'movie',
+      imageBaseUrl: client.imageBaseUrl,
+    );
+    expect(
+      page.items.single.posterUrl,
+      'https://tmdb.example.test/t/p/w500/mirror_poster.jpg',
+    );
+    expect(
+      page.items.single.backdropUrl,
+      'https://tmdb.example.test/t/p/w1280/mirror_backdrop.jpg',
+    );
+    // 镜像海报地址不应被误判为官方 image.tmdb.org 而绕去代理。
+    expect(shouldProxyMetadataImage(page.items.single.posterUrl), isFalse);
+
+    final TmdbEnrichment? detail = TmdbClient.parse(
+      rawCatalog,
+      '镜像测试片',
+      '2026',
+      imageBaseUrl: mirror,
+    );
+    expect(
+      detail?.posterUrl,
+      'https://tmdb.example.test/t/p/w500/mirror_poster.jpg',
+    );
+  });
 }

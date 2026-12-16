@@ -63,9 +63,60 @@ class TmdbCatalogPage {
 }
 
 class TmdbClient {
-  TmdbClient({required this.dio, this.baseUrl = 'https://api.themoviedb.org'});
+  TmdbClient({
+    required this.dio,
+    String baseUrl = defaultApiBaseUrl,
+    String imageBaseUrl = defaultImageBaseUrl,
+  }) : baseUrl = _stripTrailingSlash(baseUrl),
+       imageBaseUrl = _stripTrailingSlash(imageBaseUrl);
+
+  static const String defaultApiBaseUrl = 'https://api.themoviedb.org';
+  static const String defaultImageBaseUrl = 'https://image.tmdb.org';
+
   final Dio dio;
   final String baseUrl;
+  final String imageBaseUrl;
+
+  static String _stripTrailingSlash(String raw) =>
+      raw.trim().replaceFirst(RegExp(r'/+$'), '');
+
+  /// 校验并规范化用户自配的 TMDB 镜像反代基地址（留空表示使用官方地址）。
+  /// 仅允许无内嵌凭据、无查询串、无 fragment 的标准 HTTP(S) 基地址。
+  static String normalizeMirrorBaseUrl(String? rawInput) {
+    final String raw = rawInput?.trim() ?? '';
+    if (raw.isEmpty) return '';
+    if (RegExp(r'[\s\\\x00-\x1f\x7f]').hasMatch(raw)) {
+      throw const FormatException(
+        '镜像地址不能包含空白或控制字符（示例：https://tmdb.example.com）',
+      );
+    }
+    final Uri? uri = Uri.tryParse(raw);
+    if (uri == null ||
+        !const <String>{'http', 'https'}.contains(uri.scheme.toLowerCase()) ||
+        uri.host.isEmpty ||
+        uri.userInfo.isNotEmpty ||
+        uri.authority.contains('@') ||
+        uri.hasQuery ||
+        uri.hasFragment ||
+        uri.port < 1 ||
+        uri.port > 65535) {
+      throw const FormatException(
+        '请输入合法的 HTTP(S) 镜像基地址（示例：https://tmdb.example.com），不能含凭据或查询参数',
+      );
+    }
+    final String scheme = uri.scheme.toLowerCase();
+    final bool isDefaultPort =
+        (scheme == 'http' && uri.port == 80) ||
+        (scheme == 'https' && uri.port == 443);
+    final String cleanPath = uri.path.replaceFirst(RegExp(r'/+$'), '');
+    final Uri normalized = Uri(
+      scheme: scheme,
+      host: uri.host.toLowerCase(),
+      port: isDefaultPort ? null : uri.port,
+      path: cleanPath,
+    );
+    return normalized.toString().replaceFirst(RegExp(r'/+$'), '');
+  }
 
   static final RegExp _v3KeyRe = RegExp(r'^[0-9a-fA-F]{32}$');
   static final RegExp _v4JwtRe = RegExp(
@@ -197,9 +248,12 @@ class TmdbClient {
     return result.body;
   }
 
-  static String _image(Object? path, String size) =>
-      path is String && RegExp(r'^/[\w-][\w.-]*$').hasMatch(path)
-      ? 'https://image.tmdb.org/t/p/$size$path'
+  static String _image(
+    Object? path,
+    String size, {
+    String imageBaseUrl = defaultImageBaseUrl,
+  }) => path is String && RegExp(r'^/[\w-][\w.-]*$').hasMatch(path)
+      ? '${_stripTrailingSlash(imageBaseUrl)}/t/p/$size$path'
       : '';
 
   static List<TmdbGenre> parseGenres(String raw) {
@@ -217,7 +271,11 @@ class TmdbClient {
     }
   }
 
-  static TmdbCatalogPage parseCatalog(String raw, String type) {
+  static TmdbCatalogPage parseCatalog(
+    String raw,
+    String type, {
+    String imageBaseUrl = defaultImageBaseUrl,
+  }) {
     _validateType(type);
     final tv = type == 'tv';
     try {
@@ -240,8 +298,16 @@ class TmdbClient {
             overview: item['overview'] ?? '',
             releaseDate: item[tv ? 'first_air_date' : 'release_date'] ?? '',
             voteAverage: (item['vote_average'] as num? ?? 0).toDouble(),
-            posterUrl: _image(item['poster_path'], 'w500'),
-            backdropUrl: _image(item['backdrop_path'], 'w1280'),
+            posterUrl: _image(
+              item['poster_path'],
+              'w500',
+              imageBaseUrl: imageBaseUrl,
+            ),
+            backdropUrl: _image(
+              item['backdrop_path'],
+              'w1280',
+              imageBaseUrl: imageBaseUrl,
+            ),
             genreIds: (item['genre_ids'] as List? ?? const [])
                 .whereType<int>()
                 .where((id) => id > 0)
@@ -260,7 +326,12 @@ class TmdbClient {
     }
   }
 
-  static TmdbEnrichment? parse(String raw, String title, String year) {
+  static TmdbEnrichment? parse(
+    String raw,
+    String title,
+    String year, {
+    String imageBaseUrl = defaultImageBaseUrl,
+  }) {
     try {
       final query = CinemaAggregator.normalizeTitleForMatch(title);
       final targetYear = RegExp(r'\d{4}').firstMatch(year)?.group(0);
@@ -296,8 +367,16 @@ class TmdbClient {
           overview: item['overview'] ?? '',
           voteAverage: (item['vote_average'] as num? ?? 0).toDouble(),
           releaseDate: date,
-          posterUrl: _image(item['poster_path'], 'w500'),
-          backdropUrl: _image(item['backdrop_path'], 'w1280'),
+          posterUrl: _image(
+            item['poster_path'],
+            'w500',
+            imageBaseUrl: imageBaseUrl,
+          ),
+          backdropUrl: _image(
+            item['backdrop_path'],
+            'w1280',
+            imageBaseUrl: imageBaseUrl,
+          ),
         );
       }
       return best;

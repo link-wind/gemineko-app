@@ -10,6 +10,7 @@ import '../../protocols/kazumi/kazumi_rule.dart';
 import '../../protocols/maccms/maccms_client.dart';
 import '../../protocols/maccms/subscription_parser.dart';
 import '../../protocols/manga/manga_rule.dart';
+import '../../protocols/metadata/tmdb_client.dart';
 import '../../protocols/repository/rule_repository.dart';
 import '../db/app_database.dart';
 import '../sync/tombstones.dart';
@@ -20,6 +21,7 @@ class PlayerAndNetworkPrefs {
     this.proxySplitEnabled = true,
     this.skipIntroSeconds = 90,
     this.metadataProxyUrl = '',
+    this.tmdbMirrorUrl = '',
     this.danmaku = const DanmakuConfig.defaults(),
     this.anime4kPreset = Anime4kPreset.off,
     this.mangaReadingMode = MangaReadingMode.webtoon,
@@ -32,6 +34,7 @@ class PlayerAndNetworkPrefs {
   final bool proxySplitEnabled;
   final int skipIntroSeconds;
   final String metadataProxyUrl;
+  final String tmdbMirrorUrl;
 
   PlayerAndNetworkPrefs copyWith({
     bool? hlsAdCleanEnabled,
@@ -41,12 +44,14 @@ class PlayerAndNetworkPrefs {
     Anime4kPreset? anime4kPreset,
     MangaReadingMode? mangaReadingMode,
     String? metadataProxyUrl,
+    String? tmdbMirrorUrl,
   }) {
     return PlayerAndNetworkPrefs(
       danmaku: danmaku ?? this.danmaku,
       anime4kPreset: anime4kPreset ?? this.anime4kPreset,
       mangaReadingMode: mangaReadingMode ?? this.mangaReadingMode,
       metadataProxyUrl: metadataProxyUrl ?? this.metadataProxyUrl,
+      tmdbMirrorUrl: tmdbMirrorUrl ?? this.tmdbMirrorUrl,
       hlsAdCleanEnabled: hlsAdCleanEnabled ?? this.hlsAdCleanEnabled,
       proxySplitEnabled: proxySplitEnabled ?? this.proxySplitEnabled,
       skipIntroSeconds: skipIntroSeconds ?? this.skipIntroSeconds,
@@ -324,6 +329,7 @@ abstract final class LocalBackupCodec {
     'hlsAdCleanEnabled': p.hlsAdCleanEnabled,
     'proxySplitEnabled': p.proxySplitEnabled,
     'metadataProxyUrl': p.metadataProxyUrl,
+    if (p.tmdbMirrorUrl.isNotEmpty) 'tmdbMirrorUrl': p.tmdbMirrorUrl,
     'skipIntroSeconds': p.skipIntroSeconds,
     'danmaku': p.danmaku.toJson(),
     'anime4kPreset': p.anime4kPreset.name,
@@ -397,6 +403,15 @@ abstract final class LocalBackupCodec {
 
   static PlayerAndNetworkPrefs _player(_Json m) {
     DioFactory.proxyDirective(m['metadataProxyUrl']);
+    final Object? rawMirror = m['tmdbMirrorUrl'];
+    final String tmdbMirrorUrl;
+    if (rawMirror == null) {
+      tmdbMirrorUrl = '';
+    } else if (rawMirror is String) {
+      tmdbMirrorUrl = TmdbClient.normalizeMirrorBaseUrl(rawMirror);
+    } else {
+      throw const FormatException('TMDB 镜像地址类型错误');
+    }
     final Object? rawSkip = m['skipIntroSeconds'];
     final int skipIntroSeconds;
     if (rawSkip == null) {
@@ -415,6 +430,7 @@ abstract final class LocalBackupCodec {
       hlsAdCleanEnabled: m['hlsAdCleanEnabled'],
       proxySplitEnabled: m['proxySplitEnabled'],
       metadataProxyUrl: m['metadataProxyUrl'],
+      tmdbMirrorUrl: tmdbMirrorUrl,
       skipIntroSeconds: skipIntroSeconds,
     );
   }

@@ -798,6 +798,14 @@ class _TmdbCatalogState extends ConsumerState<_TmdbCatalog> {
 
   @override
   Widget build(BuildContext context) {
+    ref.listen<String>(
+      playerPrefsProvider.select((PlayerAndNetworkPrefs p) => p.tmdbMirrorUrl),
+      (String? previousMirror, String nextMirror) {
+        if (previousMirror != null && previousMirror != nextMirror) {
+          setState(reset);
+        }
+      },
+    );
     final bool tv = type == 'tv';
     final genres = ref.watch(tmdbGenresProvider(type));
     final Map<int, String> names = <int, String>{

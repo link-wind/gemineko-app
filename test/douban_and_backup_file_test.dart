@@ -6,6 +6,8 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:gemineko_app/app/app_state.dart';
 import 'package:gemineko_app/app/theme.dart';
 import 'package:gemineko_app/core/network/bounded_http.dart';
+import 'package:gemineko_app/data/backup/local_backup.dart';
+import 'package:gemineko_app/data/cache/meta_cache_repository.dart';
 import 'package:gemineko_app/data/db/app_database.dart';
 import 'package:gemineko_app/data/sync/webdav_sync.dart';
 import 'package:gemineko_app/features/settings/settings_page.dart';
@@ -13,6 +15,7 @@ import 'package:gemineko_app/main.dart';
 import 'package:gemineko_app/protocols/maccms/maccms_client.dart';
 import 'package:gemineko_app/protocols/maccms/subscription_parser.dart';
 import 'package:gemineko_app/protocols/metadata/douban_client.dart';
+import 'package:gemineko_app/protocols/metadata/tmdb_client.dart';
 import 'package:gemineko_app/shared/widgets/backup_file_port.dart';
 import 'package:gemineko_app/shared/widgets/floating_glass_dock.dart';
 import 'package:gemineko_app/shared/widgets/wavy_progress_bar.dart';
@@ -355,6 +358,194 @@ void main() {
       for (final GlassPanel panel in panels) {
         expect(panel.refractionStrength, 0);
       }
+    });
+
+    test('v1 备份与 WebDAV 同步兼容 tmdbMirrorUrl（缺省兼容旧备份，跨端同步镜像但保持代理本地）', () {
+      const LocalBackup backup = LocalBackup(
+        theme: GemiNekoThemeConfig(),
+        prefs: PlayerAndNetworkPrefs(
+          metadataProxyUrl: 'http://127.0.0.1:7890',
+          tmdbMirrorUrl: 'https://tmdb.example.test',
+        ),
+        sources: <Source>[],
+        favorites: <Favorite>[],
+        history: <WatchProgressData>[],
+      );
+      final String encoded = LocalBackupCodec.exportJson(backup);
+      final LocalBackup decoded = LocalBackupCodec.importJson(encoded);
+      expect(decoded.prefs.tmdbMirrorUrl, 'https://tmdb.example.test');
+
+      // 旧版 v1 备份不含 tmdbMirrorUrl 字段时兼容回落空串。
+      final Map<String, dynamic> legacyMap =
+          jsonDecode(encoded) as Map<String, dynamic>;
+      (legacyMap['player'] as Map<String, dynamic>).remove('tmdbMirrorUrl');
+      final LocalBackup legacy = LocalBackupCodec.importJson(
+        jsonEncode(legacyMap),
+      );
+      expect(legacy.prefs.tmdbMirrorUrl, '');
+
+      // 非法 tmdbMirrorUrl 拒绝导入。
+      (legacyMap['player'] as Map<String, dynamic>)['tmdbMirrorUrl'] =
+          'ftp://bad.example.test';
+      expect(
+        () => LocalBackupCodec.importJson(jsonEncode(legacyMap)),
+        throwsFormatException,
+      );
+
+      // WebDAV 合并同步：远端较新的 tmdbMirrorUrl 同步到本机，同时保留本机 metadataProxyUrl。
+      final SyncSnapshot localSnap = const SyncSnapshot(
+        LocalBackup(
+          theme: GemiNekoThemeConfig(),
+          prefs: PlayerAndNetworkPrefs(
+            metadataProxyUrl: 'http://127.0.0.1:7890',
+            tmdbMirrorUrl: '',
+          ),
+          sources: <Source>[],
+          favorites: <Favorite>[],
+          history: <WatchProgressData>[],
+        ),
+        playerUpdatedAt: 100,
+      );
+      final SyncSnapshot remoteSnap = SyncSnapshot(
+        backup,
+        playerUpdatedAt: 200,
+      );
+      final SyncSnapshot merged = SyncMerger.merge(localSnap, remoteSnap);
+      expect(merged.data.prefs.tmdbMirrorUrl, 'https://tmdb.example.test');
+      expect(merged.data.prefs.metadataProxyUrl, 'http://127.0.0.1:7890');
+    });
+
+    testWidgets('在设置页配置 TMDB 镜像地址后，发现页直连镜像加载 TMDB 影片并跳过失效代理', (
+      WidgetTester tester,
+    ) async {
+      final AppDatabase db = AppDatabase.memory();
+      addTearDown(db.close);
+      await LocalSecrets.update(
+        db,
+        tmdbApiKey: '0123456789abcdef0123456789abcdef',
+      );
+      final List<Uri> directUris = <Uri>[];
+      final Dio directDio = mockDio((RequestOptions r) {
+        directUris.add(r.uri);
+        if (r.uri.host == 'tmdb.example.test' &&
+            r.uri.path == '/3/genre/movie/list') {
+          return jsonBody(<String, Object>{
+            'genres': <Map<String, Object>>[
+              <String, Object>{'id': 878, 'name': '科幻'},
+            ],
+          });
+        }
+        if (r.uri.host == 'tmdb.example.test' &&
+            r.uri.path == '/3/trending/movie/week') {
+          return jsonBody(<String, Object>{
+            'page': 1,
+            'total_pages': 1,
+            'total_results': 1,
+            'results': <Map<String, Object>>[
+              <String, Object>{
+                'id': 777,
+                'title': '星门镜像直连大片',
+                'original_title': 'Stargate Mirror',
+                'release_date': '2026-03-01',
+                'overview': '通过自建镜像直连加载',
+                'vote_average': 9.1,
+                'poster_path': '/sg.jpg',
+                'backdrop_path': '/sg_bg.jpg',
+                'genre_ids': <int>[878],
+              },
+            ],
+          });
+        }
+        return ResponseBody.fromString('', 404);
+      });
+      final Dio brokenProxyDio = mockDio(
+        (_) => ResponseBody.fromString('', 503),
+      );
+
+      tester.view.physicalSize = const Size(1280, 800);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.reset);
+
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [
+            appDatabaseProvider.overrideWithValue(db),
+            directHttpDioProvider.overrideWithValue(directDio),
+            metadataDioProvider.overrideWithValue(brokenProxyDio),
+            macCmsClientProvider.overrideWithValue(
+              MacCmsClient(
+                dio: mockDio((_) => jsonBody({'code': 1, 'list': []})),
+              ),
+            ),
+          ],
+          child: const GemiNekoApp(),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      // 未配镜像时走 metadataDioProvider 返回 503。
+      expect(find.textContaining('HTTP 503'), findsOneWidget);
+
+      // 进入设置页配置自建 TMDB 镜像地址（含大写与尾斜杠验证规范化）。
+      await tester.tap(find.text('设置').last);
+      await tester.pumpAndSettle();
+      final Finder mirrorTile = find.text('TMDB 镜像反代地址（可选）');
+      await tester.scrollUntilVisible(
+        mirrorTile,
+        240,
+        scrollable: find
+            .descendant(
+              of: find.byType(SettingsPage),
+              matching: find.byType(Scrollable),
+            )
+            .first,
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(mirrorTile);
+      await tester.pumpAndSettle();
+
+      await tester.enterText(
+        find.byType(TextFormField),
+        'https://TMDB.Example.TEST/',
+      );
+      await tester.tap(find.text('保存'));
+      await tester.pumpAndSettle();
+      await tester.runAsync(db.flush);
+
+      final ProviderContainer container = ProviderScope.containerOf(
+        tester.element(find.byType(GemiNekoApp)),
+      );
+      expect(
+        container.read(playerPrefsProvider).tmdbMirrorUrl,
+        'https://tmdb.example.test',
+      );
+      expect(
+        find.text('https://tmdb.example.test · 接口与海报直连免梯子'),
+        findsOneWidget,
+      );
+
+      // 切回发现页，TMDB 自动改走 directHttpDioProvider 请求镜像域名并加载成功。
+      await tester.tap(find.text('发现').last);
+      await tester.pumpAndSettle();
+
+      expect(find.text('星门镜像直连大片'), findsOneWidget);
+      expect(
+        directUris.any(
+          (Uri u) =>
+              u.host == 'tmdb.example.test' &&
+              u.path == '/3/trending/movie/week',
+        ),
+        isTrue,
+      );
+
+      // 验证海报 URL 已实时指向镜像地址（不走官方 image.tmdb.org）。
+      final CacheResult<TmdbCatalogPage> cached = await container.read(
+        tmdbCatalogProvider(const TmdbCatalogQuery(type: 'movie')).future,
+      );
+      expect(
+        cached.data.items.single.posterUrl,
+        'https://tmdb.example.test/t/p/w500/sg.jpg',
+      );
     });
   });
 }

@@ -265,8 +265,10 @@ class SettingsPage extends ConsumerWidget {
     const data = <Widget>[
       GemiSectionHeader('元数据增强'),
       GemiSectionCard(
+        showDividers: true,
+        dividerIndent: 40,
         padding: EdgeInsets.symmetric(horizontal: 16, vertical: 4),
-        children: [_TmdbTile()],
+        children: [_TmdbTile(), _TmdbMirrorTile()],
       ),
       GemiSectionHeader('数据备份与同步'),
       GemiSectionCard(
@@ -1340,6 +1342,97 @@ class _TmdbTile extends ConsumerWidget {
       },
     );
   }
+}
+
+class _TmdbMirrorTile extends ConsumerWidget {
+  const _TmdbMirrorTile();
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final String mirror = ref.watch(
+      playerPrefsProvider.select((PlayerAndNetworkPrefs p) => p.tmdbMirrorUrl),
+    );
+    return GemiSettingsTile(
+      icon: FLucideIcons.route,
+      title: 'TMDB 镜像反代地址（可选）',
+      subtitle: mirror.isEmpty
+          ? '默认官方地址（走元数据代理，失败自动直连）'
+          : '$mirror · 接口与海报直连免梯子',
+      trailing: Icon(
+        FLucideIcons.pencil,
+        size: 15,
+        color: context.gemiColors.mutedText,
+      ),
+      onTap: () => showDialog<void>(
+        context: context,
+        builder: (_) => _TmdbMirrorDialog(mirror),
+      ),
+    );
+  }
+}
+
+class _TmdbMirrorDialog extends ConsumerStatefulWidget {
+  const _TmdbMirrorDialog(this.initial);
+  final String initial;
+
+  @override
+  ConsumerState<_TmdbMirrorDialog> createState() => _TmdbMirrorDialogState();
+}
+
+class _TmdbMirrorDialogState extends ConsumerState<_TmdbMirrorDialog> {
+  late String value = widget.initial;
+  String? error;
+
+  @override
+  Widget build(BuildContext context) => AlertDialog(
+    scrollable: true,
+    title: const Text('TMDB 镜像反代地址'),
+    content: SizedBox(
+      width: 400,
+      child: TextFormField(
+        initialValue: value,
+        autocorrect: false,
+        enableSuggestions: false,
+        keyboardType: TextInputType.url,
+        onChanged: (String v) {
+          value = v;
+          if (error != null) setState(() => error = null);
+        },
+        decoration: InputDecoration(
+          hintText: 'https://tmdb.example.com',
+          helperText: '填入自建反代根地址（勿加 /3 或 /t/p 后缀），留空恢复官方地址；配置后 TMDB 接口与海报将直连。',
+          helperMaxLines: 3,
+          errorText: error,
+          errorMaxLines: 3,
+        ),
+      ),
+    ),
+    actions: [
+      if (widget.initial.isNotEmpty)
+        TextButton(
+          onPressed: () {
+            ref.read(playerPrefsProvider.notifier).setTmdbMirrorUrl('');
+            Navigator.pop(context);
+          },
+          child: const Text('恢复默认'),
+        ),
+      TextButton(
+        onPressed: () => Navigator.pop(context),
+        child: const Text('取消'),
+      ),
+      FilledButton(
+        onPressed: () {
+          try {
+            ref.read(playerPrefsProvider.notifier).setTmdbMirrorUrl(value);
+            Navigator.pop(context);
+          } on FormatException catch (e) {
+            setState(() => error = e.message);
+          }
+        },
+        child: const Text('保存'),
+      ),
+    ],
+  );
 }
 
 class _WebDavTile extends ConsumerWidget {

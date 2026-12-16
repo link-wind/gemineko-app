@@ -467,6 +467,11 @@ class PlayerPrefsController extends Notifier<PlayerAndNetworkPrefs> {
     _save(state.copyWith(metadataProxyUrl: value.trim()));
   }
 
+  void setTmdbMirrorUrl(String value) {
+    final String normalized = TmdbClient.normalizeMirrorBaseUrl(value);
+    _save(state.copyWith(tmdbMirrorUrl: normalized));
+  }
+
   void toggleProxySplit(bool enabled) {
     _save(state.copyWith(proxySplitEnabled: enabled));
   }
@@ -988,11 +993,26 @@ final bangumiCatalogProvider = FutureProvider.autoDispose
           );
     }, retry: (_, _) => null);
 
+TmdbClient _buildTmdbClient(Ref ref) {
+  final String mirror = ref.watch(
+    playerPrefsProvider.select((PlayerAndNetworkPrefs p) => p.tmdbMirrorUrl),
+  );
+  // 配置自建 TMDB 镜像反代后强制走直连，免梯子直接访问接口与海报；留空则沿用元数据代理分流。
+  final Dio dio = mirror.isNotEmpty
+      ? ref.watch(directHttpDioProvider)
+      : ref.watch(metadataDioProvider);
+  return TmdbClient(
+    dio: dio,
+    baseUrl: mirror.isEmpty ? TmdbClient.defaultApiBaseUrl : mirror,
+    imageBaseUrl: mirror.isEmpty ? TmdbClient.defaultImageBaseUrl : mirror,
+  );
+}
+
 final tmdbProvider = FutureProvider.autoDispose
     .family<TmdbEnrichment?, (String, String)>((ref, item) async {
       final key = ref.watch(secretsProvider).value?.tmdbApiKey.trim() ?? '';
       if (key.isEmpty) return null;
-      final client = TmdbClient(dio: ref.watch(metadataDioProvider));
+      final TmdbClient client = _buildTmdbClient(ref);
       final token = CancelToken();
       ref.onDispose(token.cancel);
       final result = await ref
@@ -1003,7 +1023,12 @@ final tmdbProvider = FutureProvider.autoDispose
             staleTtl: const Duration(days: 30),
             fetcher: () =>
                 client.search(item.$1, apiKey: key, cancelToken: token),
-            parse: (raw) => TmdbClient.parse(raw, item.$1, item.$2),
+            parse: (raw) => TmdbClient.parse(
+              raw,
+              item.$1,
+              item.$2,
+              imageBaseUrl: client.imageBaseUrl,
+            ),
           );
       return result.data;
     }, retry: (_, _) => null);
@@ -1043,7 +1068,7 @@ class TmdbCatalogQuery {
 final tmdbGenresProvider = FutureProvider.autoDispose
     .family<List<TmdbGenre>, String>((ref, type) async {
       final cache = ref.watch(metaCacheProvider);
-      final client = TmdbClient(dio: ref.watch(metadataDioProvider));
+      final TmdbClient client = _buildTmdbClient(ref);
       final token = CancelToken();
       ref.onDispose(token.cancel);
       final key = (await ref.watch(secretsProvider.future)).tmdbApiKey;
@@ -1062,7 +1087,7 @@ final tmdbGenresProvider = FutureProvider.autoDispose
 final tmdbCatalogProvider = FutureProvider.autoDispose
     .family<CacheResult<TmdbCatalogPage>, TmdbCatalogQuery>((ref, query) async {
       final cache = ref.watch(metaCacheProvider);
-      final client = TmdbClient(dio: ref.watch(metadataDioProvider));
+      final TmdbClient client = _buildTmdbClient(ref);
       final token = CancelToken();
       ref.onDispose(token.cancel);
       final key = (await ref.watch(secretsProvider.future)).tmdbApiKey;
@@ -1082,7 +1107,11 @@ final tmdbCatalogProvider = FutureProvider.autoDispose
           page: query.page,
           cancelToken: token,
         ),
-        parse: (raw) => TmdbClient.parseCatalog(raw, query.type),
+        parse: (raw) => TmdbClient.parseCatalog(
+          raw,
+          query.type,
+          imageBaseUrl: client.imageBaseUrl,
+        ),
       );
     }, retry: (_, _) => null);
 

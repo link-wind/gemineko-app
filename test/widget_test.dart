@@ -1282,7 +1282,31 @@ void main() {
     tester.view.viewInsets = FakeViewPadding.zero;
     await tester.pumpAndSettle();
 
+    final Finder listScroll = find
+        .descendant(of: list, matching: find.byType(Scrollable))
+        .first;
+    await tester.scrollUntilVisible(
+      find.text('TMDB 元数据 Key（可选）'),
+      -120,
+      scrollable: listScroll,
+    );
+    await tester.pumpAndSettle();
     await tap(tester, find.text('TMDB 元数据 Key（可选）'));
+    tester.view.viewInsets = const FakeViewPadding(bottom: 260);
+    await tester.pumpAndSettle();
+    expect(tester.takeException(), isNull);
+    await tester.ensureVisible(find.text('取消'));
+    await tap(tester, find.text('取消'));
+    tester.view.viewInsets = FakeViewPadding.zero;
+    await tester.pumpAndSettle();
+
+    await tester.scrollUntilVisible(
+      find.text('TMDB 镜像反代地址（可选）'),
+      120,
+      scrollable: listScroll,
+    );
+    await tester.pumpAndSettle();
+    await tap(tester, find.text('TMDB 镜像反代地址（可选）'));
     tester.view.viewInsets = const FakeViewPadding(bottom: 260);
     await tester.pumpAndSettle();
     expect(tester.takeException(), isNull);
