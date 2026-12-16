@@ -8,6 +8,7 @@ import '../../app/app_shell.dart';
 import '../../app/app_state.dart';
 import '../../app/offline_state.dart';
 import '../../app/theme.dart';
+import '../../core/media_domain.dart';
 import '../../core/network/bounded_http.dart';
 import '../../data/db/app_database.dart';
 import '../../protocols/maccms/maccms_client.dart';
@@ -19,6 +20,7 @@ import '../../shared/widgets/detail_components.dart';
 import '../../shared/widgets/expressive_buttons.dart';
 import '../../shared/widgets/gemi_surfaces.dart';
 import '../../shared/widgets/gemi_toast.dart';
+import '../../shared/widgets/morphing_top_search.dart';
 import '../../shared/widgets/shimmer_skeleton.dart';
 import '../player/player_launch_args.dart';
 
@@ -39,11 +41,13 @@ class DetailPage extends ConsumerStatefulWidget {
     this.alternatives = const [],
     this.resume = false,
     this.heroTag,
+    this.domain,
   });
   final String sourceKey, vodId;
   final List<VodSummary> alternatives;
   final bool resume;
   final String? heroTag;
+  final MediaDomain? domain;
   @override
   ConsumerState<DetailPage> createState() => _DetailPageState();
 }
@@ -64,6 +68,45 @@ class _DetailPageState extends ConsumerState<DetailPage> {
     autoResume = false;
   });
 
+  ({MediaDomain domain, bool explicit}) _resolveDetailDomain(VodDetail d) {
+    final List<ManagedSource> sources = ref.read(importedSourcesProvider);
+    final ManagedSource? matched = sources
+        .where((ManagedSource s) => s.site.sourceKey == d.sourceKey)
+        .firstOrNull;
+    final bool isKazumi = matched?.site.isKazumi ?? false;
+    final MediaDomain? explicit =
+        detectExplicitVodDomain(
+          isKazumiSource: isKazumi,
+          typeName: d.typeName,
+        ) ??
+        widget.alternatives
+            .where((VodSummary s) => s.sourceKey == d.sourceKey)
+            .map(
+              (VodSummary s) => detectExplicitVodDomain(
+                isKazumiSource: isKazumi,
+                typeName: s.typeName,
+              ),
+            )
+            .whereType<MediaDomain>()
+            .firstOrNull;
+    if (explicit != null) return (domain: explicit, explicit: true);
+    final MediaDomain? tracked = ref.read(itemMediaDomainsProvider)[d.itemKey];
+    if (tracked == MediaDomain.anime || tracked == MediaDomain.cinema) {
+      return (domain: tracked!, explicit: false);
+    }
+    if (widget.domain == MediaDomain.anime ||
+        widget.domain == MediaDomain.cinema) {
+      return (domain: widget.domain!, explicit: false);
+    }
+    final GemiNekoChannel channel = ref.read(activeChannelProvider);
+    return (
+      domain: channel == GemiNekoChannel.anime
+          ? MediaDomain.anime
+          : MediaDomain.cinema,
+      explicit: false,
+    );
+  }
+
   void play(
     VodDetail d,
     int index,
@@ -72,6 +115,8 @@ class _DetailPageState extends ConsumerState<DetailPage> {
     WatchProgressData? previous,
     bool replace = false,
   }) {
+    final ({MediaDomain domain, bool explicit}) resolved =
+        _resolveDetailDomain(d);
     final args = PlayerLaunchArgs(
       d,
       alternatives: alternatives,
@@ -81,10 +126,15 @@ class _DetailPageState extends ConsumerState<DetailPage> {
       duration: (previous?.durationMs ?? 0) > 0
           ? Duration(milliseconds: previous!.durationMs)
           : Duration.zero,
+      domain: resolved.domain,
     );
     ref
         .read(watchHistoryProvider.notifier)
-        .save(args.progress(index, ordinal, args.initialPosition));
+        .save(
+          args.progress(index, ordinal, args.initialPosition),
+          domain: resolved.domain,
+          overwriteDomain: resolved.explicit,
+        );
     if (replace) {
       context.pushReplacement('/player', extra: args);
     } else {
@@ -504,21 +554,36 @@ class _DetailPageState extends ConsumerState<DetailPage> {
                     icon: FLucideIcons.bookmark,
                     label: saved ? '已收藏' : '收藏',
                     tooltip: saved ? '取消收藏' : '收藏',
-                    onPressed: () =>
-                        ref.read(favoritesProvider.notifier).toggle(d),
+                    onPressed: () => ref
+                        .read(favoritesProvider.notifier)
+                        .toggle(
+                          d,
+                          preferredDomain: _resolveDetailDomain(d).domain,
+                        ),
                   ),
                   if (rawEpisodes.isNotEmpty)
                     GemiActionButton(
                       icon: FLucideIcons.download,
                       label: '离线缓存',
-                      onPressed: () =>
-                          _showOfflineCacheSheet(context, d, index, activeSite),
+                      onPressed: () => _showOfflineCacheSheet(
+                        context,
+                        d,
+                        index,
+                        activeSite,
+                        preferredDomain: _resolveDetailDomain(d).domain,
+                      ),
                     ),
                   GemiActionButton(
                     icon: FLucideIcons.search,
                     label: '全源搜同片',
-                    onPressed: () =>
-                        GemiNekoShell.searchTitle(context, ref, d.title),
+                    onPressed: () => GemiNekoShell.searchTitle(
+                      context,
+                      ref,
+                      d.title,
+                      domain: _resolveDetailDomain(d).domain == MediaDomain.anime
+                          ? SearchDomain.anime
+                          : SearchDomain.cinema,
+                    ),
                   ),
                 ],
               ),
@@ -687,8 +752,9 @@ class _DetailPageState extends ConsumerState<DetailPage> {
     BuildContext pageContext,
     VodDetail detail,
     int lineIndex,
-    ParsedSourceSite? site,
-  ) => showModalBottomSheet<void>(
+    ParsedSourceSite? site, {
+    MediaDomain? preferredDomain,
+  }) => showModalBottomSheet<void>(
     context: pageContext,
     useSafeArea: true,
     isScrollControlled: true,
@@ -785,6 +851,7 @@ class _DetailPageState extends ConsumerState<DetailPage> {
                                         lineIndex: lineIndex,
                                         episode: ep,
                                         site: site,
+                                        preferredDomain: preferredDomain,
                                       );
                                   if (!mounted || !pageContext.mounted) return;
                                   showGemiToast(pageContext, msg);

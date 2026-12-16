@@ -41,11 +41,14 @@ class GemiNekoShell extends ConsumerStatefulWidget {
     WidgetRef ref,
     String title, {
     bool manga = false,
+    SearchDomain? domain,
   }) {
     if (ModalRoute.isCurrentOf(context) != true) return;
     ref.read(_pendingSearch.notifier).update((
       title: title,
-      domain: manga ? SearchDomain.manga : SearchDomain.video,
+      domain:
+          domain ??
+          (manga ? SearchDomain.manga : SearchDomain.cinema),
     ));
     if (context.canPop()) {
       context.pop();

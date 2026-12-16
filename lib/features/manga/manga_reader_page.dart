@@ -17,6 +17,7 @@ import '../../app/app_state.dart';
 import '../../app/motion.dart';
 import '../../app/theme.dart';
 import '../../core/manga_reading_mode.dart';
+import '../../core/media_domain.dart';
 import '../../data/db/app_database.dart';
 import '../../protocols/maccms/maccms_client.dart';
 import '../../protocols/manga/manga_client.dart';
@@ -490,6 +491,7 @@ class _MangaReaderPageState extends ConsumerState<_ReadingSession> {
             durationMs: _totalPages,
             updatedAt: DateTime.now().millisecondsSinceEpoch,
           ),
+          domain: MediaDomain.manga,
         );
   }
 

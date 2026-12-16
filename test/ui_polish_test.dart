@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:io';
 import 'dart:ui' show PointerDeviceKind;
 
 import 'package:dio/dio.dart';
@@ -14,6 +15,8 @@ import 'package:gemineko_app/app/offline_state.dart';
 import 'package:gemineko_app/app/theme.dart';
 import 'package:gemineko_app/core/anime4k_preset.dart';
 import 'package:gemineko_app/core/manga_reading_mode.dart';
+import 'package:gemineko_app/core/media_domain.dart';
+import 'package:gemineko_app/data/backup/local_backup.dart';
 import 'package:gemineko_app/data/db/app_database.dart';
 import 'package:gemineko_app/data/sync/webdav_sync.dart';
 import 'package:gemineko_app/features/detail/detail_page.dart';
@@ -32,6 +35,7 @@ import 'package:gemineko_app/shared/widgets/detail_components.dart';
 import 'package:gemineko_app/shared/widgets/expressive_buttons.dart';
 import 'package:gemineko_app/shared/widgets/floating_glass_dock.dart';
 import 'package:gemineko_app/shared/widgets/gemi_surfaces.dart';
+import 'package:gemineko_app/shared/widgets/morphing_top_search.dart';
 import 'package:gemineko_app/shared/widgets/proxied_image.dart';
 import 'package:gemineko_app/shared/widgets/theme_wave_overlay.dart';
 import 'package:gemineko_app/shared/widgets/wavy_progress_bar.dart';
@@ -146,7 +150,7 @@ void main() {
       await tester.enterText(field, ' 远山 ');
       await tester.pump();
       expect(requests, 0);
-      await tap(tester, find.text('全源并发搜片'));
+      await tap(tester, find.text('全源并发搜影视'));
       expect(requests, 10);
       await tap(tester, find.byTooltip('关闭搜索'));
       await tap(tester, find.byTooltip('搜索'));
@@ -198,7 +202,7 @@ void main() {
       for (int i = 0; i < 11; i++) {
         await tester.enterText(field, '影片$i');
         await tester.pump();
-        await tap(tester, find.text('全源并发搜片'));
+        await tap(tester, find.text('全源并发搜影视'));
       }
       await tester.enterText(field, '');
       await tester.pumpAndSettle();
@@ -421,7 +425,7 @@ void main() {
         findsOneWidget,
       );
       // 切到影视域再切回漫画域，仍稳定记住已消费的目标漫画源
-      await tap(tester, find.byKey(const Key('browse-domain-video')));
+      await tap(tester, find.byKey(const Key('browse-domain-cinema')));
       await tap(tester, find.byKey(const Key('browse-domain-manga')));
       expect(
         find.descendant(
@@ -587,7 +591,7 @@ void main() {
       await tap(tester, find.byTooltip('搜索'));
       await tester.enterText(find.byType(TextField), '长夜');
       await tester.pump();
-      await tap(tester, find.text('全源并发搜片'));
+      await tap(tester, find.text('全源并发搜影视'));
       await tap(tester, find.text('2 源'));
       await tap(tester, find.text('第1集'));
       final fromA = engines.single.url!.host == 'a.example.test';
@@ -3520,7 +3524,7 @@ void main() {
         await tap(tester, find.byTooltip('关闭搜索'));
 
         // 切至影视番剧域显示空态及「浏览漫画索引」一键返回，并保留先前选中的纯搜漫画站
-        await tap(tester, find.byKey(const Key('browse-domain-video')));
+        await tap(tester, find.byKey(const Key('browse-domain-cinema')));
         expect(find.text('尚未导入外部片源'), findsOneWidget);
         await tap(tester, find.text('浏览漫画索引'));
         expect(
@@ -3592,10 +3596,13 @@ void main() {
         await tester.pumpAndSettle();
 
         await tap(tester, find.text('索引'));
+        // 影视域不包含 Kazumi 番剧规则源
+        expect(find.widgetWithText(GemiFilterPill, '番剧规则源'), findsNothing);
+        await tap(tester, find.byKey(const Key('browse-domain-anime')));
         await tap(tester, find.widgetWithText(GemiFilterPill, '番剧规则源'));
         expect(find.textContaining('该源为 Kazumi 规则源'), findsOneWidget);
         await tap(tester, find.text('去搜索番剧'));
-        expect(find.text('搜片或匹配片源标识'), findsOneWidget);
+        expect(find.text('搜番剧或匹配本地源'), findsOneWidget);
         await tap(tester, find.byTooltip('关闭搜索'));
 
         // 切至漫画域：首次 500 展示错误恢复，点重试成功出图
@@ -3605,8 +3612,8 @@ void main() {
         await tap(tester, find.text('重试'));
         expect(find.text('重试恢复漫画'), findsOneWidget);
 
-        // 切回影视番剧域依然记住先前选中的 Kazumi 番剧规则源
-        await tap(tester, find.byKey(const Key('browse-domain-video')));
+        // 切回番剧域依然记住先前选中的 Kazumi 番剧规则源
+        await tap(tester, find.byKey(const Key('browse-domain-anime')));
         expect(find.textContaining('该源为 Kazumi 规则源'), findsOneWidget);
         expect(tester.takeException(), isNull);
       },
@@ -3660,20 +3667,20 @@ void main() {
         expect(find.text('我的收藏'), findsOneWidget);
         expect(find.text('在追'), findsOneWidget);
         expect(find.text('看完'), findsOneWidget);
-        expect(find.byKey(const Key('shelf-filter-0')), findsOneWidget);
-        expect(find.byKey(const Key('shelf-filter-1')), findsOneWidget);
-        expect(find.byKey(const Key('shelf-filter-2')), findsOneWidget);
+        expect(find.byKey(const Key('shelf-filter-all')), findsOneWidget);
+        expect(find.byKey(const Key('shelf-filter-cinema')), findsOneWidget);
+        expect(find.byKey(const Key('shelf-filter-manga')), findsOneWidget);
         // 实时分段计数展示
         expect(
           find.descendant(
-            of: find.byKey(const Key('shelf-filter-0')),
+            of: find.byKey(const Key('shelf-filter-all')),
             matching: find.text('2'),
           ),
           findsOneWidget,
         );
 
         // 选「漫画」后分段动态变为「在读 / 读完」，且切至「历史」不重置筛选
-        await tap(tester, find.byKey(const Key('shelf-filter-2')));
+        await tap(tester, find.byKey(const Key('shelf-filter-manga')));
         expect(find.text('在读'), findsOneWidget);
         expect(find.text('读完'), findsOneWidget);
         expect(find.text('长夜漫画'), findsOneWidget);
@@ -3682,7 +3689,7 @@ void main() {
         await tap(tester, find.text('历史'));
         expect(
           tester
-              .widget<GemiFilterPill>(find.byKey(const Key('shelf-filter-2')))
+              .widget<GemiFilterPill>(find.byKey(const Key('shelf-filter-manga')))
               .selected,
           isTrue,
         );
@@ -3697,7 +3704,7 @@ void main() {
         );
 
         // 切至「影视」历史，展示影视历史与「影视」微标
-        await tap(tester, find.byKey(const Key('shelf-filter-1')));
+        await tap(tester, find.byKey(const Key('shelf-filter-cinema')));
         expect(find.text('星河'), findsOneWidget);
         expect(find.text('长夜漫画'), findsNothing);
         expect(
@@ -3709,7 +3716,7 @@ void main() {
         );
 
         // 切回「漫画」+「在读」验证漫画专属「标为读完 / 移回在读」动作
-        await tap(tester, find.byKey(const Key('shelf-filter-2')));
+        await tap(tester, find.byKey(const Key('shelf-filter-manga')));
         await tap(tester, find.text('在读'));
         await tap(tester, find.byTooltip('更多操作'));
         expect(find.text('标为读完'), findsOneWidget);
@@ -3727,7 +3734,7 @@ void main() {
         await tap(tester, find.text('查看全部离线缓存'));
         expect(
           tester
-              .widget<GemiFilterPill>(find.byKey(const Key('shelf-filter-0')))
+              .widget<GemiFilterPill>(find.byKey(const Key('shelf-filter-all')))
               .selected,
           isTrue,
         );
@@ -3967,7 +3974,7 @@ void main() {
         expect(
           tester
               .widget<GemiFilterPill>(
-                find.byKey(const Key('browse-domain-video')),
+                find.byKey(const Key('browse-domain-cinema')),
               )
               .selected,
           isTrue,
@@ -4143,7 +4150,7 @@ void main() {
         await tap(tester, find.text('收藏'));
 
         // 验证银幕红选中态 GemiFilterPill 焦点无叠加色、悬停合成背景对比度 ≥ 4.5:1
-        final Finder selectedPill = find.byKey(const Key('shelf-filter-0'));
+        final Finder selectedPill = find.byKey(const Key('shelf-filter-all'));
         final InkWell pillInk = tester.widget<InkWell>(
           find.descendant(of: selectedPill, matching: find.byType(InkWell)),
         );
@@ -4165,16 +4172,16 @@ void main() {
 
         // 验证删除源历史精确分流：关联漫画收藏归入漫画，已删影视源归入影视
         await tap(tester, find.text('历史'));
-        await tap(tester, find.byKey(const Key('shelf-filter-2')));
+        await tap(tester, find.byKey(const Key('shelf-filter-manga')));
         expect(find.text('仅靠收藏判定漫画'), findsOneWidget);
         expect(find.text('已删源影视反例'), findsNothing);
-        await tap(tester, find.byKey(const Key('shelf-filter-1')));
+        await tap(tester, find.byKey(const Key('shelf-filter-cinema')));
         expect(find.text('已删源影视反例'), findsOneWidget);
         expect(find.text('仅靠收藏判定漫画'), findsNothing);
 
         // 验证离线分段漫画筛选准确区分「1 个已缓存可播剧集（共 2 个离线任务）」
         await tap(tester, find.text('离线'));
-        await tap(tester, find.byKey(const Key('shelf-filter-2')));
+        await tap(tester, find.byKey(const Key('shelf-filter-manga')));
         expect(
           find.textContaining('1 个已缓存可播剧集（共 2 个离线任务）'),
           findsOneWidget,
@@ -4185,9 +4192,780 @@ void main() {
         await tap(tester, find.text('去发现漫画'));
         expect(c.read(activeChannelProvider), GemiNekoChannel.manga);
         await tap(tester, find.text('收藏'));
-        await tap(tester, find.byKey(const Key('shelf-filter-1')));
+        await tap(tester, find.byKey(const Key('shelf-filter-cinema')));
         await tap(tester, find.text('去发现影视'));
         expect(c.read(activeChannelProvider), GemiNekoChannel.cinema);
+        expect(tester.takeException(), isNull);
+      },
+    );
+
+    testWidgets(
+      '三档拆分：索引页影视与番剧严格分类隔离，无动漫源给出明确引导，三域独立记忆选中源',
+      (tester) async {
+        final List<String> animeTypeQueries = <String>[];
+        final c = await launchPage(
+          tester,
+          size: const Size(390, 844),
+          catalog: (RequestOptions r) {
+            if (r.uri.host == 'mixed.example.test') {
+              final String? t = r.uri.queryParameters['t'];
+              if (t != null) animeTypeQueries.add(t);
+              if (r.uri.queryParameters['ac'] == 'list') {
+                return jsonBody({
+                  'class': [
+                    {'type_id': 1, 'type_name': '电影'},
+                    {'type_id': 2, 'type_name': '国产剧'},
+                    {'type_id': 3, 'type_name': '日本动漫'},
+                    {'type_id': 4, 'type_name': '国产番剧'},
+                  ],
+                });
+              }
+              if (t == '3') {
+                return jsonBody({
+                  'page': 1,
+                  'pagecount': 1,
+                  'list': [
+                    {
+                      'vod_id': 'a1',
+                      'vod_name': '新番物语',
+                      'type_name': '日本动漫',
+                    },
+                  ],
+                });
+              }
+              return jsonBody({
+                'page': 1,
+                'pagecount': 1,
+                'list': [
+                  {
+                    'vod_id': 'm1',
+                    'vod_name': '院线大片',
+                    'type_name': '电影',
+                  },
+                  {
+                    'vod_id': 'a_leak',
+                    'vod_name': '混入动漫',
+                    'type_name': '日本动漫',
+                  },
+                ],
+              });
+            }
+            if (r.uri.host == 'movieonly.example.test') {
+              return jsonBody({
+                'class': [
+                  {'type_id': 10, 'type_name': '动作片'},
+                ],
+                'page': 1,
+                'pagecount': 1,
+                'list': [
+                  {
+                    'vod_id': 'mo1',
+                    'vod_name': '纯影作品',
+                    'type_name': '动作片',
+                  },
+                ],
+              });
+            }
+            return jsonBody({'list': []});
+          },
+        );
+        const ParsedSourceSite mixedSite = ParsedSourceSite(
+          sourceKey: 'mixed',
+          name: '综合站',
+          apiUrl: 'https://mixed.example.test/vod',
+        );
+        const ParsedSourceSite movieOnlySite = ParsedSourceSite(
+          sourceKey: 'movie_only',
+          name: '纯影视站',
+          apiUrl: 'https://movieonly.example.test/vod',
+        );
+        final ParsedSourceSite kazumi = SubscriptionParser.parseRaw(
+          jsonEncode({
+            'name': '纯番剧站',
+            'baseURL': 'https://anime.only.example.test',
+            'searchURL': 'https://anime.only.example.test/s?q=@keyword',
+            'searchList': '//li',
+            'searchName': './/a/text()',
+            'searchResult': './/a/@href',
+            'chapterRoads': '//ul',
+            'chapterResult': './/a',
+          }),
+        ).sites.single;
+        final ParsedSourceSite manga = makeMangaSite(
+          name: '漫画专站',
+          host: 'manga.only.example.test',
+          rankUrl: '',
+        );
+        c.read(importedSourcesProvider.notifier).importSites([
+          mixedSite,
+          movieOnlySite,
+          kazumi,
+          manga,
+        ]);
+        await tester.pumpAndSettle();
+
+        await tap(tester, find.text('索引'));
+        // 1. 影视域：不含 Kazumi 源、隐藏动漫分类，且全部分类过滤掉混入的动漫条目
+        expect(find.widgetWithText(GemiFilterPill, '纯番剧站'), findsNothing);
+        expect(find.widgetWithText(GemiFilterPill, '电影'), findsOneWidget);
+        expect(find.widgetWithText(GemiFilterPill, '日本动漫'), findsNothing);
+        expect(find.text('院线大片'), findsOneWidget);
+        expect(find.text('混入动漫'), findsNothing);
+
+        // 2. 番剧域：自动选中综合站首个动漫分类并直接展示番剧，隐藏电影/国产剧分类
+        await tap(tester, find.byKey(const Key('browse-domain-anime')));
+        expect(find.widgetWithText(GemiFilterPill, '纯番剧站'), findsOneWidget);
+        expect(find.widgetWithText(GemiFilterPill, '日本动漫'), findsOneWidget);
+        expect(find.widgetWithText(GemiFilterPill, '国产番剧'), findsOneWidget);
+        expect(find.widgetWithText(GemiFilterPill, '电影'), findsNothing);
+        expect(find.text('新番物语'), findsOneWidget);
+        expect(animeTypeQueries, contains('3'));
+
+        // 3. 在番剧域选到无动漫分类的「纯影视站」：给出明确提示与一键前往影视索引
+        await tap(tester, find.widgetWithText(GemiFilterPill, '纯影视站'));
+        expect(find.text('纯影视站 未提供动漫/番剧分类'), findsOneWidget);
+        await tap(tester, find.text('前往影视索引'));
+        expect(
+          tester
+              .widget<GemiFilterPill>(
+                find.byKey(const Key('browse-domain-cinema')),
+              )
+              .selected,
+          isTrue,
+        );
+        expect(find.text('纯影作品'), findsOneWidget);
+        expect(tester.takeException(), isNull);
+      },
+    );
+
+    testWidgets(
+      '三档拆分：全局搜索影视/番剧/漫画隔离检索与本地源按域直达，收藏四档与离线按域过滤',
+      (tester) async {
+        final List<String> searchedHosts = <String>[];
+        final c = await launchPage(
+          tester,
+          size: const Size(360, 640),
+          catalog: (RequestOptions r) {
+            searchedHosts.add(r.uri.host);
+            if (r.uri.host == 'rules.example.test') {
+              return ResponseBody.fromString(
+                '<li class="result"><a href="/a/1">星际番剧</a></li>',
+                200,
+              );
+            }
+            if (r.uri.host == 'comic.three.example.test') {
+              return jsonBody({
+                'list': [
+                  {'id': 'c1', 'name': '星际漫画', 'author': '画师'},
+                ],
+              });
+            }
+            return jsonBody({
+              'class': [
+                {'type_id': 1, 'type_name': '科幻片'},
+                {'type_id': 2, 'type_name': '日本动漫'},
+              ],
+              'list': [
+                {
+                  'vod_id': 'v1',
+                  'vod_name': '星际电影',
+                  'type_name': '科幻片',
+                },
+                {
+                  'vod_id': 'v2',
+                  'vod_name': '星际番剧',
+                  'type_name': '日本动漫',
+                },
+              ],
+            });
+          },
+        );
+        final ParsedSourceSite kazumi = SubscriptionParser.parseRaw(
+          jsonEncode(sampleRule()),
+        ).sites.single;
+        final ParsedSourceSite manga = makeMangaSite(
+          name: '三档漫画站',
+          host: 'comic.three.example.test',
+          rankUrl: '',
+        );
+        c.read(importedSourcesProvider.notifier).importSites([
+          site,
+          kazumi,
+          manga,
+        ]);
+        await tester.pumpAndSettle();
+
+        // 1. 全局搜索三档检索隔离
+        await tap(tester, find.byTooltip('搜索'));
+        final Finder searchPanel = find.byKey(const Key('search-results'));
+        expect(
+          find.descendant(of: searchPanel, matching: find.text('影视')),
+          findsOneWidget,
+        );
+        expect(
+          find.descendant(of: searchPanel, matching: find.text('番剧')),
+          findsOneWidget,
+        );
+        expect(
+          find.descendant(of: searchPanel, matching: find.text('漫画')),
+          findsOneWidget,
+        );
+
+        // 影视档：不请求 Kazumi 源，且滤除 MacCMS 的日本动漫条目
+        searchedHosts.clear();
+        await tester.enterText(find.byType(TextField), '星际');
+        await tester.pump();
+        await tap(tester, find.text('全源并发搜影视'));
+        expect(searchedHosts.contains('rules.example.test'), isFalse);
+        expect(
+          find.descendant(of: searchPanel, matching: find.text('星际电影')),
+          findsOneWidget,
+        );
+        expect(
+          find.descendant(of: searchPanel, matching: find.text('星际番剧')),
+          findsNothing,
+        );
+
+        // 切至番剧档：并发请求 Kazumi + MacCMS 并聚类番剧，滤除科幻片电影
+        searchedHosts.clear();
+        await tap(
+          tester,
+          find.descendant(of: searchPanel, matching: find.text('番剧')),
+        );
+        expect(searchedHosts.contains('rules.example.test'), isTrue);
+        expect(
+          find.descendant(of: searchPanel, matching: find.text('星际番剧')),
+          findsOneWidget,
+        );
+        expect(
+          find.descendant(of: searchPanel, matching: find.text('2 源')),
+          findsOneWidget,
+        );
+        expect(
+          find.descendant(of: searchPanel, matching: find.text('星际电影')),
+          findsNothing,
+        );
+
+        // 在番剧搜索档点击本地 MacCMS 综合源「甲」-> 直达索引页「番剧」域并选中该源
+        await tester.enterText(find.byType(TextField), '甲');
+        await tester.pump();
+        await tap(
+          tester,
+          find.descendant(of: searchPanel, matching: find.text('甲')),
+        );
+        expect(find.text('资源索引'), findsOneWidget);
+        expect(
+          tester
+              .widget<GemiFilterPill>(
+                find.byKey(const Key('browse-domain-anime')),
+              )
+              .selected,
+          isTrue,
+        );
+
+        // 2. 收藏四档 + 跨频道收藏防误归类 + 历史三类微标 + 离线按域过滤
+        // 即使当前停留在漫画频道，收藏一部科幻片也准确归入 cinema、收藏一部日本动漫准确归入 anime
+        c
+            .read(activeChannelProvider.notifier)
+            .setChannel(GemiNekoChannel.manga);
+        c.read(favoritesProvider.notifier).toggle(
+          VodDetail(
+            sourceKey: site.sourceKey,
+            sourceName: site.name,
+            vodId: 'f1',
+            title: '跨频道电影',
+            subTitle: '',
+            cover: '',
+            remarks: '',
+            year: '',
+            area: '',
+            typeName: '科幻片',
+            actors: '',
+            director: '',
+            summary: '',
+            updatedAt: '',
+            playLines: const <PlayLine>[],
+          ),
+        );
+        c.read(favoritesProvider.notifier).toggle(
+          VodDetail(
+            sourceKey: site.sourceKey,
+            sourceName: site.name,
+            vodId: 'f2',
+            title: '跨频道新番',
+            subTitle: '',
+            cover: '',
+            remarks: '',
+            year: '',
+            area: '',
+            typeName: '日本动漫',
+            actors: '',
+            director: '',
+            summary: '',
+            updatedAt: '',
+            playLines: const <PlayLine>[],
+          ),
+        );
+        // 写入未收藏的 MacCMS 番剧历史（依赖本机 itemMediaDomainsProvider 记录区分影视/番剧）
+        c.read(watchHistoryProvider.notifier).save(
+          WatchProgressData(
+            itemKey: '${site.sourceKey}:h_anime',
+            sourceKey: site.sourceKey,
+            vodId: 'h_anime',
+            title: '未收藏番剧历史',
+            coverUrl: '',
+            lineIndex: 0,
+            episodeOrdinal: 4,
+            episodeLabel: '第4集',
+            positionMs: 120000,
+            durationMs: 1440000,
+            updatedAt: 200,
+          ),
+          domain: MediaDomain.anime,
+        );
+        c.read(watchHistoryProvider.notifier).save(
+          WatchProgressData(
+            itemKey: '${site.sourceKey}:h_movie',
+            sourceKey: site.sourceKey,
+            vodId: 'h_movie',
+            title: '未收藏电影历史',
+            coverUrl: '',
+            lineIndex: 0,
+            episodeOrdinal: 1,
+            episodeLabel: 'HD',
+            positionMs: 60000,
+            durationMs: 6000000,
+            updatedAt: 100,
+          ),
+          domain: MediaDomain.cinema,
+        );
+        final int now = DateTime(2026, 6, 1).millisecondsSinceEpoch;
+        final AppDatabase db = c.read(appDatabaseProvider);
+        await db.putSetting(
+          kOfflineDownloadsSettingKey,
+          jsonEncode([
+            OfflineEpisodeTask(
+              taskId: 'off-anime',
+              sourceKey: site.sourceKey,
+              sourceName: site.name,
+              vodId: 'f2',
+              title: '跨频道新番',
+              lineIndex: 0,
+              lineName: '直连',
+              episodeOrdinal: 1,
+              episodeLabel: '第1集',
+              sourceUrl: 'https://v.example.test/a.mp4',
+              kind: 'direct',
+              status: OfflineDownloadStatus.completed,
+              downloadedBytes: 2048,
+              totalBytes: 2048,
+              localDirName: 'off-anime',
+              entryFileName: 'a.mp4',
+              createdAt: now,
+              updatedAt: now,
+            ).toJson(),
+            OfflineEpisodeTask(
+              taskId: 'off-cinema',
+              sourceKey: site.sourceKey,
+              sourceName: site.name,
+              vodId: 'f1',
+              title: '跨频道电影',
+              lineIndex: 0,
+              lineName: '直连',
+              episodeOrdinal: 1,
+              episodeLabel: '正片',
+              sourceUrl: 'https://v.example.test/c.mp4',
+              kind: 'direct',
+              status: OfflineDownloadStatus.completed,
+              downloadedBytes: 4096,
+              totalBytes: 4096,
+              localDirName: 'off-cinema',
+              entryFileName: 'c.mp4',
+              createdAt: now - 10,
+              updatedAt: now - 10,
+            ).toJson(),
+          ]),
+        );
+        await db.flush();
+        // 模拟重启重新水合，验证本机作品媒体域持久保留
+        c.invalidate(localDataProvider);
+        c.invalidate(offlineDownloadsProvider);
+        await tester.pumpAndSettle();
+
+        await tap(tester, find.text('收藏'));
+        expect(find.byKey(const Key('shelf-filter-all')), findsOneWidget);
+        expect(find.byKey(const Key('shelf-filter-cinema')), findsOneWidget);
+        expect(find.byKey(const Key('shelf-filter-anime')), findsOneWidget);
+        expect(find.byKey(const Key('shelf-filter-manga')), findsOneWidget);
+
+        await tap(tester, find.byKey(const Key('shelf-filter-anime')));
+        expect(find.text('跨频道新番'), findsOneWidget);
+        expect(find.text('跨频道电影'), findsNothing);
+
+        await tap(tester, find.text('历史'));
+        expect(find.text('未收藏番剧历史'), findsOneWidget);
+        expect(find.text('未收藏电影历史'), findsNothing);
+        expect(
+          find.descendant(
+            of: find.byType(ResumeTile),
+            matching: find.text('番剧'),
+          ),
+          findsOneWidget,
+        );
+
+        // 离线分段在「番剧」筛选下仅展示番剧缓存，并隐藏误清全部的「清空缓存」改为「查看全部」
+        await tap(tester, find.text('离线'));
+        expect(find.textContaining('跨频道新番'), findsOneWidget);
+        expect(find.textContaining('跨频道电影'), findsNothing);
+        expect(find.text('清空缓存'), findsNothing);
+        expect(find.text('查看全部'), findsOneWidget);
+        await tap(tester, find.text('查看全部'));
+        expect(find.text('清空缓存'), findsOneWidget);
+        expect(tester.takeException(), isNull);
+      },
+    );
+
+    testWidgets(
+      '三档审查回归 P0/P1：未收藏番剧离线直播不覆写归类，旧收藏脏 channel 自动纠正与正确路由',
+      (tester) async {
+        final Directory sandbox = Directory.systemTemp.createTempSync(
+          'gemineko_offline_p0_',
+        );
+        addTearDown(() {
+          if (sandbox.existsSync()) sandbox.deleteSync(recursive: true);
+        });
+        final Directory taskDir = Directory(
+          '${sandbox.path}/offline_cache/off-p0',
+        )..createSync(recursive: true);
+        File('${taskDir.path}/video.mp4').writeAsBytesSync(
+          List<int>.filled(64, 1),
+        );
+
+        final List<FakePlaybackEngine> engines = <FakePlaybackEngine>[];
+        final AppDatabase db = AppDatabase.memory();
+        addTearDown(db.close);
+
+        final ParsedSourceSite kazumi = SubscriptionParser.parseRaw(
+          jsonEncode(sampleRule()),
+        ).sites.single;
+
+        // 1. 预置：
+        // - 未收藏 MacCMS 番剧离线缓存（仅靠本机 item_media_domains_v1 记录 anime）；
+        // - 旧脏收藏 1：Kazumi 源但旧 channel='cinema'（应自动纠正为番剧）；
+        // - 旧脏收藏 2：MacCMS 视频源但旧 channel='manga'（应自动纠正为影视且进视频详情页）；
+        // - 旧脏收藏 3：MacCMS 视频源旧 channel='cinema'，但本机已记录明确 anime（应自动纠正为番剧）。
+        await db.replaceAllSources([
+          ManagedSource(site: site).toRow(0).toCompanion(false),
+          ManagedSource(site: kazumi).toRow(1).toCompanion(false),
+        ]);
+        await db.putSetting(
+          kItemMediaDomainsSettingKey,
+          encodeItemMediaDomains(<String, MediaDomain>{
+            '${site.sourceKey}:off_anime': MediaDomain.anime,
+            '${site.sourceKey}:upgraded_anime': MediaDomain.anime,
+          }),
+        );
+        final int now = DateTime(2026, 6, 1).millisecondsSinceEpoch;
+        await db.putSetting(
+          kOfflineDownloadsSettingKey,
+          jsonEncode([
+            OfflineEpisodeTask(
+              taskId: 'off-p0-task',
+              sourceKey: site.sourceKey,
+              sourceName: site.name,
+              vodId: 'off_anime',
+              title: '未收藏离线番剧',
+              lineIndex: 0,
+              lineName: '直连',
+              episodeOrdinal: 1,
+              episodeLabel: '第1集',
+              sourceUrl: 'https://v.example.test/off.mp4',
+              kind: 'mp4',
+              status: OfflineDownloadStatus.completed,
+              downloadedBytes: 64,
+              totalBytes: 64,
+              localDirName: 'off-p0',
+              entryFileName: 'video.mp4',
+              createdAt: now,
+              updatedAt: now,
+            ).toJson(),
+          ]),
+        );
+        await db.upsertFavorite(
+          fav
+              .copyWith(
+                channel: 'cinema',
+                sourceKey: kazumi.sourceKey,
+                vodId: 'k1',
+                itemKey: '${kazumi.sourceKey}:k1',
+                title: '旧脏Kazumi收藏',
+              )
+              .toCompanion(false),
+        );
+        await db.upsertFavorite(
+          fav
+              .copyWith(
+                channel: 'manga',
+                sourceKey: site.sourceKey,
+                vodId: 'dirty_m',
+                itemKey: '${site.sourceKey}:dirty_m',
+                title: '旧脏MacCMS漫画标收藏',
+              )
+              .toCompanion(false),
+        );
+        await db.upsertFavorite(
+          fav
+              .copyWith(
+                channel: 'cinema',
+                sourceKey: site.sourceKey,
+                vodId: 'upgraded_anime',
+                itemKey: '${site.sourceKey}:upgraded_anime',
+                title: '已纠偏番剧收藏',
+              )
+              .toCompanion(false),
+        );
+
+        tester.view.physicalSize = const Size(420, 860);
+        tester.view.devicePixelRatio = 1;
+        addTearDown(tester.view.reset);
+
+        final client = MacCmsClient(
+          dio: mockDio((RequestOptions r) => catalogResponse(r)),
+        );
+        addTearDown(client.close);
+        final metadata = mockDio((_) => ResponseBody.fromString('', 503));
+        addTearDown(() => metadata.close(force: true));
+
+        await tester.pumpWidget(
+          ProviderScope(
+            overrides: [
+              appDatabaseProvider.overrideWithValue(db),
+              macCmsClientProvider.overrideWithValue(client),
+              metadataDioProvider.overrideWithValue(metadata),
+              offlineRootDirProvider.overrideWithValue(() async => sandbox),
+              offlineDownloaderProvider.overrideWithValue(
+                WidgetOfflineDownloader(
+                  dio: client.transport,
+                  rootDirProvider: () async => sandbox,
+                ),
+              ),
+              offlineMediaServerProvider.overrideWithValue(
+                WidgetOfflineMediaServer(),
+              ),
+              hlsLocalProxyProvider.overrideWith((ref) {
+                final WidgetProxy proxy = WidgetProxy();
+                ref.onDispose(() => unawaited(proxy.close()));
+                return proxy;
+              }),
+              playbackEngineFactoryProvider.overrideWithValue(() {
+                final FakePlaybackEngine engine = FakePlaybackEngine(
+                  autoFirstFrame: true,
+                );
+                engines.add(engine);
+                return engine;
+              }),
+            ],
+            child: const GemiNekoApp(),
+          ),
+        );
+        await tester.pumpAndSettle();
+        final ProviderContainer container = ProviderScope.containerOf(
+          tester.element(find.byType(GemiNekoApp)),
+          listen: false,
+        );
+
+        // 确保发现页停在影视频道，再直接从收藏页离线分段播放未收藏番剧
+        expect(container.read(activeChannelProvider), GemiNekoChannel.cinema);
+        await tap(tester, find.text('收藏'));
+
+        // 验证 3 条旧脏收藏全部自动纠正归位
+        await tap(tester, find.byKey(const Key('shelf-filter-anime')));
+        expect(find.text('旧脏Kazumi收藏'), findsOneWidget);
+        expect(find.text('已纠偏番剧收藏'), findsOneWidget);
+        expect(find.text('旧脏MacCMS漫画标收藏'), findsNothing);
+
+        await tap(tester, find.byKey(const Key('shelf-filter-manga')));
+        expect(find.text('旧脏MacCMS漫画标收藏'), findsNothing);
+
+        await tap(tester, find.byKey(const Key('shelf-filter-cinema')));
+        expect(find.text('旧脏MacCMS漫画标收藏'), findsOneWidget);
+        // 点击旧脏 MacCMS（原标 manga）收藏应进入视频 DetailPage，而非漫画详情页
+        await tap(tester, find.text('旧脏MacCMS漫画标收藏'));
+        expect(find.byType(DetailPage), findsOneWidget);
+        await tap(tester, find.byTooltip('返回'));
+
+        // 从离线分段「番剧」筛选下直接起播未收藏离线番剧，推进 6 秒触发周期 save()
+        await tap(tester, find.text('离线'));
+        await tap(tester, find.byKey(const Key('shelf-filter-anime')));
+        expect(find.textContaining('未收藏离线番剧'), findsOneWidget);
+        await tester.tap(find.byTooltip('离线播放'));
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 350));
+        expect(find.byType(PlayerPage), findsOneWidget);
+        engines.single.durations.add(const Duration(minutes: 24));
+        engines.single.positions.add(const Duration(seconds: 35));
+        await tester.pump(const Duration(seconds: 6));
+        await tester.tap(find.byTooltip('返回'));
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 350));
+        await tester.pumpAndSettle();
+
+        // 模拟重启重新水合，确认未收藏离线番剧的归类仍为 anime（未被影视频道覆写为 cinema）
+        await db.flush();
+        container.invalidate(localDataProvider);
+        await tester.pumpAndSettle();
+        expect(
+          container.read(
+            itemMediaDomainsProvider,
+          )['${site.sourceKey}:off_anime'],
+          MediaDomain.anime,
+        );
+        expect(find.textContaining('未收藏离线番剧'), findsOneWidget);
+        await tap(tester, find.text('历史'));
+        expect(find.text('未收藏离线番剧'), findsOneWidget);
+        expect(
+          find.descendant(
+            of: find.byType(ResumeTile),
+            matching: find.text('番剧'),
+          ),
+          findsOneWidget,
+        );
+        expect(tester.takeException(), isNull);
+      },
+    );
+
+    testWidgets(
+      '三档审查回归 P1/P2：不可用搜索域高亮同步、缺 typeName 详情保留入口域、索引忽略 t 仍过滤与缺失源重导自动恢复',
+      (tester) async {
+        final c = await launchPage(
+          tester,
+          size: const Size(390, 844),
+          catalog: (RequestOptions r) {
+            if (r.uri.host == 'rules.example.test') {
+              return ResponseBody.fromString(
+                '<li class="result"><a href="/a/1">无类新番</a></li>',
+                200,
+              );
+            }
+            if (r.uri.host == 'ignore-t.example.test') {
+              if (r.uri.queryParameters['ac'] == 'list') {
+                return jsonBody({
+                  'class': [
+                    {'type_id': 1, 'type_name': '电影'},
+                    {'type_id': 2, 'type_name': '日本动漫'},
+                  ],
+                });
+              }
+              if (r.uri.queryParameters['ac'] == 'detail' &&
+                  r.uri.queryParameters['ids'] == 'no_type_1') {
+                return jsonBody({
+                  'list': [
+                    {
+                      'vod_id': 'no_type_1',
+                      'vod_name': '无类新番',
+                      'type_name': '',
+                      'vod_play_url': r'第1集$https://v.example.test/nt1.mp4',
+                    },
+                  ],
+                });
+              }
+              // 故意忽略 t 参数，同时返回电影和日本动漫，以及一条缺失 type_name 的作品
+              return jsonBody({
+                'page': 1,
+                'pagecount': 1,
+                'list': [
+                  {'vod_id': 'f1', 'vod_name': '误混电影', 'type_name': '电影'},
+                  {'vod_id': 'a1', 'vod_name': '纯正番剧', 'type_name': '日本动漫'},
+                  {'vod_id': 'no_type_1', 'vod_name': '无类新番', 'type_name': ''},
+                ],
+              });
+            }
+            return jsonBody({'list': []});
+          },
+        );
+        final ParsedSourceSite kazumi = SubscriptionParser.parseRaw(
+          jsonEncode(sampleRule()),
+        ).sites.single;
+        final ParsedSourceSite manga = makeMangaSite(
+          name: '纯漫站',
+          host: 'only.comic.example.test',
+          rankUrl: '',
+        );
+
+        // 1. 仅导入 Kazumi 与漫画源时，显式以 SearchDomain.cinema 打开搜索：
+        // 分段必须包含「影视」且高亮索引 0（而非错亮番剧），并允许一键切到番剧搜索
+        c.read(importedSourcesProvider.notifier).importSites([kazumi, manga]);
+        await tester.pumpAndSettle();
+        GemiNekoShell.searchOf(
+          tester.element(find.text('发现')),
+        ).openWithQuery('无类新番', domain: SearchDomain.cinema);
+        await tester.pumpAndSettle();
+        final Finder searchPanel = find.byKey(const Key('search-results'));
+        final SpringSegments segs = tester.widget<SpringSegments>(
+          find.descendant(
+            of: searchPanel,
+            matching: find.byType(SpringSegments),
+          ),
+        );
+        expect(segs.labels, const <String>['影视', '番剧', '漫画']);
+        expect(segs.index, 0);
+        expect(find.text('暂无已启用影视片源。'), findsOneWidget);
+
+        // 一键切到「番剧」后立刻搜出 Kazumi 结果
+        await tap(
+          tester,
+          find.descendant(of: searchPanel, matching: find.text('番剧')),
+        );
+        expect(
+          find.descendant(of: searchPanel, matching: find.text('无类新番')),
+          findsOneWidget,
+        );
+        await tap(tester, find.byTooltip('关闭搜索'));
+
+        // 2. 索引路由直达尚未导入的源 key -> 显示缺失提示；导入同 key 源后自动恢复选中
+        final GoRouter router = GoRouter.of(tester.element(find.text('发现')));
+        router.go(
+          '/browse',
+          extra: (sourceKey: 'ignore_t', nonce: 1, domain: MediaDomain.anime),
+        );
+        await tester.pumpAndSettle();
+        expect(find.text('未找到目标源'), findsOneWidget);
+
+        const ParsedSourceSite ignoreTSite = ParsedSourceSite(
+          sourceKey: 'ignore_t',
+          name: '忽略参数站',
+          apiUrl: 'https://ignore-t.example.test/vod',
+        );
+        c.read(importedSourcesProvider.notifier).importSites([ignoreTSite]);
+        await tester.pumpAndSettle();
+        // 自动恢复并落到番剧域，且即使服务端忽略 t 参数返回「误混电影」，也被前端严格滤除
+        expect(find.text('未找到目标源'), findsNothing);
+        expect(
+          tester
+              .widget<GemiFilterPill>(
+                find.byKey(const Key('browse-domain-anime')),
+              )
+              .selected,
+          isTrue,
+        );
+        expect(find.text('纯正番剧'), findsOneWidget);
+        expect(find.text('误混电影'), findsNothing);
+
+        // 3. 在发现页停在影视频道时，从索引「番剧」域点进缺 type_name 的「无类新番」详情页：
+        // 收藏与「全源搜同片」均保留入口番剧域，不回退为影视
+        expect(c.read(activeChannelProvider), GemiNekoChannel.cinema);
+        await tap(tester, find.text('无类新番'));
+        await tap(tester, find.byTooltip('收藏'));
+        final List<Favorite> favs = c.read(favoritesProvider);
+        expect(favs.single.channel, 'anime');
+        await tap(tester, find.text('全源搜同片'));
+        final SpringSegments afterSearchSegs = tester.widget<SpringSegments>(
+          find.descendant(
+            of: find.byKey(const Key('search-results')),
+            matching: find.byType(SpringSegments),
+          ),
+        );
+        expect(afterSearchSegs.labels[afterSearchSegs.index], '番剧');
         expect(tester.takeException(), isNull);
       },
     );

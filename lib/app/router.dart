@@ -1,6 +1,7 @@
 import 'package:go_router/go_router.dart';
 import 'package:material_ui/material_ui.dart';
 
+import '../core/media_domain.dart';
 import '../features/browse/browse_page.dart';
 import '../features/detail/detail_page.dart';
 import '../features/discover/discover_page.dart';
@@ -89,6 +90,7 @@ GoRouter createGemiNekoRouter() {
                 : const [],
             resume: state.uri.queryParameters['resume'] == '1',
             heroTag: state.uri.queryParameters['hero'],
+            domain: parseMediaDomain(state.uri.queryParameters['domain']),
           ),
         ),
       ),

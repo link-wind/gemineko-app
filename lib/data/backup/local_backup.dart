@@ -4,6 +4,7 @@ import '../../app/theme.dart';
 import '../../core/anime4k_preset.dart';
 import '../../core/danmaku/danmaku_model.dart';
 import '../../core/manga_reading_mode.dart';
+import '../../core/media_domain.dart';
 import '../../core/network/dio_factory.dart';
 import '../../protocols/kazumi/kazumi_rule.dart';
 import '../../protocols/maccms/maccms_client.dart';
@@ -52,6 +53,8 @@ class PlayerAndNetworkPrefs {
   }
 }
 
+const String kItemMediaDomainsSettingKey = 'item_media_domains_v1';
+
 class LocalBackup {
   const LocalBackup({
     required this.theme,
@@ -59,12 +62,14 @@ class LocalBackup {
     required this.sources,
     required this.favorites,
     required this.history,
+    this.itemDomains = const <String, MediaDomain>{},
   });
   final GemiNekoThemeConfig theme;
   final PlayerAndNetworkPrefs prefs;
   final List<Source> sources;
   final List<Favorite> favorites;
   final List<WatchProgressData> history;
+  final Map<String, MediaDomain> itemDomains;
 
   static Future<LocalBackup> read(AppDatabase db) async {
     final settings = await db.loadAllSettings();
@@ -78,6 +83,9 @@ class LocalBackup {
       sources: await db.loadAllSources(),
       favorites: await db.loadFavorites(),
       history: await db.loadWatchHistory(limit: -1),
+      itemDomains: decodeItemMediaDomains(
+        settings[kItemMediaDomainsSettingKey],
+      ),
     );
   }
 
@@ -88,6 +96,11 @@ class LocalBackup {
     Tombstones? tombstones,
     SourceAliases? sourceAliases,
   }) => db.transaction(() async {
+    final Map<String, String> previousSettings = await db.loadAllSettings();
+    final List<Source> previousSources = await db.loadAllSources();
+    final Map<String, MediaDomain> previousDomains = decodeItemMediaDomains(
+      previousSettings[kItemMediaDomainsSettingKey],
+    );
     var restoredSources = sources;
     var restoredFavorites = favorites;
     var restoredHistory = history;
@@ -95,9 +108,12 @@ class LocalBackup {
       await db.putSetting(tombstoneKey, jsonEncode(tombstones));
     } else {
       // 手工覆盖导入只为消失的记录创建墓碑，保留项清除旧墓碑。
-      final previous = await LocalBackup.read(db);
+      final List<Favorite> previousFavorites = await db.loadFavorites();
+      final List<WatchProgressData> previousHistory = await db.loadWatchHistory(
+        limit: -1,
+      );
       final sourcesTimes = await db.trackChanges('sources', {
-        for (final s in previous.sources) s.sourceKey: s.updatedAt,
+        for (final s in previousSources) s.sourceKey: s.updatedAt,
       }, sources.map((s) => s.sourceKey));
       restoredSources = [
         for (final r in sources)
@@ -107,7 +123,7 @@ class LocalBackup {
             r,
       ];
       final favoritesTimes = await db.trackChanges('favorites', {
-        for (final f in previous.favorites) f.itemKey: f.updatedAt,
+        for (final f in previousFavorites) f.itemKey: f.updatedAt,
       }, favorites.map((f) => f.itemKey));
       restoredFavorites = [
         for (final r in favorites)
@@ -117,7 +133,7 @@ class LocalBackup {
             r,
       ];
       final historyTimes = await db.trackChanges('history', {
-        for (final h in previous.history) h.itemKey: h.updatedAt,
+        for (final h in previousHistory) h.itemKey: h.updatedAt,
       }, history.map((h) => h.itemKey));
       restoredHistory = [
         for (final r in history)
@@ -130,6 +146,18 @@ class LocalBackup {
     if (sourceAliases != null) {
       await db.putSetting(sourceAliasKey, encodeSourceAliases(sourceAliases));
     }
+    final Map<String, MediaDomain> reconciledDomains = _reconcileItemDomains(
+      previousDomains: previousDomains,
+      previousSources: previousSources,
+      restoredSources: restoredSources,
+      restoredFavorites: restoredFavorites,
+      restoredHistory: restoredHistory,
+      offlineRawJson: previousSettings['offline_downloads_local'],
+    );
+    await db.putSetting(
+      kItemMediaDomainsSettingKey,
+      encodeItemMediaDomains(reconciledDomains),
+    );
     await db.putSetting(
       'theme',
       jsonEncode(LocalBackupCodec.themeJson(theme)),
@@ -149,6 +177,93 @@ class LocalBackup {
       batch.insertAll(db.watchProgress, restoredHistory);
     });
   });
+
+  static Map<String, MediaDomain> _reconcileItemDomains({
+    required Map<String, MediaDomain> previousDomains,
+    required List<Source> previousSources,
+    required List<Source> restoredSources,
+    required List<Favorite> restoredFavorites,
+    required List<WatchProgressData> restoredHistory,
+    required String? offlineRawJson,
+  }) {
+    if (previousDomains.isEmpty) return const <String, MediaDomain>{};
+    final Set<String> offlineItemKeys = <String>{};
+    if (offlineRawJson != null && offlineRawJson.trim().isNotEmpty) {
+      try {
+        final Object? decoded = jsonDecode(offlineRawJson);
+        if (decoded is List) {
+          for (final Object? entry in decoded) {
+            if (entry is Map &&
+                entry['sourceKey'] is String &&
+                entry['vodId'] is String) {
+              offlineItemKeys.add('${entry['sourceKey']}:${entry['vodId']}');
+            }
+          }
+        }
+      } catch (_) {}
+    }
+    final Set<String> validRestoredItems = <String>{
+      for (final Favorite f in restoredFavorites) f.itemKey,
+      for (final WatchProgressData h in restoredHistory) h.itemKey,
+    };
+    final Map<String, String> prevIdentityByKey = <String, String>{
+      for (final Source s in previousSources)
+        s.sourceKey: SubscriptionParser.sourceIdentity(s.apiUrl, s.protocol),
+    };
+    final Map<String, Source> restoredByKey = <String, Source>{
+      for (final Source s in restoredSources) s.sourceKey: s,
+    };
+    final Map<String, Source> restoredByIdentity = <String, Source>{
+      for (final Source s in restoredSources)
+        SubscriptionParser.sourceIdentity(s.apiUrl, s.protocol): s,
+    };
+
+    bool compatible(String protocol, MediaDomain d) => switch (protocol) {
+      'manga' => d == MediaDomain.manga,
+      'kazumi' => d == MediaDomain.anime,
+      _ => d != MediaDomain.manga,
+    };
+
+    final Map<String, MediaDomain> out = <String, MediaDomain>{};
+    for (final MapEntry<String, MediaDomain> entry in previousDomains.entries) {
+      final int colon = entry.key.indexOf(':');
+      if (colon <= 0 || colon >= entry.key.length - 1) continue;
+      final String oldSourceKey = entry.key.substring(0, colon);
+      final String vodId = entry.key.substring(colon + 1);
+      final String? oldIdentity = prevIdentityByKey[oldSourceKey];
+      final bool isOffline = offlineItemKeys.contains(entry.key);
+
+      if (oldIdentity != null) {
+        final Source? matchedNew = restoredByIdentity[oldIdentity];
+        if (matchedNew != null) {
+          final String mappedKey = '${matchedNew.sourceKey}:$vodId';
+          if (compatible(matchedNew.protocol, entry.value) &&
+              (validRestoredItems.contains(mappedKey) ||
+                  offlineItemKeys.contains(mappedKey))) {
+            out[mappedKey] = entry.value;
+          }
+          // 若离线任务仍引用旧 sourceKey 且未被新异站占用，保留旧键供离线筛选。
+          if (isOffline &&
+              mappedKey != entry.key &&
+              !restoredByKey.containsKey(oldSourceKey)) {
+            out[entry.key] = entry.value;
+          }
+          continue;
+        }
+        // 旧源不存在于新备份中：仅保留未被同 key 新异站覆盖的本机离线任务映射。
+        if (isOffline && !restoredByKey.containsKey(oldSourceKey)) {
+          out[entry.key] = entry.value;
+        }
+      } else {
+        // 已删除旧源的遗留映射：若新备份复用同 key 指向新源则绝不继承，避免串域。
+        if (!restoredByKey.containsKey(oldSourceKey) &&
+            (validRestoredItems.contains(entry.key) || isOffline)) {
+          out[entry.key] = entry.value;
+        }
+      }
+    }
+    return out;
+  }
 }
 
 typedef _Json = Map<String, dynamic>;

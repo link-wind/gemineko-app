@@ -8,6 +8,8 @@ import 'package:material_ui/material_ui.dart';
 import '../../app/app_state.dart';
 import '../../app/motion.dart';
 import '../../app/theme.dart';
+import '../../core/media_domain.dart';
+import '../../core/offline/offline_models.dart';
 import '../../data/db/app_database.dart';
 import '../../protocols/maccms/cinema_aggregator.dart';
 import '../../protocols/maccms/maccms_client.dart';
@@ -21,10 +23,13 @@ void openDetail(
   List<VodSummary>? alternatives,
   bool resume = false,
   String? heroTag,
+  MediaDomain? domain,
 }) {
   final Map<String, String> query = <String, String>{
     if (resume) 'resume': '1',
     if (heroTag != null && heroTag.isNotEmpty) 'hero': heroTag,
+    if (domain == MediaDomain.cinema || domain == MediaDomain.anime)
+      'domain': domain!.name,
   };
   context.push(
     Uri(
@@ -414,10 +419,12 @@ class SliverPosterGrid extends StatelessWidget {
     super.key,
     this.allItems,
     this.heroScope,
+    this.domain,
   });
   final List<VodSummary> items;
   final List<VodSummary>? allItems;
   final String? heroScope;
+  final MediaDomain? domain;
 
   @override
   Widget build(BuildContext context) {
@@ -429,6 +436,7 @@ class SliverPosterGrid extends StatelessWidget {
         heroTag: heroScope == null
             ? null
             : 'vod-$heroScope:${items[i].sourceKey}:${items[i].vodId}:$i',
+        domain: domain,
       ),
     );
   }
@@ -473,10 +481,12 @@ class _PosterGridTile extends StatelessWidget {
     required this.item,
     required this.allItems,
     this.heroTag,
+    this.domain,
   });
   final VodSummary item;
   final List<VodSummary>? allItems;
   final String? heroTag;
+  final MediaDomain? domain;
 
   @override
   Widget build(BuildContext context) {
@@ -499,12 +509,19 @@ class _PosterGridTile extends StatelessWidget {
               (s) => CinemaAggregator.normalizeTitleForMatch(s.title) == title,
             )
             .toList();
+        final MediaDomain? effectiveDomain =
+            detectExplicitVodDomain(
+              isKazumiSource: false,
+              typeName: item.typeName,
+            ) ??
+            domain;
         openDetail(
           context,
           item.sourceKey,
           item.vodId,
           alternatives: alternatives,
           heroTag: heroTag,
+          domain: effectiveDomain,
         );
       },
     );
@@ -610,6 +627,83 @@ resolveMangaCoverTransport(WidgetRef ref, String sourceKey) {
   );
 }
 
+/// 全站统一的媒体域归类解析（收藏 / 历史 / 离线 / 跳转共用）：
+/// 1. 已知源协议最高优先（manga → 漫画，kazumi → 番剧，MacCMS 视频源绝不归入漫画）；
+/// 2. 本机高置信度记录（可纠正旧收藏因早期按频道保存产生的 `cinema` / `anime` 误标）；
+/// 3. 关联收藏的 `channel`（对已知视频源忽略脏 `manga`）；
+/// 4. 已删漫画源启发式兜底，其余默认影视。
+MediaDomain resolveItemMediaDomain(
+  WidgetRef ref, {
+  required String itemKey,
+  required String sourceKey,
+  Favorite? favorite,
+  String episodeLabel = '',
+  int positionMs = 0,
+  int durationMs = 0,
+  bool videoOnly = false,
+}) {
+  final ManagedSource? source = ref
+      .watch(importedSourcesProvider)
+      .where((ManagedSource s) => s.site.sourceKey == sourceKey)
+      .firstOrNull;
+  if (source != null) {
+    if (source.site.isManga) {
+      return videoOnly ? MediaDomain.cinema : MediaDomain.manga;
+    }
+    if (source.site.isKazumi) return MediaDomain.anime;
+  }
+  final bool knownVideoSource = source != null && !source.site.isManga;
+
+  final MediaDomain? tracked = ref.watch(itemMediaDomainsProvider)[itemKey];
+  if (tracked != null) {
+    if (videoOnly || knownVideoSource) {
+      if (tracked == MediaDomain.anime || tracked == MediaDomain.cinema) {
+        return tracked;
+      }
+    } else {
+      return tracked;
+    }
+  }
+
+  final Favorite? fav =
+      favorite ??
+      ref
+          .watch(favoritesProvider)
+          .where((Favorite f) => f.itemKey == itemKey)
+          .firstOrNull;
+  final MediaDomain? favDomain = parseMediaDomain(fav?.channel);
+  if (favDomain != null) {
+    if (videoOnly || knownVideoSource) {
+      if (favDomain == MediaDomain.anime || favDomain == MediaDomain.cinema) {
+        return favDomain;
+      }
+    } else {
+      return favDomain;
+    }
+  }
+
+  if (!videoOnly && source == null) {
+    if (episodeLabel.contains('话') || episodeLabel.contains('卷')) {
+      return MediaDomain.manga;
+    }
+    if (durationMs > 0 &&
+        durationMs < 2000 &&
+        positionMs > 0 &&
+        positionMs <= durationMs) {
+      return MediaDomain.manga;
+    }
+  }
+  return MediaDomain.cinema;
+}
+
+MediaDomain resolveFavoriteMediaDomain(WidgetRef ref, Favorite favorite) =>
+    resolveItemMediaDomain(
+      ref,
+      itemKey: favorite.itemKey,
+      sourceKey: favorite.sourceKey,
+      favorite: favorite,
+    );
+
 extension CatalogProgress on WatchProgressData {
   double get fraction =>
       durationMs > 0 ? (positionMs / durationMs).clamp(0.0, 1.0) : 0;
@@ -625,37 +719,37 @@ extension CatalogProgress on WatchProgressData {
   String _description(bool manga) =>
       '${episode(manga)} · ${_positionMetric(manga)}';
 
-  /// 判定观看/阅读历史属于漫画还是影视：
-  /// 1. 优先匹配当前已导入源；
-  /// 2. 源已删除时回退关联收藏的 `channel`；
-  /// 3. 仍无匹配时按话/卷标题或页码量级辅助识别，避免删除漫画源后误归为影视。
-  bool isMangaProgress(WidgetRef ref) {
-    final ManagedSource? source = ref
-        .watch(importedSourcesProvider)
-        .where((ManagedSource s) => s.site.sourceKey == sourceKey)
-        .firstOrNull;
-    if (source != null) return source.site.isManga;
-    final Favorite? fav = ref
-        .watch(favoritesProvider)
-        .where((Favorite f) => f.itemKey == itemKey)
-        .firstOrNull;
-    if (fav != null) return fav.channel == 'manga';
-    if (episodeLabel.contains('话') || episodeLabel.contains('卷')) return true;
-    return durationMs > 0 &&
-        durationMs < 2000 &&
-        positionMs > 0 &&
-        positionMs <= durationMs;
-  }
+  MediaDomain resolveMediaDomain(WidgetRef ref) => resolveItemMediaDomain(
+    ref,
+    itemKey: itemKey,
+    sourceKey: sourceKey,
+    episodeLabel: episodeLabel,
+    positionMs: positionMs,
+    durationMs: durationMs,
+  );
 
-  void _resume(BuildContext context, bool manga) {
-    if (manga) {
+  bool isMangaProgress(WidgetRef ref) =>
+      resolveMediaDomain(ref) == MediaDomain.manga;
+
+  void _resume(BuildContext context, MediaDomain domain) {
+    if (domain == MediaDomain.manga) {
       context.push(
         Uri(pathSegments: ['', 'manga', 'detail', sourceKey, vodId]).toString(),
       );
     } else {
-      openDetail(context, sourceKey, vodId, resume: true);
+      openDetail(context, sourceKey, vodId, resume: true, domain: domain);
     }
   }
+}
+
+extension OfflineTaskDomain on OfflineEpisodeTask {
+  /// 判定离线视频缓存属于影视还是番剧（与收藏、历史共用统一归类规则）。
+  MediaDomain resolveMediaDomain(WidgetRef ref) => resolveItemMediaDomain(
+    ref,
+    itemKey: itemKey,
+    sourceKey: sourceKey,
+    videoOnly: true,
+  );
 }
 
 class ContinueWatchingCard extends ConsumerWidget {
@@ -664,7 +758,8 @@ class ContinueWatchingCard extends ConsumerWidget {
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
-    final bool manga = row.isMangaProgress(ref);
+    final MediaDomain mediaDomain = row.resolveMediaDomain(ref);
+    final bool manga = mediaDomain == MediaDomain.manga;
     final coverNet = manga
         ? resolveMangaCoverTransport(ref, row.sourceKey)
         : (dio: null, proxyKey: null, headers: const <String, String>{});
@@ -681,7 +776,7 @@ class ContinueWatchingCard extends ConsumerWidget {
         : Colors.white;
     return GemiInteractiveSurface(
       borderRadius: 12,
-      onTap: () => row._resume(context, manga),
+      onTap: () => row._resume(context, mediaDomain),
       child: DecoratedBox(
         position: DecorationPosition.foreground,
         decoration: BoxDecoration(
@@ -816,7 +911,13 @@ class ResumeTile extends ConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final GemiNekoSemanticColors gemi = context.gemiColors;
-    final bool isManga = row.isMangaProgress(ref);
+    final MediaDomain mediaDomain = row.resolveMediaDomain(ref);
+    final bool isManga = mediaDomain == MediaDomain.manga;
+    final IconData domainIcon = switch (mediaDomain) {
+      MediaDomain.manga => FLucideIcons.bookOpen,
+      MediaDomain.anime => FLucideIcons.tv,
+      MediaDomain.cinema => FLucideIcons.film,
+    };
     final coverNet = isManga
         ? resolveMangaCoverTransport(ref, row.sourceKey)
         : (dio: null, proxyKey: null, headers: const <String, String>{});
@@ -836,7 +937,7 @@ class ResumeTile extends ConsumerWidget {
         ),
       ),
       child: InkWell(
-        onTap: () => row._resume(context, isManga),
+        onTap: () => row._resume(context, mediaDomain),
         child: Padding(
           padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
           child: Row(
@@ -890,15 +991,13 @@ class ResumeTile extends ConsumerWidget {
                               mainAxisSize: MainAxisSize.min,
                               children: [
                                 Icon(
-                                  isManga
-                                      ? FLucideIcons.bookOpen
-                                      : FLucideIcons.film,
+                                  domainIcon,
                                   size: 10.5,
                                   color: gemi.mutedText,
                                 ),
                                 const SizedBox(width: 3),
                                 Text(
-                                  isManga ? '漫画' : '影视',
+                                  mediaDomain.label,
                                   maxLines: 1,
                                   style: TextStyle(
                                     fontSize: 10.5,

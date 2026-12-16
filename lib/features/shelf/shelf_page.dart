@@ -10,6 +10,7 @@ import '../../app/app_shell.dart';
 import '../../app/app_state.dart';
 import '../../app/offline_state.dart';
 import '../../app/theme.dart';
+import '../../core/media_domain.dart';
 import '../../data/db/app_database.dart';
 import '../../shared/widgets/catalog.dart';
 import '../../shared/widgets/expressive_buttons.dart';
@@ -25,8 +26,8 @@ class ShelfPage extends ConsumerStatefulWidget {
 class _ShelfPageState extends ConsumerState<ShelfPage> {
   int index = 0;
 
-  /// 会话内跨状态分段保持的媒体筛选（0: 全部，1: 影视，2: 漫画）。
-  int filter = 0;
+  /// 会话内跨状态分段保持的媒体筛选（`null` 表示全部）。
+  MediaDomain? filter;
 
   Future<void> _confirmClearOffline(
     BuildContext context,
@@ -55,14 +56,14 @@ class _ShelfPageState extends ConsumerState<ShelfPage> {
     }
   }
 
-  void _openFavorite(BuildContext context, Favorite f) {
-    if (f.channel == 'manga') {
+  void _openFavorite(BuildContext context, Favorite f, MediaDomain domain) {
+    if (domain == MediaDomain.manga) {
       context.push(
         Uri(pathSegments: ['', 'manga', 'detail', f.sourceKey, f.vodId])
             .toString(),
       );
     } else {
-      openDetail(context, f.sourceKey, f.vodId);
+      openDetail(context, f.sourceKey, f.vodId, domain: domain);
     }
   }
 
@@ -76,36 +77,62 @@ class _ShelfPageState extends ConsumerState<ShelfPage> {
   @override
   Widget build(BuildContext context) {
     final bool wide = MediaQuery.sizeOf(context).width >= 840;
-    bool matches(bool manga) => filter == 0 || manga == (filter == 2);
+    bool matches(MediaDomain domain) => filter == null || filter == domain;
 
     // 按当前分段按需订阅对应数据源，避免无关变更触发全量重算。
     int allCount = 0;
-    int videoCount = 0;
+    int cinemaCount = 0;
+    int animeCount = 0;
     int mangaCount = 0;
-    List<Favorite> visibleFavorites = const <Favorite>[];
+    List<({Favorite fav, MediaDomain domain})> visibleFavorites =
+        const <({Favorite fav, MediaDomain domain})>[];
     Map<String, WatchProgressData> progress =
         const <String, WatchProgressData>{};
     List<WatchProgressData> visibleHistory = const <WatchProgressData>[];
-    List<OfflineEpisodeTask> offlineTasks = const <OfflineEpisodeTask>[];
+    List<OfflineEpisodeTask> allOfflineTasks = const <OfflineEpisodeTask>[];
+    List<({OfflineEpisodeTask task, MediaDomain domain})> visibleOfflineTasks =
+        const <({OfflineEpisodeTask task, MediaDomain domain})>[];
 
     if (index == 3) {
-      offlineTasks = ref.watch(offlineDownloadsProvider);
-      allCount = offlineTasks.length;
-      videoCount = offlineTasks.length;
-      mangaCount = 0;
-    } else if (index == 2) {
-      final List<WatchProgressData> history = ref.watch(watchHistoryProvider);
-      final List<({WatchProgressData row, bool isManga})> tagged =
-          <({WatchProgressData row, bool isManga})>[
-            for (final WatchProgressData row in history)
-              (row: row, isManga: row.isMangaProgress(ref)),
+      allOfflineTasks = ref.watch(offlineDownloadsProvider);
+      final List<({OfflineEpisodeTask task, MediaDomain domain})> tagged =
+          <({OfflineEpisodeTask task, MediaDomain domain})>[
+            for (final OfflineEpisodeTask task in allOfflineTasks)
+              (task: task, domain: task.resolveMediaDomain(ref)),
           ];
       allCount = tagged.length;
-      mangaCount = tagged.where((e) => e.isManga).length;
-      videoCount = allCount - mangaCount;
+      for (final entry in tagged) {
+        if (entry.domain == MediaDomain.anime) {
+          animeCount++;
+        } else {
+          cinemaCount++;
+        }
+      }
+      visibleOfflineTasks = <({OfflineEpisodeTask task, MediaDomain domain})>[
+        for (final entry in tagged)
+          if (matches(entry.domain)) entry,
+      ];
+    } else if (index == 2) {
+      final List<WatchProgressData> history = ref.watch(watchHistoryProvider);
+      final List<({WatchProgressData row, MediaDomain domain})> tagged =
+          <({WatchProgressData row, MediaDomain domain})>[
+            for (final WatchProgressData row in history)
+              (row: row, domain: row.resolveMediaDomain(ref)),
+          ];
+      allCount = tagged.length;
+      for (final entry in tagged) {
+        switch (entry.domain) {
+          case MediaDomain.cinema:
+            cinemaCount++;
+          case MediaDomain.anime:
+            animeCount++;
+          case MediaDomain.manga:
+            mangaCount++;
+        }
+      }
       visibleHistory = <WatchProgressData>[
         for (final entry in tagged)
-          if (matches(entry.isManga)) entry.row,
+          if (matches(entry.domain)) entry.row,
       ];
     } else {
       final String status = index == 0 ? 'WATCHING' : 'COMPLETED';
@@ -113,12 +140,26 @@ class _ShelfPageState extends ConsumerState<ShelfPage> {
           .watch(favoritesProvider)
           .where((Favorite f) => f.status == status)
           .toList();
-      allCount = favorites.length;
-      mangaCount = favorites.where((Favorite f) => f.channel == 'manga').length;
-      videoCount = allCount - mangaCount;
-      visibleFavorites = favorites
-          .where((Favorite f) => matches(f.channel == 'manga'))
-          .toList();
+      final List<({Favorite fav, MediaDomain domain})> tagged =
+          <({Favorite fav, MediaDomain domain})>[
+            for (final Favorite f in favorites)
+              (fav: f, domain: resolveFavoriteMediaDomain(ref, f)),
+          ];
+      allCount = tagged.length;
+      for (final entry in tagged) {
+        switch (entry.domain) {
+          case MediaDomain.cinema:
+            cinemaCount++;
+          case MediaDomain.anime:
+            animeCount++;
+          case MediaDomain.manga:
+            mangaCount++;
+        }
+      }
+      visibleFavorites = <({Favorite fav, MediaDomain domain})>[
+        for (final entry in tagged)
+          if (matches(entry.domain)) entry,
+      ];
       if (index == 0) {
         // 本地历史以 itemKey 为主键，每部作品只保留最新进度。
         final List<WatchProgressData> history = ref.watch(watchHistoryProvider);
@@ -128,8 +169,7 @@ class _ShelfPageState extends ConsumerState<ShelfPage> {
       }
     }
 
-    final bool mangaFilter = filter == 2;
-    final List<String> segmentLabels = mangaFilter
+    final List<String> segmentLabels = filter == MediaDomain.manga
         ? const <String>['在读', '读完', '历史', '离线']
         : const <String>['在追', '看完', '历史', '离线'];
     final double textHeight = MediaQuery.textScalerOf(context).scale(14);
@@ -168,21 +208,49 @@ class _ShelfPageState extends ConsumerState<ShelfPage> {
                         mainAxisSize: MainAxisSize.min,
                         children: [
                           for (final (
-                            int idx,
+                            MediaDomain? target,
+                            Key key,
                             String label,
                             IconData? icon,
                             int count,
-                          ) in <(int, String, IconData?, int)>[
-                            (0, '全部', null, allCount),
-                            (1, '影视', FLucideIcons.clapperboard, videoCount),
-                            (2, '漫画', FLucideIcons.bookOpen, mangaCount),
+                          ) in <(MediaDomain?, Key, String, IconData?, int)>[
+                            (
+                              null,
+                              const Key('shelf-filter-all'),
+                              '全部',
+                              null,
+                              allCount,
+                            ),
+                            (
+                              MediaDomain.cinema,
+                              const Key('shelf-filter-cinema'),
+                              '影视',
+                              FLucideIcons.clapperboard,
+                              cinemaCount,
+                            ),
+                            (
+                              MediaDomain.anime,
+                              const Key('shelf-filter-anime'),
+                              '番剧',
+                              FLucideIcons.tv,
+                              animeCount,
+                            ),
+                            (
+                              MediaDomain.manga,
+                              const Key('shelf-filter-manga'),
+                              '漫画',
+                              FLucideIcons.bookOpen,
+                              mangaCount,
+                            ),
                           ])
                             Padding(
-                              padding: EdgeInsets.only(right: idx < 2 ? 6 : 0),
+                              padding: EdgeInsets.only(
+                                right: target == MediaDomain.manga ? 0 : 6,
+                              ),
                               child: GemiFilterPill(
-                                key: Key('shelf-filter-$idx'),
+                                key: key,
                                 label: label,
-                                selected: filter == idx,
+                                selected: filter == target,
                                 leading: icon == null
                                     ? null
                                     : Padding(
@@ -197,7 +265,7 @@ class _ShelfPageState extends ConsumerState<ShelfPage> {
                                         child: Text('$count'),
                                       )
                                     : null,
-                                onTap: () => setState(() => filter = idx),
+                                onTap: () => setState(() => filter = target),
                               ),
                             ),
                         ],
@@ -210,7 +278,7 @@ class _ShelfPageState extends ConsumerState<ShelfPage> {
             SliverPadding(
               padding: EdgeInsets.fromLTRB(16, 0, 16, wide ? 32 : 120),
               sliver: index == 3
-                  ? _offline(wide, offlineTasks)
+                  ? _offline(wide, allOfflineTasks, visibleOfflineTasks)
                   : index == 2
                   ? _history(wide, visibleHistory)
                   : visibleFavorites.isEmpty
@@ -233,12 +301,15 @@ class _ShelfPageState extends ConsumerState<ShelfPage> {
                               ),
                           itemCount: visibleFavorites.length,
                           itemBuilder: (context, i) {
-                            final f = visibleFavorites[i];
+                            final entry = visibleFavorites[i];
+                            final Favorite f = entry.fav;
                             return _FavoritePoster(
                               key: ValueKey(f.itemKey),
                               favorite: f,
+                              domain: entry.domain,
                               progress: index == 0 ? progress[f.itemKey] : null,
-                              onTap: () => _openFavorite(context, f),
+                              onTap: () =>
+                                  _openFavorite(context, f, entry.domain),
                             );
                           },
                         );
@@ -260,42 +331,56 @@ class _ShelfPageState extends ConsumerState<ShelfPage> {
       String action,
       GemiNekoChannel? targetChannel,
     ) = switch ((watching, filter)) {
-      (true, 2) => (
+      (true, MediaDomain.manga) => (
         FLucideIcons.bookOpen,
         '还没有在读的漫画',
         '在漫画详情页点击收藏按钮即可加入追踪。',
         '去发现漫画',
         GemiNekoChannel.manga,
       ),
-      (true, 1) => (
+      (true, MediaDomain.anime) => (
+        FLucideIcons.tv,
+        '还没有在追的番剧',
+        '在番剧详情页点击收藏按钮即可加入追番追踪。',
+        '去发现番剧',
+        GemiNekoChannel.anime,
+      ),
+      (true, MediaDomain.cinema) => (
         FLucideIcons.bookmark,
         '还没有在追的影视',
         '在影片详情页点击收藏按钮即可加入追踪。',
         '去发现影视',
         GemiNekoChannel.cinema,
       ),
-      (true, _) => (
+      (true, null) => (
         FLucideIcons.bookmark,
         '还没有在追的作品',
-        '在影视或漫画详情页点击收藏按钮即可加入我的收藏。',
+        '在影视、番剧或漫画详情页点击收藏按钮即可加入我的收藏。',
         '去发现逛逛',
         null,
       ),
-      (false, 2) => (
+      (false, MediaDomain.manga) => (
         FLucideIcons.circleCheck,
         '还没有读完的漫画',
         '可在在读列表中将漫画标为读完。',
         '去发现漫画',
         GemiNekoChannel.manga,
       ),
-      (false, 1) => (
+      (false, MediaDomain.anime) => (
+        FLucideIcons.circleCheck,
+        '还没有看完的番剧',
+        '可在在追列表中将番剧标为看完。',
+        '去发现番剧',
+        GemiNekoChannel.anime,
+      ),
+      (false, MediaDomain.cinema) => (
         FLucideIcons.circleCheck,
         '还没有看完的影视',
         '可在在追列表中将影片标为看完。',
         '去发现影视',
         GemiNekoChannel.cinema,
       ),
-      (false, _) => (
+      (false, null) => (
         FLucideIcons.circleCheck,
         '还没有看完的作品',
         '可在作品卡片更多菜单中标为看完或读完。',
@@ -356,21 +441,27 @@ class _ShelfPageState extends ConsumerState<ShelfPage> {
         String action,
         GemiNekoChannel? targetChannel,
       ) = switch (filter) {
-        2 => (
+        MediaDomain.manga => (
           '还没有漫画阅读记录',
           '阅读漫画后，章节与页码进度会自动保存在本机便于续读。',
           '去发现漫画',
           GemiNekoChannel.manga,
         ),
-        1 => (
+        MediaDomain.anime => (
+          '还没有番剧观看记录',
+          '观看番剧后，播放进度会自动保存在本机便于续看。',
+          '去发现番剧',
+          GemiNekoChannel.anime,
+        ),
+        MediaDomain.cinema => (
           '还没有影视观看记录',
-          '观看影视或番剧后，播放进度会自动保存在本机便于续看。',
+          '观看影视后，播放进度会自动保存在本机便于续看。',
           '去发现影视',
           GemiNekoChannel.cinema,
         ),
-        _ => (
+        null => (
           '还没有观看或阅读记录',
-          '观看影视或阅读漫画后，进度会自动保存在本机便于续看。',
+          '观看影视、番剧或阅读漫画后，进度会自动保存在本机便于续看。',
           '去发现逛逛',
           null,
         ),
@@ -410,39 +501,57 @@ class _ShelfPageState extends ConsumerState<ShelfPage> {
     });
   }
 
-  Widget _offline(bool wide, List<OfflineEpisodeTask> offlineTasks) {
-    if (filter == 2) {
-      final int completedCount = offlineTasks
+  Widget _offline(
+    bool wide,
+    List<OfflineEpisodeTask> allTasks,
+    List<({OfflineEpisodeTask task, MediaDomain domain})> visibleEntries,
+  ) {
+    if (filter == MediaDomain.manga) {
+      final int completedCount = allTasks
           .where((OfflineEpisodeTask t) => t.isCompleted)
           .length;
       final String subtitle = completedCount > 0
-          ? '当前有 $completedCount 个已缓存可播剧集（共 ${offlineTasks.length} 个离线任务），切回全部即可离线播放。'
-          : offlineTasks.isNotEmpty
-          ? '当前有 ${offlineTasks.length} 个进行中或暂停的影视缓存任务，切回全部即可管理。'
-          : '当前仅支持影视剧集离线缓存，漫画本地离线包将在后续版本支持。';
+          ? '当前有 $completedCount 个已缓存可播剧集（共 ${allTasks.length} 个离线任务），切回全部即可离线播放。'
+          : allTasks.isNotEmpty
+          ? '当前有 ${allTasks.length} 个进行中或暂停的影视与番剧缓存任务，切回全部即可管理。'
+          : '当前仅支持影视与番剧剧集离线缓存，漫画本地离线包将在后续版本支持。';
       return _empty(
         FLucideIcons.bookOpen,
         '漫画离线缓存规划中',
         subtitle,
         actionLabel: '查看全部离线缓存',
-        onAction: () => setState(() => filter = 0),
+        onAction: () => setState(() => filter = null),
       );
     }
     final offlineController = ref.read(offlineDownloadsProvider.notifier);
-    if (offlineTasks.isEmpty) {
+    if (visibleEntries.isEmpty) {
+      if (filter != null && allTasks.isNotEmpty) {
+        return _empty(
+          FLucideIcons.download,
+          filter == MediaDomain.anime ? '还没有离线缓存的番剧' : '还没有离线缓存的影视',
+          '当前其他媒体域仍有 ${allTasks.length} 个离线任务，切回全部即可查看。',
+          actionLabel: '查看全部离线缓存',
+          onAction: () => setState(() => filter = null),
+        );
+      }
       return _empty(
         FLucideIcons.download,
-        '还没有离线缓存的剧集',
-        '进入影片详情页点击「离线缓存」，下载完成后断网也可本地播放。',
+        switch (filter) {
+          MediaDomain.anime => '还没有离线缓存的番剧',
+          MediaDomain.cinema => '还没有离线缓存的影视',
+          _ => '还没有离线缓存的剧集',
+        },
+        '进入作品详情页点击「离线缓存」，下载完成后断网也可本地播放。',
       );
     }
-    final totalOfflineBytes = offlineTasks.fold<int>(
+    final totalOfflineBytes = visibleEntries.fold<int>(
       0,
-      (sum, t) => sum + t.downloadedBytes,
+      (sum, entry) => sum + entry.task.downloadedBytes,
     );
-    final completedOfflineCount = offlineTasks
-        .where((t) => t.isCompleted)
+    final completedOfflineCount = visibleEntries
+        .where((entry) => entry.task.isCompleted)
         .length;
+    final bool showingAllTasks = visibleEntries.length == allTasks.length;
     final GemiNekoSemanticColors gemi = context.gemiColors;
     return SliverMainAxisGroup(
       slivers: [
@@ -453,7 +562,7 @@ class _ShelfPageState extends ConsumerState<ShelfPage> {
               children: [
                 Expanded(
                   child: Text(
-                    '已缓存 $completedOfflineCount / ${offlineTasks.length} 集 · ${OfflineEpisodeTask.formatBytes(totalOfflineBytes)}',
+                    '已缓存 $completedOfflineCount / ${visibleEntries.length} 集 · ${OfflineEpisodeTask.formatBytes(totalOfflineBytes)}',
                     style: Theme.of(context).textTheme.titleSmall?.copyWith(
                       fontFeatures: const <FontFeature>[
                         FontFeature.tabularFigures(),
@@ -461,20 +570,31 @@ class _ShelfPageState extends ConsumerState<ShelfPage> {
                     ),
                   ),
                 ),
-                TextButton(
-                  onPressed: () => _confirmClearOffline(
-                    context,
-                    offlineController,
-                    offlineTasks.length,
+                if (showingAllTasks)
+                  TextButton(
+                    onPressed: () => _confirmClearOffline(
+                      context,
+                      offlineController,
+                      allTasks.length,
+                    ),
+                    child: const Text('清空缓存'),
+                  )
+                else
+                  TextButton(
+                    onPressed: () => setState(() => filter = null),
+                    child: const Text('查看全部'),
                   ),
-                  child: const Text('清空缓存'),
-                ),
               ],
             ),
           ),
         ),
-        _rows(wide, offlineTasks.length, (context, i) {
-          final task = offlineTasks[i];
+        _rows(wide, visibleEntries.length, (context, i) {
+          final entry = visibleEntries[i];
+          final task = entry.task;
+          void openOffline() => context.push(
+            '/player',
+            extra: PlayerLaunchArgs.fromOfflineTask(task, domain: entry.domain),
+          );
           return Material(
             color: gemi.elevatedSurface,
             surfaceTintColor: Colors.transparent,
@@ -526,12 +646,7 @@ class _ShelfPageState extends ConsumerState<ShelfPage> {
                   ],
                 ],
               ),
-              onTap: task.isCompleted
-                  ? () => context.push(
-                      '/player',
-                      extra: PlayerLaunchArgs.fromOfflineTask(task),
-                    )
-                  : null,
+              onTap: task.isCompleted ? openOffline : null,
               trailing: Row(
                 mainAxisSize: MainAxisSize.min,
                 children: [
@@ -539,10 +654,7 @@ class _ShelfPageState extends ConsumerState<ShelfPage> {
                     IconButton(
                       tooltip: '离线播放',
                       icon: const Icon(FLucideIcons.play, size: 16),
-                      onPressed: () => context.push(
-                        '/player',
-                        extra: PlayerLaunchArgs.fromOfflineTask(task),
-                      ),
+                      onPressed: openOffline,
                     )
                   else if (task.isActive)
                     IconButton(
@@ -596,10 +708,12 @@ class _FavoritePoster extends ConsumerWidget {
   const _FavoritePoster({
     super.key,
     required this.favorite,
+    required this.domain,
     required this.progress,
     required this.onTap,
   });
   final Favorite favorite;
+  final MediaDomain domain;
   final WatchProgressData? progress;
   final VoidCallback onTap;
 
@@ -607,7 +721,8 @@ class _FavoritePoster extends ConsumerWidget {
   Widget build(BuildContext context, WidgetRef ref) {
     final f = favorite;
     final h = progress;
-    final manga = f.channel == 'manga';
+    final bool manga = domain == MediaDomain.manga;
+    final bool anime = domain == MediaDomain.anime;
     final watching = f.status == 'WATCHING';
     final actions = {
       _FavoriteAction.changeStatus: manga
@@ -668,7 +783,11 @@ class _FavoritePoster extends ConsumerWidget {
         dio: coverNet.dio,
         proxyKey: coverNet.proxyKey,
         headers: coverNet.headers,
-        placeholderIcon: manga ? FLucideIcons.bookOpen : FLucideIcons.film,
+        placeholderIcon: switch (domain) {
+          MediaDomain.manga => FLucideIcons.bookOpen,
+          MediaDomain.anime => FLucideIcons.tv,
+          MediaDomain.cinema => FLucideIcons.film,
+        },
         coverOverlay: ClipRRect(
           borderRadius: BorderRadius.circular(10),
           child: Stack(
@@ -705,7 +824,7 @@ class _FavoritePoster extends ConsumerWidget {
                   ),
                 ),
               ),
-              if (h != null || manga)
+              if (h != null || manga || anime)
                 Positioned(
                   left: 6,
                   right: 6,
@@ -713,8 +832,12 @@ class _FavoritePoster extends ConsumerWidget {
                   child: Align(
                     alignment: Alignment.bottomLeft,
                     child: GemiMediaBadge(
-                      h?.episode(manga) ?? '漫画',
-                      icon: manga ? FLucideIcons.bookOpen : null,
+                      h?.episode(manga) ?? (manga ? '漫画' : '番剧'),
+                      icon: manga
+                          ? FLucideIcons.bookOpen
+                          : anime
+                          ? FLucideIcons.tv
+                          : null,
                     ),
                   ),
                 ),

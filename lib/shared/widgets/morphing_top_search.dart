@@ -10,6 +10,7 @@ import 'package:material_ui/material_ui.dart';
 import '../../app/app_state.dart';
 import '../../app/motion.dart';
 import '../../app/theme.dart';
+import '../../core/media_domain.dart';
 import '../../protocols/maccms/cinema_aggregator.dart';
 import '../../protocols/maccms/subscription_parser.dart';
 import '../../protocols/manga/manga_client.dart';
@@ -21,7 +22,21 @@ import 'gemi_toast.dart';
 import 'shimmer_skeleton.dart';
 import 'source_import_sheet.dart';
 
-enum SearchDomain { video, manga }
+enum SearchDomain {
+  cinema('影视'),
+  anime('番剧'),
+  manga('漫画');
+
+  const SearchDomain(this.label);
+
+  final String label;
+
+  MediaDomain get mediaDomain => switch (this) {
+    SearchDomain.cinema => MediaDomain.cinema,
+    SearchDomain.anime => MediaDomain.anime,
+    SearchDomain.manga => MediaDomain.manga,
+  };
+}
 
 class MorphingTopSearchController extends ValueNotifier<bool> {
   MorphingTopSearchController() : super(false);
@@ -65,7 +80,7 @@ class _MorphingTopSearchOverlayState
   final FocusNode inputFocus = FocusNode();
   FocusNode? _previousFocus;
   String query = '';
-  SearchDomain domain = SearchDomain.video;
+  SearchDomain domain = SearchDomain.cinema;
   final List<String> _recent = [];
   final hits = <SearchHit>[];
   final mangaHits = <MangaSummary>[];
@@ -83,19 +98,68 @@ class _MorphingTopSearchOverlayState
   }
 
   SearchDomain _defaultDomain() {
-    if (widget.controller.autoSearch) return SearchDomain.video;
-    final sites = ref.read(importedSourcesProvider);
-    // 只有一种源时没有切换标签，手动搜索直接使用现有类型。
+    final List<ManagedSource> sites = ref.read(importedSourcesProvider);
+    final GemiNekoChannel channel = ref.read(activeChannelProvider);
+    bool hasEnabled(SearchDomain d) => _sourcesForDomain(sites, d).isNotEmpty;
+
+    if (widget.controller.autoSearch) {
+      final SearchDomain preferred = channel == GemiNekoChannel.anime
+          ? SearchDomain.anime
+          : SearchDomain.cinema;
+      if (hasEnabled(preferred)) return preferred;
+      final SearchDomain alt = preferred == SearchDomain.anime
+          ? SearchDomain.cinema
+          : SearchDomain.anime;
+      if (hasEnabled(alt)) return alt;
+      return preferred;
+    }
+
+    // 只有单一类型源时，手动搜索直接落到该类型。
     if (sites.isNotEmpty && sites.every((s) => s.site.isManga)) {
       return SearchDomain.manga;
     }
-    if (sites.isNotEmpty && sites.every((s) => !s.site.isManga)) {
-      return SearchDomain.video;
+    if (sites.isNotEmpty && sites.every((s) => s.site.isKazumi)) {
+      return SearchDomain.anime;
     }
-    return ref.read(activeChannelProvider) == GemiNekoChannel.manga
-        ? SearchDomain.manga
-        : SearchDomain.video;
+    final SearchDomain channelPreferred = switch (channel) {
+      GemiNekoChannel.manga => SearchDomain.manga,
+      GemiNekoChannel.anime => SearchDomain.anime,
+      GemiNekoChannel.cinema => SearchDomain.cinema,
+    };
+    if (hasEnabled(channelPreferred)) return channelPreferred;
+    for (final SearchDomain candidate in SearchDomain.values) {
+      if (hasEnabled(candidate)) return candidate;
+    }
+    if (channelPreferred == SearchDomain.manga &&
+        sites.any((s) => s.site.isManga)) {
+      return SearchDomain.manga;
+    }
+    return sites.any((s) => !s.site.isManga && !s.site.isKazumi)
+        ? SearchDomain.cinema
+        : SearchDomain.anime;
   }
+
+  List<ParsedSourceSite> _sourcesForDomain(
+    List<ManagedSource> sites,
+    SearchDomain target,
+  ) => sites
+      .where(
+        (ManagedSource s) =>
+            s.enabled &&
+            switch (target) {
+              SearchDomain.cinema => !s.site.isManga && !s.site.isKazumi,
+              SearchDomain.anime => !s.site.isManga,
+              SearchDomain.manga => s.site.isManga,
+            },
+      )
+      .map((ManagedSource s) => s.site)
+      .toList();
+
+  String get _hintText => switch (domain) {
+    SearchDomain.cinema => '搜影视或匹配本地源',
+    SearchDomain.anime => '搜番剧或匹配本地源',
+    SearchDomain.manga => '搜索漫画名称或匹配漫画源',
+  };
 
   void _visibility() {
     clear();
@@ -176,12 +240,11 @@ class _MorphingTopSearchOverlayState
 
   void search() {
     if (query.isEmpty) return;
-    final bool manga = domain == SearchDomain.manga;
-    final List<ParsedSourceSite> sources = ref
-        .read(importedSourcesProvider)
-        .where((s) => s.enabled && s.site.isManga == manga)
-        .map((s) => s.site)
-        .toList();
+    final SearchDomain activeDomain = domain;
+    final List<ParsedSourceSite> sources = _sourcesForDomain(
+      ref.read(importedSourcesProvider),
+      activeDomain,
+    );
     if (sources.isEmpty) return;
     if (inputFocus.hasFocus) inputFocus.unfocus();
     overlayFocus.requestFocus();
@@ -192,18 +255,29 @@ class _MorphingTopSearchOverlayState
       if (_recent.length > 10) _recent.removeLast();
       total = sources.length;
     });
-    if (manga) {
+    if (activeDomain == SearchDomain.manga) {
       _searchManga(sources);
       return;
     }
+    final Map<String, bool> kazumiByKey = <String, bool>{
+      for (final ParsedSourceSite s in sources) s.sourceKey: s.isKazumi,
+    };
+    final MediaDomain targetMedia = activeDomain.mediaDomain;
     subscription = ref
         .read(cinemaAggregatorProvider)
         .searchStream(sources, query)
         .listen((event) {
           if (!mounted) return;
+          final Iterable<SearchHit> matched = event.hits.where(
+            (SearchHit hit) => matchesVodSearchDomain(
+              domain: targetMedia,
+              isKazumiSource: kazumiByKey[hit.sourceKey] ?? false,
+              typeName: hit.typeName,
+            ),
+          );
           setState(() {
             done++;
-            hits.addAll(event.hits);
+            hits.addAll(matched);
             if (event.status.status != 'OK') failures++;
           });
         });
@@ -364,9 +438,7 @@ class _MorphingTopSearchOverlayState
                                         }),
                                         decoration: InputDecoration(
                                           filled: false,
-                                          hintText: domain == SearchDomain.manga
-                                              ? '搜索漫画名称或匹配漫画源'
-                                              : '搜片或匹配片源标识',
+                                          hintText: _hintText,
                                           border: InputBorder.none,
                                           enabledBorder: InputBorder.none,
                                           focusedBorder: InputBorder.none,
@@ -445,9 +517,7 @@ class _MorphingTopSearchOverlayState
                                       }),
                                       decoration: InputDecoration(
                                         filled: false,
-                                        hintText: domain == SearchDomain.manga
-                                            ? '搜索漫画名称或匹配漫画源'
-                                            : '搜片或匹配片源标识',
+                                        hintText: _hintText,
                                         border: InputBorder.none,
                                         enabledBorder: InputBorder.none,
                                         focusedBorder: InputBorder.none,
@@ -541,10 +611,17 @@ class _MorphingTopSearchOverlayState
   Widget matches(WidgetRef ref) {
     final List<ManagedSource> sites = ref.watch(importedSourcesProvider);
     final bool hasMangaSites = sites.any((s) => s.site.isManga);
-    final bool hasVideoSites = sites.any((s) => !s.site.isManga);
-    final bool canSearch = sites.any(
-      (s) => s.enabled && s.site.isManga == (domain == SearchDomain.manga),
+    final bool hasMacCmsSites = sites.any(
+      (s) => !s.site.isManga && !s.site.isKazumi,
     );
+    final bool hasAnimeSites =
+        hasMacCmsSites || sites.any((s) => s.site.isKazumi);
+    final List<SearchDomain> availableDomains = <SearchDomain>[
+      if (hasMacCmsSites || domain == SearchDomain.cinema) SearchDomain.cinema,
+      if (hasAnimeSites || domain == SearchDomain.anime) SearchDomain.anime,
+      if (hasMangaSites || domain == SearchDomain.manga) SearchDomain.manga,
+    ];
+    final bool canSearch = _sourcesForDomain(sites, domain).isNotEmpty;
     final String keyword = query.toLowerCase();
     final Iterable<ManagedSource> filtered = sites.where(
       (s) =>
@@ -564,17 +641,20 @@ class _MorphingTopSearchOverlayState
       shrinkWrap: true,
       padding: const EdgeInsets.all(16),
       children: [
-        if (hasMangaSites && hasVideoSites) ...[
+        if (availableDomains.length > 1) ...[
           Align(
             alignment: Alignment.centerLeft,
             child: ConstrainedBox(
-              constraints: const BoxConstraints(maxWidth: 240),
+              constraints: BoxConstraints(
+                maxWidth: availableDomains.length == 3 ? 276 : 210,
+              ),
               child: SpringSegments(
-                labels: const <String>['影视 · 番剧', '漫画'],
-                index: domain == SearchDomain.manga ? 1 : 0,
-                onChanged: (int index) => _switchDomain(
-                  index == 1 ? SearchDomain.manga : SearchDomain.video,
-                ),
+                labels: [for (final SearchDomain d in availableDomains) d.label],
+                index: availableDomains.contains(domain)
+                    ? availableDomains.indexOf(domain)
+                    : 0,
+                onChanged: (int index) =>
+                    _switchDomain(availableDomains[index]),
               ),
             ),
           ),
@@ -705,11 +785,21 @@ class _MorphingTopSearchOverlayState
               failures == total
                   ? Row(
                       children: [
-                        const Expanded(child: Text('片源暂时无响应，请稍后重试')),
+                        Expanded(
+                          child: Text(
+                            domain == SearchDomain.anime
+                                ? '番剧源暂时无响应，请稍后重试'
+                                : '片源暂时无响应，请稍后重试',
+                          ),
+                        ),
                         TextButton(onPressed: search, child: const Text('重试')),
                       ],
                     )
-                  : const Text('没有找到匹配作品'),
+                  : Text(
+                      domain == SearchDomain.anime
+                          ? '没有找到匹配番剧'
+                          : '没有找到匹配影视作品',
+                    ),
             for (final ClusteredSearchItem cluster in clusters)
               Padding(
                 padding: const EdgeInsets.only(bottom: 8),
@@ -723,12 +813,23 @@ class _MorphingTopSearchOverlayState
                   cover: Cover(cluster.primary.cover, radius: 10),
                   badge: '${cluster.hits.length} 源',
                   onTap: () {
+                    final MediaDomain entryDomain =
+                        detectExplicitVodDomain(
+                          isKazumiSource: sites.any(
+                            (ManagedSource s) =>
+                                s.site.sourceKey == cluster.primary.sourceKey &&
+                                s.site.isKazumi,
+                          ),
+                          typeName: cluster.primary.typeName,
+                        ) ??
+                        domain.mediaDomain;
                     widget.controller.close();
                     openDetail(
                       context,
                       cluster.primary.sourceKey,
                       cluster.primary.vodId,
                       alternatives: cluster.hits,
+                      domain: entryDomain,
                     );
                   },
                 ),
@@ -739,15 +840,18 @@ class _MorphingTopSearchOverlayState
             FilledButton.icon(
               onPressed: search,
               icon: const Icon(FLucideIcons.search, size: 15),
-              label: Text(domain == SearchDomain.manga ? '全源并发搜漫画' : '全源并发搜片'),
+              label: Text(switch (domain) {
+                SearchDomain.cinema => '全源并发搜影视',
+                SearchDomain.anime => '全源并发搜番剧',
+                SearchDomain.manga => '全源并发搜漫画',
+              }),
             )
           else
-            Text(
-              domain == SearchDomain.manga
-                  ? '暂无已启用漫画源，可在设置或发现页导入。'
-                  : '暂无已启用影视片源。',
-              style: text.bodySmall,
-            ),
+            Text(switch (domain) {
+              SearchDomain.manga => '暂无已启用漫画源，可在设置或发现页导入。',
+              SearchDomain.anime => '暂无已启用番剧源或影视综合源。',
+              SearchDomain.cinema => '暂无已启用影视片源。',
+            }, style: text.bodySmall),
           const SizedBox(height: 14),
           Text('本地片源', style: text.labelLarge),
           const SizedBox(height: 6),
@@ -770,11 +874,19 @@ class _MorphingTopSearchOverlayState
                   );
                   return;
                 }
+                final MediaDomain targetDomain = source.site.isManga
+                    ? MediaDomain.manga
+                    : source.site.isKazumi
+                    ? MediaDomain.anime
+                    : domain == SearchDomain.anime
+                    ? MediaDomain.anime
+                    : MediaDomain.cinema;
                 context.go(
                   '/browse',
                   extra: (
                     sourceKey: source.site.sourceKey,
                     nonce: ++_browseJumpNonce,
+                    domain: targetDomain,
                   ),
                 );
               },
@@ -785,6 +897,8 @@ class _MorphingTopSearchOverlayState
                     Icon(
                       source.site.isManga
                           ? FLucideIcons.bookOpen
+                          : source.site.isKazumi
+                          ? FLucideIcons.tv
                           : FLucideIcons.hardDrive,
                       size: 16,
                       color: Theme.of(context).colorScheme.onSurfaceVariant,

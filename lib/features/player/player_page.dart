@@ -13,6 +13,7 @@ import '../../app/motion.dart';
 import '../../app/offline_state.dart';
 import '../../app/theme.dart';
 import '../../core/hls/hls_ad_filter.dart';
+import '../../core/media_domain.dart';
 import '../../protocols/maccms/maccms_client.dart';
 import '../../shared/widgets/ad_shield_switch.dart';
 import '../../shared/widgets/detail_components.dart';
@@ -195,8 +196,26 @@ class _PlayerPageState extends ConsumerState<PlayerPage>
 
   void save() {
     if (args == null || leaving || previousSource != null) return;
+    MediaDomain? domain;
+    bool overwriteDomain = false;
+    if (mounted) {
+      final MediaDomain? explicit = detectExplicitVodFromSources(
+        ref.read(importedSourcesProvider),
+        args!.detail,
+      );
+      if (explicit != null) {
+        domain = explicit;
+        overwriteDomain = true;
+      } else if (args!.domain == MediaDomain.anime ||
+          args!.domain == MediaDomain.cinema) {
+        domain = args!.domain;
+        overwriteDomain = false;
+      }
+    }
     history.save(
       args!.progress(line - 1, episode, position, durationOverride: duration),
+      domain: domain,
+      overwriteDomain: overwriteDomain,
     );
   }
 
@@ -465,6 +484,7 @@ class _PlayerPageState extends ConsumerState<PlayerPage>
   void changeLine(
     int number, {
     VodDetail? detail,
+    MediaDomain? nextDomain,
     List<int> switchCandidates = const <int>[],
   }) {
     save();
@@ -498,7 +518,11 @@ class _PlayerPageState extends ConsumerState<PlayerPage>
       danmaku = const [];
     }
     line = number;
-    args = PlayerLaunchArgs(d, duration: reset ? Duration.zero : duration);
+    args = PlayerLaunchArgs(
+      d,
+      duration: reset ? Duration.zero : duration,
+      domain: detail == null ? args!.domain : (nextDomain ?? args!.domain),
+    );
     if (reset) clock.value = (position: Duration.zero, duration: Duration.zero);
     save();
     open(keepPaused: true);
@@ -535,9 +559,21 @@ class _PlayerPageState extends ConsumerState<PlayerPage>
         notice('该片源没有本集的可直接播放的线路，已保留当前播放');
         return;
       }
+      final MediaDomain? switchedDomain =
+          detectExplicitVodDomain(
+            isKazumiSource: site.isKazumi,
+            typeName: detail.typeName,
+          ) ??
+          detectExplicitVodDomain(
+            isKazumiSource: site.isKazumi,
+            typeName: source.typeName,
+          ) ??
+          ref.read(itemMediaDomainsProvider)[detail.itemKey] ??
+          args?.domain;
       changeLine(
         candidates.first,
         detail: detail,
+        nextDomain: switchedDomain,
         switchCandidates: candidates.skip(1).toList(),
       );
     } catch (e) {
@@ -568,7 +604,7 @@ class _PlayerPageState extends ConsumerState<PlayerPage>
     error = null;
     policyBlocked = false;
     if (args != null) {
-      args = PlayerLaunchArgs(args!.detail);
+      args = PlayerLaunchArgs(args!.detail, domain: args!.domain);
       clock.value = (position: Duration.zero, duration: Duration.zero);
       save();
       open();

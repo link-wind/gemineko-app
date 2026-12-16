@@ -8,6 +8,7 @@ import '../../app/app_shell.dart';
 import '../../app/app_state.dart';
 import '../../app/motion.dart';
 import '../../app/theme.dart';
+import '../../core/media_domain.dart';
 import '../../data/backup/local_backup.dart';
 import '../../protocols/maccms/maccms_client.dart';
 import '../../protocols/maccms/subscription_parser.dart';
@@ -20,8 +21,6 @@ import '../../shared/widgets/shimmer_skeleton.dart';
 import '../../shared/widgets/source_import_sheet.dart';
 import '../manga/manga_reader_page.dart';
 
-enum _BrowseDomain { video, manga }
-
 class BrowsePage extends ConsumerStatefulWidget {
   const BrowsePage({super.key});
   @override
@@ -29,35 +28,52 @@ class BrowsePage extends ConsumerStatefulWidget {
 }
 
 class _BrowsePageState extends ConsumerState<BrowsePage> {
-  _BrowseDomain? _manualDomain;
-  String? _selectedVideo;
+  MediaDomain? _manualDomain;
+  String? _selectedCinema;
+  String? _selectedAnime;
   String? _selectedManga;
   Object? _lastAppliedExtra;
-  String? _pendingExtraSourceKey;
-  ({String sourceKey, String title, String message, bool disabled})?
+  ({String sourceKey, MediaDomain? domain})? _pendingExtra;
+  ({
+    String sourceKey,
+    MediaDomain? requestedDomain,
+    String title,
+    String message,
+    bool disabled,
+  })?
   _unavailableTarget;
 
-  void _consumeTargetSource(String sourceKey, List<ManagedSource> allSources) {
-    _pendingExtraSourceKey = null;
+  void _consumeTargetSource(
+    String sourceKey,
+    List<ManagedSource> allSources, {
+    MediaDomain? requestedDomain,
+  }) {
+    _pendingExtra = null;
     final ManagedSource? matched = allSources
         .where((ManagedSource s) => s.site.sourceKey == sourceKey)
         .firstOrNull;
     if (matched == null) {
       _unavailableTarget = (
         sourceKey: sourceKey,
+        requestedDomain: requestedDomain,
         title: '未找到目标源',
         message: '标识为「$sourceKey」的源不存在或已被删除，未自动切换至其他源。',
         disabled: false,
       );
       return;
     }
-    final _BrowseDomain targetDomain = matched.site.isManga
-        ? _BrowseDomain.manga
-        : _BrowseDomain.video;
+    final MediaDomain targetDomain = matched.site.isManga
+        ? MediaDomain.manga
+        : matched.site.isKazumi
+        ? MediaDomain.anime
+        : requestedDomain == MediaDomain.anime
+        ? MediaDomain.anime
+        : MediaDomain.cinema;
     _manualDomain = targetDomain;
     if (!matched.enabled) {
       _unavailableTarget = (
         sourceKey: sourceKey,
+        requestedDomain: targetDomain,
         title: '${matched.site.name} 已停用',
         message: '该源当前已停用，未自动切换至其他源。可在设置中启用，或手动查看其他可用源。',
         disabled: true,
@@ -65,10 +81,13 @@ class _BrowsePageState extends ConsumerState<BrowsePage> {
       return;
     }
     _unavailableTarget = null;
-    if (matched.site.isManga) {
-      _selectedManga = sourceKey;
-    } else {
-      _selectedVideo = sourceKey;
+    switch (targetDomain) {
+      case MediaDomain.manga:
+        _selectedManga = sourceKey;
+      case MediaDomain.anime:
+        _selectedAnime = sourceKey;
+      case MediaDomain.cinema:
+        _selectedCinema = sourceKey;
     }
   }
 
@@ -78,91 +97,132 @@ class _BrowsePageState extends ConsumerState<BrowsePage> {
     final Object? extra = GoRouterState.of(context).extra;
     if (extra == null) {
       _lastAppliedExtra = null;
-      _pendingExtraSourceKey = null;
+      _pendingExtra = null;
       return;
     }
     if (extra == _lastAppliedExtra) return;
-    final String? sourceKey = switch (extra) {
-      String key => key,
-      (:String sourceKey, nonce: int _) => sourceKey,
+    final ({String sourceKey, MediaDomain? domain})? parsed = switch (extra) {
+      String key => (sourceKey: key, domain: null),
+      (:String sourceKey, nonce: int _) => (sourceKey: sourceKey, domain: null),
+      (:String sourceKey, nonce: int _, :MediaDomain? domain) => (
+        sourceKey: sourceKey,
+        domain: domain,
+      ),
       _ => null,
     };
-    if (sourceKey == null) return;
+    if (parsed == null) return;
     _lastAppliedExtra = extra;
     final AsyncValue<LocalBackup> snapshot = ref.read(localDataProvider);
     if (snapshot.isLoading) {
-      _pendingExtraSourceKey = sourceKey;
+      _pendingExtra = parsed;
       _unavailableTarget = null;
     } else {
-      _consumeTargetSource(sourceKey, ref.read(importedSourcesProvider));
+      _consumeTargetSource(
+        parsed.sourceKey,
+        ref.read(importedSourcesProvider),
+        requestedDomain: parsed.domain,
+      );
     }
   }
 
   @override
   Widget build(BuildContext context) {
     ref.listen<AsyncValue<LocalBackup>>(localDataProvider, (_, next) {
-      if (!next.isLoading && _pendingExtraSourceKey != null) {
-        final String key = _pendingExtraSourceKey!;
+      if (!next.isLoading && _pendingExtra != null) {
+        final pending = _pendingExtra!;
         setState(
-          () => _consumeTargetSource(key, ref.read(importedSourcesProvider)),
+          () => _consumeTargetSource(
+            pending.sourceKey,
+            ref.read(importedSourcesProvider),
+            requestedDomain: pending.domain,
+          ),
         );
       }
     });
 
     final List<ManagedSource> allSources = ref.watch(importedSourcesProvider);
 
-    // 若目标停用源在设置页被重新启用，自动恢复并选中该源。
+    // 若目标停用源被重新启用或缺失源被重新导入，自动恢复并选中该源。
     final unavailable = _unavailableTarget;
-    if (unavailable != null && unavailable.disabled) {
-      final ManagedSource? reEnabled = allSources
+    if (unavailable != null) {
+      final ManagedSource? recovered = allSources
           .where(
             (ManagedSource s) =>
                 s.site.sourceKey == unavailable.sourceKey && s.enabled,
           )
           .firstOrNull;
-      if (reEnabled != null) {
+      if (recovered != null) {
         WidgetsBinding.instance.addPostFrameCallback((_) {
           if (!mounted) return;
           if (_unavailableTarget?.sourceKey == unavailable.sourceKey) {
             setState(
-              () => _consumeTargetSource(unavailable.sourceKey, allSources),
+              () => _consumeTargetSource(
+                unavailable.sourceKey,
+                allSources,
+                requestedDomain: unavailable.requestedDomain ?? _manualDomain,
+              ),
             );
           }
         });
       }
     }
 
-    final List<ManagedSource> videoSites = allSources
+    final List<ManagedSource> cinemaSites = allSources
+        .where((ManagedSource s) => !s.site.isManga && !s.site.isKazumi)
+        .toList();
+    final List<ManagedSource> animeSites = allSources
         .where((ManagedSource s) => !s.site.isManga)
         .toList();
     final List<ManagedSource> mangaSites = allSources
         .where((ManagedSource s) => s.site.isManga)
         .toList();
-    final List<ManagedSource> enabledVideo = videoSites
+
+    final List<ManagedSource> enabledCinema = cinemaSites
+        .where((ManagedSource s) => s.enabled)
+        .toList();
+    final List<ManagedSource> enabledAnime = animeSites
         .where((ManagedSource s) => s.enabled)
         .toList();
     final List<ManagedSource> enabledManga = mangaSites
         .where((ManagedSource s) => s.enabled)
         .toList();
 
-    // 自动选域对称策略：优先唯一存在可用源的域，避免漫画全停用却有可用影视源时落入停用空态。
-    final _BrowseDomain domain =
-        _manualDomain ??
-        (enabledVideo.isEmpty && enabledManga.isNotEmpty
-            ? _BrowseDomain.manga
-            : enabledManga.isEmpty && enabledVideo.isNotEmpty
-            ? _BrowseDomain.video
-            : videoSites.isEmpty && mangaSites.isNotEmpty
-            ? _BrowseDomain.manga
-            : ref.watch(activeChannelProvider) == GemiNekoChannel.manga &&
-                  mangaSites.isNotEmpty
-            ? _BrowseDomain.manga
-            : _BrowseDomain.video);
+    List<ManagedSource> sitesFor(MediaDomain d) => switch (d) {
+      MediaDomain.cinema => cinemaSites,
+      MediaDomain.anime => animeSites,
+      MediaDomain.manga => mangaSites,
+    };
 
-    final bool isManga = domain == _BrowseDomain.manga;
-    final List<ManagedSource> sites = isManga ? mangaSites : videoSites;
-    final List<ManagedSource> enabled = isManga ? enabledManga : enabledVideo;
-    final String? selectedKey = isManga ? _selectedManga : _selectedVideo;
+    List<ManagedSource> enabledFor(MediaDomain d) => switch (d) {
+      MediaDomain.cinema => enabledCinema,
+      MediaDomain.anime => enabledAnime,
+      MediaDomain.manga => enabledManga,
+    };
+
+    // 自动选域策略：优先发现页当前频道（若存在可用源），否则按 影视 → 番剧 → 漫画 选第一个存在可用源的域，避免掉入停用空态。
+    final MediaDomain channelDomain = mediaDomainFromChannel(
+      ref.watch(activeChannelProvider),
+    );
+    MediaDomain autoDomain() {
+      if (enabledFor(channelDomain).isNotEmpty) return channelDomain;
+      for (final MediaDomain candidate in MediaDomain.values) {
+        if (enabledFor(candidate).isNotEmpty) return candidate;
+      }
+      if (sitesFor(channelDomain).isNotEmpty) return channelDomain;
+      for (final MediaDomain candidate in MediaDomain.values) {
+        if (sitesFor(candidate).isNotEmpty) return candidate;
+      }
+      return MediaDomain.cinema;
+    }
+
+    final MediaDomain domain = _manualDomain ?? autoDomain();
+    final List<ManagedSource> sites = sitesFor(domain);
+    final List<ManagedSource> enabled = enabledFor(domain);
+    final String? selectedKey = switch (domain) {
+      MediaDomain.cinema => _selectedCinema,
+      MediaDomain.anime => _selectedAnime,
+      MediaDomain.manga => _selectedManga,
+    };
     final ManagedSource? current =
         enabled
             .where((ManagedSource s) => s.site.sourceKey == selectedKey)
@@ -170,29 +230,54 @@ class _BrowsePageState extends ConsumerState<BrowsePage> {
         enabled.firstOrNull;
     final bool shortcuts = enabled.length > 1 && enabled.length <= 6;
 
-    void switchDomain(_BrowseDomain next) {
+    void switchDomain(MediaDomain next, {String? selectSourceKey}) {
       if (domain == next &&
           _manualDomain == next &&
-          _unavailableTarget == null) {
+          _unavailableTarget == null &&
+          selectSourceKey == null) {
         return;
       }
       setState(() {
-        _pendingExtraSourceKey = null;
+        _pendingExtra = null;
         _unavailableTarget = null;
         _manualDomain = next;
+        if (selectSourceKey != null) {
+          switch (next) {
+            case MediaDomain.cinema:
+              _selectedCinema = selectSourceKey;
+            case MediaDomain.anime:
+              _selectedAnime = selectSourceKey;
+            case MediaDomain.manga:
+              _selectedManga = selectSourceKey;
+          }
+        }
       });
     }
 
     void select(String key) => setState(() {
-      _pendingExtraSourceKey = null;
+      _pendingExtra = null;
       _unavailableTarget = null;
       _manualDomain = domain;
-      if (isManga) {
-        _selectedManga = key;
-      } else {
-        _selectedVideo = key;
+      switch (domain) {
+        case MediaDomain.cinema:
+          _selectedCinema = key;
+        case MediaDomain.anime:
+          _selectedAnime = key;
+        case MediaDomain.manga:
+          _selectedManga = key;
       }
     });
+
+    final String pickerHint = switch (domain) {
+      MediaDomain.cinema => '搜索片源',
+      MediaDomain.anime => '搜索番剧源',
+      MediaDomain.manga => '搜索漫画源',
+    };
+    final String pickerEmpty = switch (domain) {
+      MediaDomain.cinema => '未找到匹配片源',
+      MediaDomain.anime => '未找到匹配番剧源',
+      MediaDomain.manga => '未找到匹配漫画源',
+    };
 
     Future<void> pick() async {
       if (current == null) return;
@@ -205,8 +290,8 @@ class _BrowsePageState extends ConsumerState<BrowsePage> {
         builder: (_) => _BrowseSourcePickerSheet(
           enabled,
           current.site.sourceKey,
-          hintText: isManga ? '搜索漫画源' : '搜索片源',
-          emptyText: isManga ? '未找到匹配漫画源' : '未找到匹配片源',
+          hintText: pickerHint,
+          emptyText: pickerEmpty,
         ),
       );
       if (mounted && key != null) select(key);
@@ -215,6 +300,11 @@ class _BrowsePageState extends ConsumerState<BrowsePage> {
     Widget buildSourceRow(ManagedSource activeSource) => LayoutBuilder(
       builder: (BuildContext context, BoxConstraints box) {
         final GemiNekoSemanticColors gemi = context.gemiColors;
+        final String semanticPrefix = switch (domain) {
+          MediaDomain.cinema => '切换片源',
+          MediaDomain.anime => '切换番剧源',
+          MediaDomain.manga => '切换漫画源',
+        };
         return Row(
           children: [
             ConstrainedBox(
@@ -223,9 +313,7 @@ class _BrowsePageState extends ConsumerState<BrowsePage> {
               ),
               child: Semantics(
                 button: true,
-                label: isManga
-                    ? '切换漫画源，当前 ${activeSource.site.name}'
-                    : '切换片源，当前 ${activeSource.site.name}',
+                label: '$semanticPrefix，当前 ${activeSource.site.name}',
                 child: Material(
                   color: gemi.elevatedSurface,
                   surfaceTintColor: Colors.transparent,
@@ -313,39 +401,52 @@ class _BrowsePageState extends ConsumerState<BrowsePage> {
           scrollDirection: Axis.horizontal,
           child: Row(
             children: [
-              GemiFilterPill(
-                key: const Key('browse-domain-video'),
-                label: '影视番剧',
-                selected: !isManga,
-                leading: const Padding(
-                  padding: EdgeInsets.only(right: 5),
-                  child: Icon(FLucideIcons.clapperboard),
+              for (final (
+                MediaDomain d,
+                Key key,
+                IconData icon,
+                int count,
+              ) in <(MediaDomain, Key, IconData, int)>[
+                (
+                  MediaDomain.cinema,
+                  const Key('browse-domain-cinema'),
+                  FLucideIcons.clapperboard,
+                  enabledCinema.length,
                 ),
-                trailing: enabledVideo.isEmpty
-                    ? null
-                    : Padding(
-                        padding: const EdgeInsets.only(left: 5),
-                        child: Text('${enabledVideo.length}'),
-                      ),
-                onTap: () => switchDomain(_BrowseDomain.video),
-              ),
-              const SizedBox(width: 8),
-              GemiFilterPill(
-                key: const Key('browse-domain-manga'),
-                label: '漫画',
-                selected: isManga,
-                leading: const Padding(
-                  padding: EdgeInsets.only(right: 5),
-                  child: Icon(FLucideIcons.bookOpen),
+                (
+                  MediaDomain.anime,
+                  const Key('browse-domain-anime'),
+                  FLucideIcons.tv,
+                  enabledAnime.length,
                 ),
-                trailing: enabledManga.isEmpty
-                    ? null
-                    : Padding(
-                        padding: const EdgeInsets.only(left: 5),
-                        child: Text('${enabledManga.length}'),
-                      ),
-                onTap: () => switchDomain(_BrowseDomain.manga),
-              ),
+                (
+                  MediaDomain.manga,
+                  const Key('browse-domain-manga'),
+                  FLucideIcons.bookOpen,
+                  enabledManga.length,
+                ),
+              ])
+                Padding(
+                  padding: EdgeInsets.only(
+                    right: d == MediaDomain.manga ? 0 : 8,
+                  ),
+                  child: GemiFilterPill(
+                    key: key,
+                    label: d.label,
+                    selected: domain == d,
+                    leading: Padding(
+                      padding: const EdgeInsets.only(right: 5),
+                      child: Icon(icon),
+                    ),
+                    trailing: count > 0
+                        ? Padding(
+                            padding: const EdgeInsets.only(left: 5),
+                            child: Text('$count'),
+                          )
+                        : null,
+                    onTap: () => switchDomain(d),
+                  ),
+                ),
             ],
           ),
         ),
@@ -353,7 +454,14 @@ class _BrowsePageState extends ConsumerState<BrowsePage> {
     );
 
     Widget buildUnavailableNotice(
-      ({String sourceKey, String title, String message, bool disabled}) notice,
+      ({
+        String sourceKey,
+        MediaDomain? requestedDomain,
+        String title,
+        String message,
+        bool disabled,
+      })
+      notice,
     ) => ListView(
       padding: const EdgeInsets.fromLTRB(16, 12, 16, 120),
       children: [
@@ -377,7 +485,11 @@ class _BrowsePageState extends ConsumerState<BrowsePage> {
                   OutlinedButton.icon(
                     onPressed: () => setState(() => _unavailableTarget = null),
                     icon: const Icon(FLucideIcons.layoutGrid, size: 15),
-                    label: Text(isManga ? '浏览可用漫画源' : '浏览可用片源'),
+                    label: Text(switch (domain) {
+                      MediaDomain.manga => '浏览可用漫画源',
+                      MediaDomain.anime => '浏览可用番剧源',
+                      MediaDomain.cinema => '浏览可用片源',
+                    }),
                   ),
               ],
             ),
@@ -388,11 +500,20 @@ class _BrowsePageState extends ConsumerState<BrowsePage> {
 
     Widget buildEmpty() {
       final bool empty = sites.isEmpty;
-      final String message = isManga
-          ? (empty ? '尚未导入漫画规则源' : '所有漫画源均已停用，请在设置中启用。')
-          : (empty ? '尚未导入外部片源' : '所有片源均已停用，请在设置中启用。');
+      final String message = switch (domain) {
+        MediaDomain.manga =>
+          empty ? '尚未导入漫画规则源' : '所有漫画源均已停用，请在设置中启用。',
+        MediaDomain.anime =>
+          empty ? '尚未导入番剧源或影视综合源' : '所有番剧源均已停用，请在设置中启用。',
+        MediaDomain.cinema =>
+          empty ? '尚未导入外部片源' : '所有片源均已停用，请在设置中启用。',
+      };
       final String primaryLabel = empty
-          ? (isManga ? '导入漫画规则源' : '导入外部片源')
+          ? switch (domain) {
+              MediaDomain.manga => '导入漫画规则源',
+              MediaDomain.anime => '导入番剧规则源',
+              MediaDomain.cinema => '导入外部片源',
+            }
           : '管理片源';
       return ListView(
         padding: const EdgeInsets.fromLTRB(20, 16, 20, 120),
@@ -412,7 +533,7 @@ class _BrowsePageState extends ConsumerState<BrowsePage> {
                     ? showSourceImportSheet(context)
                     : context.go('/settings'),
               ),
-              if (isManga && empty)
+              if (domain == MediaDomain.manga && empty)
                 OutlinedButton.icon(
                   onPressed: () => context.push(
                     '/manga/read',
@@ -421,17 +542,23 @@ class _BrowsePageState extends ConsumerState<BrowsePage> {
                   icon: const Icon(FLucideIcons.bookOpen, size: 16),
                   label: const Text('体验漫画阅读器'),
                 ),
-              if (!isManga && enabledManga.isNotEmpty)
+              if (domain != MediaDomain.cinema && enabledCinema.isNotEmpty)
                 OutlinedButton.icon(
-                  onPressed: () => switchDomain(_BrowseDomain.manga),
+                  onPressed: () => switchDomain(MediaDomain.cinema),
+                  icon: const Icon(FLucideIcons.clapperboard, size: 16),
+                  label: const Text('浏览影视索引'),
+                ),
+              if (domain != MediaDomain.anime && enabledAnime.isNotEmpty)
+                OutlinedButton.icon(
+                  onPressed: () => switchDomain(MediaDomain.anime),
+                  icon: const Icon(FLucideIcons.tv, size: 16),
+                  label: const Text('浏览番剧索引'),
+                ),
+              if (domain != MediaDomain.manga && enabledManga.isNotEmpty)
+                OutlinedButton.icon(
+                  onPressed: () => switchDomain(MediaDomain.manga),
                   icon: const Icon(FLucideIcons.bookOpen, size: 16),
                   label: const Text('浏览漫画索引'),
-                ),
-              if (isManga && enabledVideo.isNotEmpty)
-                OutlinedButton.icon(
-                  onPressed: () => switchDomain(_BrowseDomain.video),
-                  icon: const Icon(FLucideIcons.clapperboard, size: 16),
-                  label: const Text('浏览影视番剧'),
                 ),
             ],
           ),
@@ -451,11 +578,11 @@ class _BrowsePageState extends ConsumerState<BrowsePage> {
               Expanded(
                 child: unavailable != null
                     ? buildUnavailableNotice(unavailable)
-                    : _pendingExtraSourceKey != null
+                    : _pendingExtra != null
                     ? const Center(child: CatalogLoading('正在载入目标源'))
                     : current == null
                     ? buildEmpty()
-                    : isManga
+                    : domain == MediaDomain.manga
                     ? _MangaSiteCatalog(
                         key: ValueKey<ParsedSourceSite>(current.site),
                         site: current.site,
@@ -466,12 +593,23 @@ class _BrowsePageState extends ConsumerState<BrowsePage> {
                             : () => context.go('/settings'),
                       )
                     : _SiteCatalog(
-                        key: ValueKey<ParsedSourceSite>(current.site),
+                        key: ValueKey<(ParsedSourceSite, MediaDomain)>((
+                          current.site,
+                          domain,
+                        )),
                         site: current.site,
+                        animeOnly: domain == MediaDomain.anime,
                         sourceRow: buildSourceRow(current),
+                        hasMultipleSources: enabled.length > 1,
                         switchSource: enabled.length > 1
                             ? pick
                             : () => context.go('/settings'),
+                        switchToOtherDomain: () => switchDomain(
+                          domain == MediaDomain.anime
+                              ? MediaDomain.cinema
+                              : MediaDomain.anime,
+                          selectSourceKey: current.site.sourceKey,
+                        ),
                       ),
               ),
             ],
@@ -634,17 +772,23 @@ class _BrowseSourcePickerSheetState extends State<_BrowseSourcePickerSheet> {
   }
 }
 
-// 站点变更时按站点标识重建，旧分类和在途请求随旧视图一起释放。
+// 站点或媒体域变更时按 (site, domain) 重建，旧分类和在途请求随旧视图一起释放。
 class _SiteCatalog extends ConsumerStatefulWidget {
   const _SiteCatalog({
     super.key,
     required this.site,
+    required this.animeOnly,
     required this.sourceRow,
+    required this.hasMultipleSources,
     required this.switchSource,
+    required this.switchToOtherDomain,
   });
   final ParsedSourceSite site;
+  final bool animeOnly;
   final Widget sourceRow;
+  final bool hasMultipleSources;
   final VoidCallback switchSource;
+  final VoidCallback switchToOtherDomain;
   @override
   ConsumerState<_SiteCatalog> createState() => _SiteCatalogState();
 }
@@ -658,6 +802,7 @@ class _SiteCatalogState extends ConsumerState<_SiteCatalog> {
   int? _type;
   int _page = 0;
   bool _loading = false, _more = true, _autoPaused = false;
+  bool _domainMismatch = false;
   String? _error;
 
   @override
@@ -679,6 +824,7 @@ class _SiteCatalogState extends ConsumerState<_SiteCatalog> {
     _page = 0;
     _more = true;
     _autoPaused = false;
+    _domainMismatch = false;
     _items.clear();
     _seenIds.clear();
     if (refresh) {
@@ -703,17 +849,40 @@ class _SiteCatalogState extends ConsumerState<_SiteCatalog> {
     try {
       final client = ref.read(macCmsClientProvider);
       if (_categories == null) {
-        final categories = await client.fetchCategories(
+        final List<MacCmsCategory> rawCategories = await client.fetchCategories(
           widget.site,
           cancelToken: request,
         );
         if (request.isCancelled || !mounted || !identical(_token, request)) {
           return;
         }
+        final List<MacCmsCategory> scoped = widget.animeOnly
+            ? rawCategories
+                  .where((MacCmsCategory c) => isAnimeTypeName(c.name))
+                  .toList()
+            : rawCategories
+                  .where((MacCmsCategory c) => !isAnimeTypeName(c.name))
+                  .toList();
+        // 源存在分类，但目标域过滤后为空（例如番剧域选中了纯影视站，或影视域选中了纯动漫站）：不混播异域内容。
+        final bool mismatched =
+            (widget.animeOnly && scoped.isEmpty) ||
+            (!widget.animeOnly && rawCategories.isNotEmpty && scoped.isEmpty);
         setState(() {
-          _categories = categories;
-          if (!categories.any((c) => c.typeId == _type)) _type = null;
+          _categories = scoped;
+          _domainMismatch = mismatched;
+          if (mismatched) {
+            _more = false;
+          } else if (widget.animeOnly) {
+            if (!scoped.any((MacCmsCategory c) => c.typeId == _type)) {
+              _type = scoped.first.typeId;
+            }
+          } else {
+            if (!scoped.any((MacCmsCategory c) => c.typeId == _type)) {
+              _type = null;
+            }
+          }
         });
+        if (mismatched) return;
       }
       final result = await client.fetchLatest(
         widget.site,
@@ -730,6 +899,15 @@ class _SiteCatalogState extends ConsumerState<_SiteCatalog> {
       _page = result.page;
       int added = 0;
       for (final VodSummary item in result.items) {
+        // 所有分类请求统一过滤明确异域条目（即使服务端忽略分类参数 t 也不混入异域作品）；
+        // 若条目缺失 typeName，则允许沿用当前已选分类归属。
+        final String trimmedType = item.typeName.trim();
+        if (trimmedType.isNotEmpty) {
+          final bool itemIsAnime = isAnimeTypeName(trimmedType);
+          if (widget.animeOnly ? !itemIsAnime : itemIsAnime) {
+            continue;
+          }
+        }
         if (_seenIds.add('${item.sourceKey}:${item.vodId}')) {
           _items.add(item);
           added++;
@@ -751,7 +929,8 @@ class _SiteCatalogState extends ConsumerState<_SiteCatalog> {
 
   @override
   Widget build(BuildContext context) {
-    final categories = _categories;
+    final List<MacCmsCategory>? categories = _categories;
+    final bool showCategories = categories != null && categories.isNotEmpty;
     final rowHeight =
         48.0 + (MediaQuery.textScalerOf(context).scale(14) - 14).clamp(0, 32);
     return RefreshIndicator(
@@ -770,22 +949,23 @@ class _SiteCatalogState extends ConsumerState<_SiteCatalog> {
             SliverPersistentHeader(
               pinned: true,
               delegate: _FilterHeader(
-                rowHeight * (categories == null ? 1 : 2) + 8,
+                rowHeight * (showCategories ? 2 : 1) + 8,
                 Column(
                   mainAxisAlignment: MainAxisAlignment.center,
                   children: [
                     SizedBox(height: rowHeight, child: widget.sourceRow),
-                    if (categories != null)
+                    if (showCategories)
                       SizedBox(
                         height: rowHeight,
                         child: SingleChildScrollView(
                           scrollDirection: Axis.horizontal,
                           child: Row(
                             children: [
-                              for (final c in <MacCmsCategory?>[
-                                null,
-                                ...categories,
-                              ])
+                              for (final MacCmsCategory? c
+                                  in <MacCmsCategory?>[
+                                    if (!widget.animeOnly) null,
+                                    ...categories,
+                                  ])
                                 Padding(
                                   padding: const EdgeInsets.only(right: 6),
                                   child: GemiFilterPill(
@@ -819,7 +999,13 @@ class _SiteCatalogState extends ConsumerState<_SiteCatalog> {
                   curve: GemiNekoMotion.smoothOut,
                   builder: (_, opacity, child) =>
                       SliverOpacity(opacity: opacity, sliver: child),
-                  child: SliverPosterGrid(_items, heroScope: 'browse'),
+                  child: SliverPosterGrid(
+                    _items,
+                    heroScope: 'browse',
+                    domain: widget.animeOnly
+                        ? MediaDomain.anime
+                        : MediaDomain.cinema,
+                  ),
                 ),
               )
             else if (_loading)
@@ -854,10 +1040,62 @@ class _SiteCatalogState extends ConsumerState<_SiteCatalog> {
                             child: FilledButton.tonalIcon(
                               onPressed: () => GemiNekoShell.searchOf(
                                 context,
-                              ).open(domain: SearchDomain.video),
+                              ).open(domain: SearchDomain.anime),
                               icon: const Icon(FLucideIcons.search, size: 15),
                               label: const Text('去搜索番剧'),
                             ),
+                          ),
+                        ],
+                      )
+                    : _domainMismatch
+                    ? GemiSectionCard(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 14,
+                          vertical: 14,
+                        ),
+                        children: [
+                          Text(
+                            widget.animeOnly
+                                ? '${widget.site.name} 未提供动漫/番剧分类'
+                                : '${widget.site.name} 仅包含动漫/番剧分类',
+                            style: Theme.of(context).textTheme.titleSmall,
+                          ),
+                          const SizedBox(height: 6),
+                          Text(
+                            widget.animeOnly
+                                ? '可切换至其他番剧源，或前往影视域浏览该源的电影与剧集。'
+                                : '可前往番剧域浏览该源的全部动漫与番剧内容。',
+                            style: Theme.of(context).textTheme.bodySmall,
+                          ),
+                          const SizedBox(height: 12),
+                          Wrap(
+                            spacing: 10,
+                            runSpacing: 8,
+                            children: [
+                              FilledButton.tonalIcon(
+                                onPressed: widget.switchToOtherDomain,
+                                icon: Icon(
+                                  widget.animeOnly
+                                      ? FLucideIcons.clapperboard
+                                      : FLucideIcons.tv,
+                                  size: 15,
+                                ),
+                                label: Text(
+                                  widget.animeOnly ? '前往影视索引' : '前往番剧索引',
+                                ),
+                              ),
+                              if (widget.hasMultipleSources)
+                                OutlinedButton.icon(
+                                  onPressed: widget.switchSource,
+                                  icon: const Icon(
+                                    FLucideIcons.chevronsUpDown,
+                                    size: 15,
+                                  ),
+                                  label: Text(
+                                    widget.animeOnly ? '切换番剧源' : '切换片源',
+                                  ),
+                                ),
+                            ],
                           ),
                         ],
                       )
@@ -866,6 +1104,7 @@ class _SiteCatalogState extends ConsumerState<_SiteCatalog> {
                         _error!,
                         retry: () => _fetchNext(manual: true),
                         switchSource: widget.switchSource,
+                        switchLabel: widget.animeOnly ? '切换番剧源' : '切换片源',
                       )
                     : _loading
                     ? const CatalogLoading('正在加载索引')

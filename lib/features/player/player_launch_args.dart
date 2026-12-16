@@ -1,3 +1,4 @@
+import '../../core/media_domain.dart';
 import '../../core/offline/offline_models.dart';
 import '../../data/db/app_database.dart';
 import '../../protocols/maccms/maccms_client.dart';
@@ -11,12 +12,14 @@ class PlayerLaunchArgs {
     this.duration = Duration.zero,
     this.alternatives = const [],
     this.offlineTask,
+    this.domain,
   });
 
   factory PlayerLaunchArgs.fromOfflineTask(
     OfflineEpisodeTask task, {
     Duration initialPosition = Duration.zero,
     Duration duration = Duration.zero,
+    MediaDomain? domain,
   }) => PlayerLaunchArgs(
     VodDetail(
       sourceKey: task.sourceKey,
@@ -55,11 +58,13 @@ class PlayerLaunchArgs {
     initialPosition: initialPosition,
     duration: duration,
     offlineTask: task,
+    domain: domain,
   );
 
   final VodDetail detail;
   final List<VodSummary> alternatives;
   final OfflineEpisodeTask? offlineTask;
+  final MediaDomain? domain;
   List<PlayLine> get lines => detail.playLines;
   final int lineIndex, episodeOrdinal;
   final Duration initialPosition, duration;

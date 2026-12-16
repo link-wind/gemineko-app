@@ -10,6 +10,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
 
+import '../core/media_domain.dart';
 import '../core/offline/offline_downloader.dart';
 import '../core/offline/offline_media_server.dart';
 import '../core/offline/offline_models.dart';
@@ -160,6 +161,7 @@ class OfflineDownloadsController extends Notifier<List<OfflineEpisodeTask>> {
     required int lineIndex,
     required PlayEpisode episode,
     ParsedSourceSite? site,
+    MediaDomain? preferredDomain,
   }) async {
     final PlayLine line = detail.playLines[lineIndex];
     final String taskId = OfflineEpisodeTask.buildTaskId(
@@ -206,6 +208,31 @@ class OfflineDownloadsController extends Notifier<List<OfflineEpisodeTask>> {
       return '网页嵌入线路暂不支持离线缓存，请切换到直链或 HLS 线路';
     }
 
+    final MediaDomain? explicitDomain = detectExplicitVodDomain(
+      isKazumiSource: site?.isKazumi ?? false,
+      typeName: detail.typeName,
+    );
+    final MediaDomain resolvedDomain =
+        explicitDomain ??
+        (preferredDomain == MediaDomain.anime ||
+                preferredDomain == MediaDomain.cinema
+            ? preferredDomain!
+            : mediaDomainFromChannel(ref.read(activeChannelProvider)) ==
+                  MediaDomain.anime
+            ? MediaDomain.anime
+            : MediaDomain.cinema);
+    final Set<String> protectedKeys = <String>{
+      for (final OfflineEpisodeTask existingTask in state) existingTask.itemKey,
+      detail.itemKey,
+    };
+    ref
+        .read(itemMediaDomainsProvider.notifier)
+        .record(
+          detail.itemKey,
+          resolvedDomain,
+          overwrite: explicitDomain != null,
+          protectedKeys: protectedKeys,
+        );
     final int now = DateTime.now().millisecondsSinceEpoch;
     final OfflineEpisodeTask task = OfflineEpisodeTask(
       taskId: taskId,

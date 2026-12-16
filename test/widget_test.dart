@@ -298,7 +298,23 @@ void main() {
     bool dynamicPage = false;
     await tester.pumpWidget(
       offlineApp((r) {
-        if (r.uri.host != 'rules.example.test') return catalogResponse(r);
+        if (r.uri.host != 'rules.example.test') {
+          return jsonBody({
+            'class': [
+              {'type_id': 9, 'type_name': '日本动漫'},
+            ],
+            'list': [
+              {
+                'vod_id': 1,
+                'vod_name': '星河',
+                'type_name': '日本动漫',
+                'vod_content': '<p>晴朗的夜空</p>',
+                'vod_play_url':
+                    r'第1集$https://v.example.test/1.m3u8#第2集$https://v.example.test/2.mp4',
+              },
+            ],
+          });
+        }
         requests.add(r.uri);
         return ResponseBody.fromString(switch (r.uri.path) {
           '/search' => searchPage,
@@ -347,13 +363,21 @@ void main() {
     await tester.pump(const Duration(seconds: 5));
     await tester.pumpAndSettle();
     await tap(tester, find.text('索引'));
+    await tap(tester, find.byKey(const Key('browse-domain-anime')));
     await tap(tester, find.widgetWithText(GemiFilterPill, '规则甲'));
     expect(find.textContaining('该源为 Kazumi'), findsOneWidget);
     expect(requests, isEmpty);
     await tap(tester, find.byTooltip('搜索'));
+    await tap(
+      tester,
+      find.descendant(
+        of: find.byKey(const Key('search-results')),
+        matching: find.text('番剧'),
+      ),
+    );
     await tester.enterText(find.byType(TextField), '星河');
     await tester.pump();
-    await tap(tester, find.text('全源并发搜片'));
+    await tap(tester, find.text('全源并发搜番剧'));
     await tap(tester, find.text('2 源'));
     await tap(tester, find.widgetWithText(GemiFilterPill, '规则甲'));
     await tap(tester, find.byTooltip('收藏'));
@@ -405,7 +429,21 @@ void main() {
             _ => '',
           }, 200);
         }
-        return catalogResponse(r);
+        return jsonBody({
+          'class': [
+            {'type_id': 9, 'type_name': '日本动漫'},
+          ],
+          'list': [
+            {
+              'vod_id': 1,
+              'vod_name': '星河',
+              'type_name': '日本动漫',
+              'vod_content': '<p>晴朗的夜空</p>',
+              'vod_play_url':
+                  r'第1集$https://v.example.test/1.m3u8#第2集$https://v.example.test/2.mp4',
+            },
+          ],
+        });
       }),
     );
     addTearDown(() async {
@@ -464,9 +502,16 @@ void main() {
 
     // 搜索进入甲站播放并确认播放
     await tap(tester, find.byTooltip('搜索'));
+    await tap(
+      tester,
+      find.descendant(
+        of: find.byKey(const Key('search-results')),
+        matching: find.text('番剧'),
+      ),
+    );
     await tester.enterText(find.byType(TextField), '星河');
     await tester.pump();
-    await tap(tester, find.text('全源并发搜片'));
+    await tap(tester, find.text('全源并发搜番剧'));
     await tap(tester, find.text('2 源'));
     await tap(tester, find.text('第1集'));
     final first = engines.single;
@@ -1998,18 +2043,18 @@ void main() {
     await tap(tester, find.byTooltip('搜索'));
     await tester.enterText(find.byType(TextField), '星河');
     await tester.pump();
-    await tap(tester, find.text('全源并发搜片'));
+    await tap(tester, find.text('全源并发搜影视'));
     expect(find.text('1 源'), findsOneWidget);
     expect(find.textContaining('个片源超时或失败'), findsNothing);
     expect(find.textContaining('HTTP 503'), findsNothing);
     expect(find.text('本地片源'), findsNothing);
-    expect(find.text('全源并发搜片'), findsNothing);
+    expect(find.text('全源并发搜影视'), findsNothing);
     failures = 2;
     await tester.enterText(find.byType(TextField), '星河2');
     await tester.pump();
-    await tap(tester, find.text('全源并发搜片'));
+    await tap(tester, find.text('全源并发搜影视'));
     expect(find.text('片源暂时无响应，请稍后重试'), findsOneWidget);
-    expect(find.text('没有找到匹配作品'), findsNothing);
+    expect(find.text('没有找到匹配影视作品'), findsNothing);
     failures = 0;
     await tap(tester, find.text('重试'));
     expect(find.text('2 源'), findsOneWidget);

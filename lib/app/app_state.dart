@@ -9,6 +9,7 @@ import '../core/danmaku/danmaku_model.dart';
 import '../core/anime4k_preset.dart';
 import '../core/hls/hls_local_proxy.dart';
 import '../core/manga_reading_mode.dart';
+import '../core/media_domain.dart';
 import '../core/network/dio_factory.dart';
 import '../data/backup/local_backup.dart';
 import '../data/cache/meta_cache_repository.dart';
@@ -513,20 +514,146 @@ final sourceCheckProgressProvider =
       SourceCheckProgress.new,
     );
 
+MediaDomain mediaDomainFromChannel(GemiNekoChannel channel) =>
+    switch (channel) {
+      GemiNekoChannel.cinema => MediaDomain.cinema,
+      GemiNekoChannel.anime => MediaDomain.anime,
+      GemiNekoChannel.manga => MediaDomain.manga,
+    };
+
+MediaDomain? detectExplicitVodFromSources(
+  List<ManagedSource> sources,
+  VodDetail detail,
+) {
+  final ManagedSource? matched = sources
+      .where((ManagedSource s) => s.site.sourceKey == detail.sourceKey)
+      .firstOrNull;
+  return detectExplicitVodDomain(
+    isKazumiSource: matched?.site.isKazumi ?? false,
+    typeName: detail.typeName,
+  );
+}
+
+MediaDomain classifyVodFromSources(
+  List<ManagedSource> sources,
+  VodDetail detail, {
+  GemiNekoChannel? fallbackChannel,
+  MediaDomain? preferredDomain,
+}) {
+  final MediaDomain? explicit = detectExplicitVodFromSources(sources, detail);
+  if (explicit != null) return explicit;
+  if (preferredDomain == MediaDomain.anime ||
+      preferredDomain == MediaDomain.cinema) {
+    return preferredDomain!;
+  }
+  return fallbackChannel == GemiNekoChannel.anime
+      ? MediaDomain.anime
+      : MediaDomain.cinema;
+}
+
+class ItemMediaDomainsController extends Notifier<Map<String, MediaDomain>> {
+  @override
+  Map<String, MediaDomain> build() => Map<String, MediaDomain>.unmodifiable(
+    ref.watch(localDataProvider).value?.itemDomains ??
+        const <String, MediaDomain>{},
+  );
+
+  /// 记录作品媒体域（按近期活跃顺序维护最多 500 条）：
+  /// - `overwrite == false` 时，若已有记录则直接保留原值（禁止低置信度兜底覆写高置信度归类）；
+  /// - 淘汰超限旧项时优先跳过 `protectedKeys`（例如仍有离线任务引用的作品）。
+  void record(
+    String itemKey,
+    MediaDomain domain, {
+    bool overwrite = true,
+    Set<String> protectedKeys = const <String>{},
+  }) {
+    if (ref.read(localDataProvider).isLoading) return;
+    final String key = itemKey.trim();
+    if (key.isEmpty) return;
+    final MediaDomain? existing = state[key];
+    if (existing != null && !overwrite) {
+      // 若已接近容量上限且处于前半段，静默刷新活跃位置避免被淘汰，不改变原有归类。
+      if (state.length >= kMaxTrackedItemMediaDomains - 10) {
+        final int pos = state.keys.toList().indexOf(key);
+        if (pos >= 0 && pos < state.length ~/ 2) {
+          _touchAndPersist(key, existing, protectedKeys);
+        }
+      }
+      return;
+    }
+    if (existing == domain) {
+      if (state.length >= kMaxTrackedItemMediaDomains - 10) {
+        final int pos = state.keys.toList().indexOf(key);
+        if (pos >= 0 && pos < state.length ~/ 2) {
+          _touchAndPersist(key, domain, protectedKeys);
+        }
+      }
+      return;
+    }
+    _touchAndPersist(key, domain, protectedKeys);
+  }
+
+  void _touchAndPersist(
+    String key,
+    MediaDomain domain,
+    Set<String> protectedKeys,
+  ) {
+    final Map<String, MediaDomain> next = Map<String, MediaDomain>.of(state)
+      ..remove(key);
+    next[key] = domain;
+    while (next.length > kMaxTrackedItemMediaDomains) {
+      final String? victim = next.keys
+          .where((String k) => k != key && !protectedKeys.contains(k))
+          .firstOrNull;
+      next.remove(victim ?? next.keys.first);
+    }
+    state = Map<String, MediaDomain>.unmodifiable(next);
+    final String encoded = encodeItemMediaDomains(next);
+    _write(
+      ref,
+      (db) => db.putSetting(kItemMediaDomainsSettingKey, encoded),
+    );
+  }
+}
+
+final itemMediaDomainsProvider =
+    NotifierProvider<ItemMediaDomainsController, Map<String, MediaDomain>>(
+      ItemMediaDomainsController.new,
+    );
+
 class FavoritesController extends Notifier<List<Favorite>> {
   @override
   List<Favorite> build() => List.unmodifiable(
     ref.watch(localDataProvider).value?.favorites ?? const <Favorite>[],
   );
-  void toggle(VodDetail detail) {
+  void toggle(VodDetail detail, {MediaDomain? preferredDomain}) {
     if (state.any((f) => f.itemKey == detail.itemKey)) {
       remove(detail.itemKey);
       return;
     }
+    final List<ManagedSource> sources = ref.read(importedSourcesProvider);
+    final MediaDomain? explicit = detectExplicitVodFromSources(sources, detail);
+    final MediaDomain? tracked = ref.read(
+      itemMediaDomainsProvider,
+    )[detail.itemKey];
+    final MediaDomain domain =
+        explicit ??
+        (tracked == MediaDomain.anime || tracked == MediaDomain.cinema
+            ? tracked
+            : null) ??
+        classifyVodFromSources(
+          sources,
+          detail,
+          preferredDomain: preferredDomain,
+          fallbackChannel: ref.read(activeChannelProvider),
+        );
+    ref
+        .read(itemMediaDomainsProvider.notifier)
+        .record(detail.itemKey, domain, overwrite: explicit != null);
     _save(
       Favorite(
         itemKey: detail.itemKey,
-        channel: ref.read(activeChannelProvider).name,
+        channel: domain.name,
         sourceKey: detail.sourceKey,
         vodId: detail.vodId,
         title: detail.title,
@@ -543,6 +670,9 @@ class FavoritesController extends Notifier<List<Favorite>> {
       remove(detail.itemKey);
       return;
     }
+    ref
+        .read(itemMediaDomainsProvider.notifier)
+        .record(detail.itemKey, MediaDomain.manga);
     _save(
       Favorite(
         itemKey: detail.itemKey,
@@ -595,22 +725,44 @@ class WatchHistoryController extends Notifier<List<WatchProgressData>> {
   List<WatchProgressData> build() => List.unmodifiable(
     ref.watch(localDataProvider).value?.history ?? const <WatchProgressData>[],
   );
-  void saveIfMounted(WatchProgressData row) {
-    if (ref.mounted) save(row);
+  void saveIfMounted(
+    WatchProgressData row, {
+    MediaDomain? domain,
+    bool overwriteDomain = false,
+  }) {
+    if (ref.mounted) {
+      save(row, domain: domain, overwriteDomain: overwriteDomain);
+    }
   }
 
-  void save(WatchProgressData row) {
+  void save(
+    WatchProgressData row, {
+    MediaDomain? domain,
+    bool overwriteDomain = false,
+  }) {
     if (ref.read(localDataProvider).isLoading) return;
     final WatchProgressData? prev = state
         .where((h) => h.itemKey == row.itemKey)
         .firstOrNull;
-    if (prev != null &&
+    final bool progressUnchanged =
+        prev != null &&
         prev.lineIndex == row.lineIndex &&
         prev.episodeOrdinal == row.episodeOrdinal &&
         prev.episodeLabel == row.episodeLabel &&
         prev.positionMs == row.positionMs &&
-        prev.durationMs == row.durationMs) {
+        prev.durationMs == row.durationMs;
+    if (progressUnchanged) {
+      if (domain != null && overwriteDomain) {
+        ref
+            .read(itemMediaDomainsProvider.notifier)
+            .record(row.itemKey, domain, overwrite: true);
+      }
       return;
+    }
+    if (domain != null) {
+      ref
+          .read(itemMediaDomainsProvider.notifier)
+          .record(row.itemKey, domain, overwrite: overwriteDomain);
     }
     state = List.unmodifiable([
       row,

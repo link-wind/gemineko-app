@@ -9,6 +9,7 @@ import '../../app/app_shell.dart';
 import '../../app/app_state.dart';
 import '../../app/motion.dart';
 import '../../app/theme.dart';
+import '../../core/media_domain.dart';
 import '../../core/network/bounded_http.dart';
 import '../../protocols/maccms/cinema_aggregator.dart';
 import '../../protocols/maccms/maccms_client.dart';
@@ -19,6 +20,7 @@ import '../../shared/widgets/expressive_buttons.dart';
 import '../../shared/widgets/floating_glass_dock.dart';
 import '../../shared/widgets/gemi_surfaces.dart';
 import '../../shared/widgets/moon_scene.dart';
+import '../../shared/widgets/morphing_top_search.dart';
 import '../../shared/widgets/shimmer_skeleton.dart';
 import '../../shared/widgets/source_import_sheet.dart';
 import '../manga/manga_discover_section.dart';
@@ -371,7 +373,6 @@ final _latestProvider = StreamProvider.autoDispose<_Feed>((ref) async* {
   }
 });
 
-final RegExp _animeRe = RegExp('番剧|动漫|动画|卡通');
 final RegExp _excludedRe = RegExp(
   '综艺|动漫|动画|番剧|漫剧|短剧|爽剧|短片|预告|解说|伦理|理论|写真|擦边|福利|里番|少儿|体育|赛事|演唱会|AI',
   caseSensitive: false,
@@ -400,7 +401,7 @@ List<Widget> _buildLatestSlivers(
     data: (feed) {
       final all = feed.items.where((v) {
         return channel == GemiNekoChannel.anime
-            ? _animeRe.hasMatch(v.typeName)
+            ? isAnimeTypeName(v.typeName)
             : !_excludedRe.hasMatch(v.typeName) &&
                   _cinemaRe.hasMatch(v.typeName);
       }).toList();
@@ -444,6 +445,9 @@ List<Widget> _buildLatestSlivers(
               items,
               allItems: all,
               heroScope: 'discover',
+              domain: channel == GemiNekoChannel.anime
+                  ? MediaDomain.anime
+                  : MediaDomain.cinema,
             ),
           )
         else
@@ -630,7 +634,10 @@ class _AnimeScheduleState extends ConsumerState<_AnimeSchedule>
                                       : '',
                                   onTap: () =>
                                       GemiNekoShell.searchOf(context)
-                                          .openWithQuery(item.title),
+                                          .openWithQuery(
+                                            item.title,
+                                            domain: SearchDomain.anime,
+                                          ),
                                 ),
                               );
                             },
@@ -1307,7 +1314,10 @@ class _TmdbPoster extends StatelessWidget {
       bottomBadge: item.voteAverage > 0
           ? '★ ${item.voteAverage.toStringAsFixed(1)}'
           : '',
-      onTap: () => GemiNekoShell.searchOf(context).openWithQuery(item.title),
+      onTap: () => GemiNekoShell.searchOf(context).openWithQuery(
+        item.title,
+        domain: SearchDomain.cinema,
+      ),
     );
   }
 }
@@ -1475,8 +1485,10 @@ class _TmdbHeroBanner extends StatelessWidget {
         ? gemi.canvas
         : const Color(0xF009090B);
 
-    void openSearch() =>
-        GemiNekoShell.searchOf(context).openWithQuery(item.title);
+    void openSearch() => GemiNekoShell.searchOf(context).openWithQuery(
+      item.title,
+      domain: SearchDomain.cinema,
+    );
 
     final Widget textBlock = ConstrainedBox(
       constraints: const BoxConstraints(maxWidth: 560),
