@@ -453,6 +453,9 @@ class PlayerPrefsController extends Notifier<PlayerAndNetworkPrefs> {
   void setMangaReadingMode(MangaReadingMode mode) =>
       _save(state.copyWith(mangaReadingMode: mode));
 
+  void toggleDesktopTheaterMode(bool enabled) =>
+      _save(state.copyWith(desktopTheaterMode: enabled));
+
   void setSkipIntroSeconds(int seconds) {
     if (seconds < 0) throw ArgumentError.value(seconds);
     _save(state.copyWith(skipIntroSeconds: seconds));

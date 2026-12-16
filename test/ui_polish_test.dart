@@ -5697,5 +5697,140 @@ void main() {
         expect(tester.takeException(), isNull);
       },
     );
+
+    testWidgets(
+      '桌面端剧场模式：支持底部按钮/侧栏收起/W 快捷键、不触发系统全屏、悬浮抽屉选集与持久化',
+      (WidgetTester tester) async {
+        final List<bool> nativeFullScreenCalls = <bool>[];
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+            .setMockMethodCallHandler(const MethodChannel('com.gemineko/window'), (
+              MethodCall call,
+            ) async {
+              if (call.method == 'setFullScreen' && call.arguments is bool) {
+                nativeFullScreenCalls.add(call.arguments as bool);
+              }
+              return null;
+            });
+        addTearDown(
+          () => TestDefaultBinaryMessengerBinding
+              .instance
+              .defaultBinaryMessenger
+              .setMockMethodCallHandler(
+                const MethodChannel('com.gemineko/window'),
+                null,
+              ),
+        );
+
+        final AppDatabase db = AppDatabase.memory();
+        addTearDown(db.close);
+        tester.view.physicalSize = const Size(1280, 800);
+        tester.view.devicePixelRatio = 1;
+        addTearDown(tester.view.reset);
+
+        Future<ProviderContainer> mountPlayer() async {
+          await tester.pumpWidget(
+            ProviderScope(
+              overrides: [
+                appDatabaseProvider.overrideWithValue(db),
+                macOsDesktopChromeProvider.overrideWithValue(true),
+              ],
+              child: MaterialApp(
+                theme: GemiNekoTheme.build(const GemiNekoThemeConfig()),
+                builder: (BuildContext ctx, Widget? child) => FTheme(
+                  data: GemiNekoTheme.buildForui(
+                    const GemiNekoThemeConfig(),
+                    touch: false,
+                  ),
+                  child: child!,
+                ),
+                home: const PlayerPage(),
+              ),
+            ),
+          );
+          await tester.pumpAndSettle();
+          return ProviderScope.containerOf(
+            tester.element(find.byType(PlayerPage)),
+          );
+        }
+
+        final ProviderContainer c = await mountPlayer();
+        final Finder screen = find.byKey(const Key('player-screen'));
+
+        // 1. 默认宽屏 8:4 分栏：视频占约 2/3 宽，右侧有选集和收起按钮，底部有剧场模式按钮
+        expect(tester.getSize(screen).width, closeTo(1280 * 8 / 12, 2));
+        expect(find.text('选集'), findsOneWidget);
+        expect(find.byTooltip('收起侧栏'), findsOneWidget);
+        expect(find.byTooltip('剧场模式'), findsOneWidget);
+        expect(find.byTooltip('选集与换源'), findsNothing);
+
+        // 2. 点击底部「剧场模式」：隐藏右侧栏、铺满全宽、不触发 macOS 系统全屏、顶部显示「选集与换源」
+        await tap(tester, find.byTooltip('剧场模式'));
+        expect(tester.getSize(screen).width, 1280);
+        expect(find.text('选集'), findsNothing);
+        expect(find.byTooltip('退出剧场模式'), findsOneWidget);
+        expect(find.byTooltip('全屏'), findsOneWidget);
+        expect(find.byTooltip('选集与换源'), findsOneWidget);
+        expect(nativeFullScreenCalls, isEmpty);
+        expect(c.read(playerPrefsProvider).desktopTheaterMode, isTrue);
+
+        // 3. 在剧场模式下通过顶部「选集与换源」打开毛玻璃抽屉选集，Esc 关闭抽屉仍保留剧场模式
+        await tap(tester, find.byTooltip('选集与换源'));
+        expect(find.byTooltip('关闭选集'), findsOneWidget);
+        expect(find.byTooltip('固定侧栏'), findsOneWidget);
+        await tester.tap(find.text('05'));
+        await tester.pump();
+        expect(find.text('交互预览 · 第 5 集'), findsOneWidget);
+        await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+        await tester.pumpAndSettle();
+        expect(find.byTooltip('关闭选集'), findsNothing);
+        expect(tester.getSize(screen).width, 1280);
+        expect(find.byTooltip('退出剧场模式'), findsOneWidget);
+
+        // 4. 剧场模式下进入系统全屏（F），再按 Esc 退出全屏，依然保留剧场模式
+        await tester.sendKeyEvent(LogicalKeyboardKey.keyF);
+        await tester.pumpAndSettle();
+        expect(nativeFullScreenCalls, <bool>[true]);
+        expect(find.byTooltip('退出全屏'), findsOneWidget);
+        expect(find.byTooltip('退出剧场模式'), findsNothing);
+        await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+        await tester.pumpAndSettle();
+        expect(nativeFullScreenCalls, <bool>[true, false]);
+        expect(tester.getSize(screen).width, 1280);
+        expect(find.byTooltip('退出剧场模式'), findsOneWidget);
+
+        // 5. 抽屉右上角「固定侧栏」可退出剧场模式恢复 8:4 双栏
+        await tap(tester, find.byTooltip('选集与换源'));
+        await tap(tester, find.byTooltip('固定侧栏'));
+        expect(tester.getSize(screen).width, closeTo(1280 * 8 / 12, 2));
+        expect(find.text('选集'), findsOneWidget);
+        expect(find.byTooltip('剧场模式'), findsOneWidget);
+
+        // 6. 右侧侧栏顶部的「收起侧栏」按钮与键盘 W 快捷键均可切换
+        await tap(tester, find.byTooltip('收起侧栏'));
+        expect(tester.getSize(screen).width, 1280);
+        await tester.sendKeyEvent(LogicalKeyboardKey.keyW);
+        await tester.pumpAndSettle();
+        expect(tester.getSize(screen).width, closeTo(1280 * 8 / 12, 2));
+        await tester.sendKeyEvent(LogicalKeyboardKey.keyW);
+        await tester.pumpAndSettle();
+        expect(tester.getSize(screen).width, 1280);
+
+        // 7. 偏好持久化：重新挂载播放器仍保持剧场模式
+        await tester.runAsync(db.flush);
+        await tester.pumpWidget(const SizedBox.shrink());
+        await tester.pumpAndSettle();
+        await mountPlayer();
+        expect(tester.getSize(screen).width, 1280);
+        expect(find.byTooltip('退出剧场模式'), findsOneWidget);
+
+        // 8. 窗口缩小至窄屏（< 840px）自动切回上下布局并隐藏剧场模式按钮
+        tester.view.physicalSize = const Size(390, 844);
+        await tester.pumpAndSettle();
+        expect(find.text('选集'), findsOneWidget);
+        expect(find.byTooltip('剧场模式'), findsNothing);
+        expect(find.byTooltip('退出剧场模式'), findsNothing);
+        expect(tester.takeException(), isNull);
+      },
+    );
   });
 }

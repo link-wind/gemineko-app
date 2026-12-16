@@ -848,6 +848,20 @@ class _PlayerPageState extends ConsumerState<PlayerPage>
   void toggleFullscreen() =>
       _setFullscreen(!fullscreen, userInitiated: true);
 
+  bool get theater => ref.read(playerPrefsProvider).desktopTheaterMode;
+
+  void toggleTheater() {
+    final bool next = !theater;
+    if (!next && _scaffold.currentState?.isEndDrawerOpen == true) {
+      _scaffold.currentState!.closeEndDrawer();
+    }
+    ref.read(playerPrefsProvider.notifier).toggleDesktopTheaterMode(next);
+    if (!next && drawerOpen) {
+      setState(() => drawerOpen = false);
+    }
+    stageKey.currentState?.wake();
+  }
+
   void simulate(bool value) {
     if (value) play(false);
     setState(() => error = value ? '清单请求超时（模拟）' : null);
@@ -1008,11 +1022,30 @@ class _PlayerPageState extends ConsumerState<PlayerPage>
             ?.site
             .sourceKey ??
         enabled.firstOrNull?.site.sourceKey;
+    final bool wide = viewportSize.width >= 840;
+    final bool theaterMode = ref.watch(
+      playerPrefsProvider.select((prefs) => prefs.desktopTheaterMode),
+    );
+    final bool overlayPanel = fullscreen || (wide && theaterMode);
+    if (!overlayPanel && drawerOpen) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted || leaving) return;
+        if (_scaffold.currentState?.isEndDrawerOpen == true) {
+          _scaffold.currentState!.closeEndDrawer();
+        }
+        if (drawerOpen) {
+          setState(() => drawerOpen = false);
+        }
+      });
+    }
     final video = _PlayerStage(
       key: stageKey,
       page: this,
       config: ref.watch(playerPrefsProvider).danmaku,
       skip: args == null ? 0 : ref.watch(playerPrefsProvider).skipIntroSeconds,
+      wide: wide,
+      theater: theaterMode,
+      overlayPanel: overlayPanel,
     );
     final clean = ref.watch(
       playerPrefsProvider.select((prefs) => prefs.hlsAdCleanEnabled),
@@ -1021,18 +1054,24 @@ class _PlayerPageState extends ConsumerState<PlayerPage>
       excluding: locked,
       child: IgnorePointer(
         ignoring: locked,
-        child: panel(context, enabled, source, clean),
+        child: panel(
+          context,
+          enabled,
+          source,
+          clean,
+          wide: wide,
+          overlayPanel: overlayPanel,
+        ),
       ),
     );
-    final wide = viewportSize.width >= 840;
     final GemiNekoSemanticColors gemi = context.gemiColors;
     return PopScope(
-      canPop: !fullscreen,
+      canPop: !fullscreen && !drawerOpen,
       onPopInvokedWithResult: (popped, _) {
         if (popped) {
           save();
           shutdown();
-        } else if (fullscreen) {
+        } else if (fullscreen || drawerOpen) {
           back();
         }
       },
@@ -1046,6 +1085,10 @@ class _PlayerPageState extends ConsumerState<PlayerPage>
             const SingleActivator(LogicalKeyboardKey.keyF): _shortcut(
               toggleFullscreen,
             ),
+            if (wide && !fullscreen)
+              const SingleActivator(LogicalKeyboardKey.keyW): _shortcut(
+                toggleTheater,
+              ),
             if (!failed) ...{
               if (hasNext)
                 const SingleActivator(
@@ -1086,7 +1129,7 @@ class _PlayerPageState extends ConsumerState<PlayerPage>
               setState(() => drawerOpen = open);
               stageKey.currentState?.wake();
             },
-            endDrawer: !fullscreen
+            endDrawer: !overlayPanel
                 ? null
                 : SafeArea(
                     child: Padding(
@@ -1138,8 +1181,14 @@ class _PlayerPageState extends ConsumerState<PlayerPage>
                                   child: Material(
                                     color: Colors.transparent,
                                     child: Builder(
-                                      builder: (ctx) =>
-                                          panel(ctx, enabled, source, clean),
+                                      builder: (ctx) => panel(
+                                        ctx,
+                                        enabled,
+                                        source,
+                                        clean,
+                                        wide: wide,
+                                        overlayPanel: overlayPanel,
+                                      ),
                                     ),
                                   ),
                                 ),
@@ -1150,7 +1199,7 @@ class _PlayerPageState extends ConsumerState<PlayerPage>
                       ),
                     ),
                   ),
-            body: fullscreen
+            body: overlayPanel
                 ? video
                 : wide
                 ? Row(
@@ -1236,8 +1285,10 @@ class _PlayerPageState extends ConsumerState<PlayerPage>
     BuildContext context,
     List<ManagedSource> enabled,
     String? source,
-    bool clean,
-  ) {
+    bool clean, {
+    required bool wide,
+    required bool overlayPanel,
+  }) {
     final args = this.args;
     final episodes = args?.lines[line - 1].episodes;
     final info = stats;
@@ -1259,10 +1310,16 @@ class _PlayerPageState extends ConsumerState<PlayerPage>
           padding: const EdgeInsets.fromLTRB(14, 14, 14, 10),
           sliver: SliverList.list(
             children: [
-              if (fullscreen) ...[
+              if (overlayPanel) ...[
                 Row(
                   children: [
                     Expanded(child: Text('选集与换源', style: heading)),
+                    if (wide && !fullscreen)
+                      IconButton(
+                        tooltip: '固定侧栏',
+                        onPressed: toggleTheater,
+                        icon: const Icon(FLucideIcons.panelRightOpen, size: 17),
+                      ),
                     IconButton(
                       tooltip: '关闭选集',
                       onPressed: back,
@@ -1271,6 +1328,28 @@ class _PlayerPageState extends ConsumerState<PlayerPage>
                   ],
                 ),
                 const SizedBox(height: 6),
+              ] else if (wide) ...[
+                Row(
+                  children: [
+                    Expanded(
+                      child: Text(
+                        args == null
+                            ? '播放侧栏'
+                            : '${args.detail.sourceName} · ${args.lines[line - 1].name}',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: sectionCaption,
+                      ),
+                    ),
+                    IconButton(
+                      visualDensity: VisualDensity.compact,
+                      tooltip: '收起侧栏',
+                      onPressed: toggleTheater,
+                      icon: const Icon(FLucideIcons.panelRightClose, size: 17),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 4),
               ],
               if (args != null) ...[
                 if (switching != null) ...[
@@ -1391,7 +1470,7 @@ class _PlayerPageState extends ConsumerState<PlayerPage>
             line,
             episode,
             count,
-            fullscreen,
+            overlayPanel,
           )),
           count: count,
           episode: episode,

@@ -27,11 +27,13 @@ class PlayerAndNetworkPrefs {
     this.danmaku = const DanmakuConfig.defaults(),
     this.anime4kPreset = Anime4kPreset.off,
     this.mangaReadingMode = MangaReadingMode.webtoon,
+    this.desktopTheaterMode = false,
   });
 
   final DanmakuConfig danmaku;
   final Anime4kPreset anime4kPreset;
   final MangaReadingMode mangaReadingMode;
+  final bool desktopTheaterMode;
   final bool hlsAdCleanEnabled;
   final bool proxySplitEnabled;
   final int skipIntroSeconds;
@@ -46,6 +48,7 @@ class PlayerAndNetworkPrefs {
     DanmakuConfig? danmaku,
     Anime4kPreset? anime4kPreset,
     MangaReadingMode? mangaReadingMode,
+    bool? desktopTheaterMode,
     String? metadataProxyUrl,
     String? tmdbMirrorUrl,
     String? bangumiMirrorUrl,
@@ -54,6 +57,7 @@ class PlayerAndNetworkPrefs {
       danmaku: danmaku ?? this.danmaku,
       anime4kPreset: anime4kPreset ?? this.anime4kPreset,
       mangaReadingMode: mangaReadingMode ?? this.mangaReadingMode,
+      desktopTheaterMode: desktopTheaterMode ?? this.desktopTheaterMode,
       metadataProxyUrl: metadataProxyUrl ?? this.metadataProxyUrl,
       tmdbMirrorUrl: tmdbMirrorUrl ?? this.tmdbMirrorUrl,
       bangumiMirrorUrl: bangumiMirrorUrl ?? this.bangumiMirrorUrl,
@@ -340,6 +344,7 @@ abstract final class LocalBackupCodec {
     'danmaku': p.danmaku.toJson(),
     'anime4kPreset': p.anime4kPreset.name,
     'mangaReadingMode': p.mangaReadingMode.name,
+    if (p.desktopTheaterMode) 'desktopTheaterMode': true,
   };
 
   static String exportJson(LocalBackup data) => jsonEncode(toMap(data));
@@ -436,12 +441,17 @@ abstract final class LocalBackupCodec {
     } else {
       throw const FormatException('跳过片头时间无效');
     }
+    final Object? rawTheater = m['desktopTheaterMode'];
+    if (rawTheater != null && rawTheater is! bool) {
+      throw const FormatException('桌面剧场模式配置无效');
+    }
     return PlayerAndNetworkPrefs(
       danmaku: DanmakuConfig.fromJson(m['danmaku'] ?? <String, dynamic>{}),
       anime4kPreset: Anime4kPreset.values.byName(m['anime4kPreset'] ?? 'off'),
       mangaReadingMode: MangaReadingMode.values.byName(
         m['mangaReadingMode'] ?? 'webtoon',
       ),
+      desktopTheaterMode: rawTheater == true,
       hlsAdCleanEnabled: m['hlsAdCleanEnabled'],
       proxySplitEnabled: m['proxySplitEnabled'],
       metadataProxyUrl: m['metadataProxyUrl'],

@@ -401,6 +401,7 @@ void main() {
           metadataProxyUrl: 'http://127.0.0.1:7890',
           tmdbMirrorUrl: 'https://tmdb.example.test',
           bangumiMirrorUrl: 'https://bgm.example.test',
+          desktopTheaterMode: true,
         ),
         sources: <Source>[],
         favorites: <Favorite>[],
@@ -410,17 +411,33 @@ void main() {
       final LocalBackup decoded = LocalBackupCodec.importJson(encoded);
       expect(decoded.prefs.tmdbMirrorUrl, 'https://tmdb.example.test');
       expect(decoded.prefs.bangumiMirrorUrl, 'https://bgm.example.test');
+      expect(decoded.prefs.desktopTheaterMode, isTrue);
 
-      // 旧版 v1 备份不含镜像字段时兼容回落空串。
+      // 旧版 v1 备份不含镜像与剧场模式字段时兼容回落默认值。
       final Map<String, dynamic> legacyMap =
           jsonDecode(encoded) as Map<String, dynamic>;
       (legacyMap['player'] as Map<String, dynamic>).remove('tmdbMirrorUrl');
       (legacyMap['player'] as Map<String, dynamic>).remove('bangumiMirrorUrl');
+      (legacyMap['player'] as Map<String, dynamic>).remove(
+        'desktopTheaterMode',
+      );
       final LocalBackup legacy = LocalBackupCodec.importJson(
         jsonEncode(legacyMap),
       );
       expect(legacy.prefs.tmdbMirrorUrl, '');
       expect(legacy.prefs.bangumiMirrorUrl, '');
+      expect(legacy.prefs.desktopTheaterMode, isFalse);
+
+      // 非法 desktopTheaterMode 类型拒绝导入。
+      (legacyMap['player'] as Map<String, dynamic>)['desktopTheaterMode'] =
+          'yes';
+      expect(
+        () => LocalBackupCodec.importJson(jsonEncode(legacyMap)),
+        throwsFormatException,
+      );
+      (legacyMap['player'] as Map<String, dynamic>).remove(
+        'desktopTheaterMode',
+      );
 
       // 非法 tmdbMirrorUrl / bangumiMirrorUrl 拒绝导入。
       (legacyMap['player'] as Map<String, dynamic>)['tmdbMirrorUrl'] =

@@ -20,10 +20,16 @@ class _PlayerStage extends StatefulWidget {
     required this.page,
     required this.config,
     required this.skip,
+    required this.wide,
+    required this.theater,
+    required this.overlayPanel,
   });
   final _PlayerPageState page;
   final int skip;
   final DanmakuConfig config;
+  final bool wide;
+  final bool theater;
+  final bool overlayPanel;
   @override
   State<_PlayerStage> createState() => _PlayerStageState();
 }
@@ -678,12 +684,12 @@ class _PlayerStageState extends State<_PlayerStage> {
               ),
             ),
           ),
-          if (p.fullscreen && !p.locked)
+          if (widget.overlayPanel && !p.locked)
             IconButton(
               visualDensity: density,
               tooltip: '选集与换源',
               onPressed: () {
-                if (!p.locked && p.fullscreen) {
+                if (!p.locked && widget.overlayPanel) {
                   Scaffold.of(context).openEndDrawer();
                 }
               },
@@ -724,6 +730,17 @@ class _PlayerStageState extends State<_PlayerStage> {
               onPressed: p.toggleLock,
               icon: const Icon(
                 FLucideIcons.lockOpen,
+                size: 17,
+                color: Colors.white,
+              ),
+            ),
+          if (p.failed && widget.wide && widget.theater && !p.fullscreen)
+            IconButton(
+              visualDensity: density,
+              tooltip: '退出剧场模式',
+              onPressed: p.toggleTheater,
+              icon: const Icon(
+                FLucideIcons.panelRightOpen,
                 size: 17,
                 color: Colors.white,
               ),
@@ -861,7 +878,7 @@ class _PlayerStageState extends State<_PlayerStage> {
                         color: Colors.white,
                       ),
                     ),
-                    if (MediaQuery.sizeOf(context).width >= 840)
+                    if (widget.wide)
                       SizedBox(
                         width: 92,
                         child: SliderTheme(
@@ -905,6 +922,19 @@ class _PlayerStageState extends State<_PlayerStage> {
                         style: const TextStyle(color: Colors.white),
                       ),
                     ),
+                    if (widget.wide && !p.fullscreen)
+                      IconButton(
+                        visualDensity: density,
+                        tooltip: widget.theater ? '退出剧场模式' : '剧场模式',
+                        onPressed: p.toggleTheater,
+                        icon: Icon(
+                          widget.theater
+                              ? FLucideIcons.panelRightOpen
+                              : FLucideIcons.panelRightClose,
+                          size: 17,
+                          color: Colors.white,
+                        ),
+                      ),
                     IconButton(
                       visualDensity: density,
                       tooltip: p.fullscreen ? '退出全屏' : '全屏',
