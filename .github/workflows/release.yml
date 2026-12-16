@@ -224,22 +224,164 @@ jobs:
           BUILD_NUMBER: ${{ needs.verify.outputs.build_number }}
         run: flutter build windows --release --build-name="$env:BUILD_NAME" --build-number="$env:BUILD_NUMBER"
 
-      - name: Package Windows portable ZIP
+      - name: Bundle & verify MSVC runtime DLLs
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $releaseDir = Resolve-Path "build\windows\x64\runner\Release"
+          $crtDlls = @(
+            'msvcp140.dll',
+            'msvcp140_1.dll',
+            'msvcp140_2.dll',
+            'vcruntime140.dll',
+            'vcruntime140_1.dll',
+            'concrt140.dll'
+          )
+          $searchDirs = @()
+          if ($env:VCToolsRedistDir -and (Test-Path $env:VCToolsRedistDir)) {
+            $searchDirs += Get-ChildItem -Path $env:VCToolsRedistDir -Directory -Recurse -Filter "Microsoft.VC14*.CRT" -ErrorAction SilentlyContinue |
+              Where-Object { $_.FullName -match '\\x64\\' } |
+              Select-Object -ExpandProperty FullName
+          }
+          $vsRedist = Get-ChildItem -Path "C:\Program Files\Microsoft Visual Studio" -Directory -Recurse -Filter "Microsoft.VC14*.CRT" -ErrorAction SilentlyContinue |
+            Where-Object { $_.FullName -match '\\x64\\' } |
+            Select-Object -ExpandProperty FullName
+          if ($vsRedist) { $searchDirs += $vsRedist }
+          $searchDirs += "C:\Windows\System32"
+
+          foreach ($dll in $crtDlls) {
+            $dest = Join-Path $releaseDir $dll
+            if (-not (Test-Path $dest)) {
+              $found = $null
+              foreach ($dir in $searchDirs) {
+                $candidate = Join-Path $dir $dll
+                if (Test-Path $candidate) {
+                  $found = $candidate
+                  break
+                }
+              }
+              if ($found) {
+                Copy-Item -Path $found -Destination $dest -Force
+                Write-Host "Bundled CRT DLL: $dll from $found"
+              }
+            }
+          }
+
+          $required = @(
+            'GemiNeko.exe',
+            'flutter_windows.dll',
+            'sqlite3.dll',
+            'libmpv-2.dll',
+            'msvcp140.dll',
+            'vcruntime140.dll',
+            'vcruntime140_1.dll',
+            'data\app.so',
+            'data\icudtl.dat'
+          )
+          foreach ($rel in $required) {
+            $full = Join-Path $releaseDir $rel
+            if (-not (Test-Path $full)) {
+              throw "Missing required Windows runtime file: $rel"
+            }
+          }
+          Get-ChildItem $releaseDir | Select-Object Name, Length
+
+      - name: Package Windows EXE installer (Inno Setup) and portable ZIP
+        env:
+          TAG: ${{ needs.verify.outputs.tag }}
+          BUILD_NAME: ${{ needs.verify.outputs.build_name }}
+          BUILD_NUMBER: ${{ needs.verify.outputs.build_number }}
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $releaseDir = (Resolve-Path "build\windows\x64\runner\Release").Path
+          New-Item -ItemType Directory -Force -Path dist, staging/GemiNeko | Out-Null
+          $distDir = (Resolve-Path "dist").Path
+
+          # 1. Portable ZIP (with GemiNeko.exe + MSVC runtime DLLs)
+          Copy-Item -Path "$releaseDir\*" -Destination "staging\GemiNeko" -Recurse -Force
+          Compress-Archive -Path "staging\GemiNeko" -DestinationPath "$distDir\GemiNeko-$env:TAG-windows-x64-portable.zip" -Force
+
+          # 2. Standard Windows EXE installer via Inno Setup
+          $iscc = (Get-Command iscc -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Source)
+          if (-not $iscc) {
+            foreach ($p in @(
+              'C:\Program Files (x86)\Inno Setup 6\ISCC.exe',
+              'C:\Program Files\Inno Setup 6\ISCC.exe'
+            )) {
+              if (Test-Path $p) { $iscc = $p; break }
+            }
+          }
+          if (-not $iscc) {
+            choco install innosetup -y --no-progress
+            $iscc = 'C:\Program Files (x86)\Inno Setup 6\ISCC.exe'
+          }
+          if (-not (Test-Path $iscc)) {
+            throw "Inno Setup compiler (ISCC.exe) not found."
+          }
+
+          $setupBase = "GemiNeko-$env:TAG-windows-x64-setup"
+          & $iscc `
+            "/DMyAppVersion=$env:BUILD_NAME" `
+            "/DMyBuildNumber=$env:BUILD_NUMBER" `
+            "/DMySourceDir=$releaseDir" `
+            "/DMyOutputDir=$distDir" `
+            "/DMyOutputBaseFilename=$setupBase" `
+            "windows\packaging\gemineko_setup.iss"
+          if ($LASTEXITCODE -ne 0) {
+            throw "ISCC failed with exit code $LASTEXITCODE"
+          }
+
+          Get-ChildItem $distDir | Select-Object Name, Length
+
+      - name: Smoke test Windows EXE installer (silent install, launch & uninstall)
         env:
           TAG: ${{ needs.verify.outputs.tag }}
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
-          New-Item -ItemType Directory -Force -Path dist, staging/GemiNeko | Out-Null
-          Copy-Item -Path "build\windows\x64\runner\Release\*" -Destination "staging\GemiNeko" -Recurse -Force
-          Compress-Archive -Path "staging\GemiNeko" -DestinationPath "dist\GemiNeko-$env:TAG-windows-x64.zip" -Force
-          Get-ChildItem dist
+          $setupExe = (Resolve-Path "dist\GemiNeko-$env:TAG-windows-x64-setup.exe").Path
+          $smokeDir = Join-Path $env:RUNNER_TEMP "GemiNekoSmokeInstall"
+          if (Test-Path $smokeDir) { Remove-Item -Recurse -Force $smokeDir }
+
+          $inst = Start-Process -FilePath $setupExe `
+            -ArgumentList "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/DIR=$smokeDir" `
+            -Wait -PassThru
+          if ($inst.ExitCode -ne 0) {
+            throw "Silent install failed with exit code $($inst.ExitCode)"
+          }
+
+          foreach ($rel in @('GemiNeko.exe', 'flutter_windows.dll', 'sqlite3.dll', 'libmpv-2.dll', 'msvcp140.dll', 'vcruntime140.dll', 'vcruntime140_1.dll', 'data\app.so')) {
+            if (-not (Test-Path (Join-Path $smokeDir $rel))) {
+              throw "Installed directory missing $rel"
+            }
+          }
+
+          $exePath = Join-Path $smokeDir "GemiNeko.exe"
+          $proc = Start-Process -FilePath $exePath -WorkingDirectory $smokeDir -PassThru
+          Start-Sleep -Seconds 4
+          if ($proc.HasExited) {
+            throw "GemiNeko.exe exited prematurely during smoke test with exit code $($proc.ExitCode)"
+          }
+          Stop-Process -Id $proc.Id -Force -ErrorAction SilentlyContinue
+          Start-Sleep -Seconds 1
+
+          $unins = Join-Path $smokeDir "unins000.exe"
+          if (Test-Path $unins) {
+            $u = Start-Process -FilePath $unins -ArgumentList "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART" -Wait -PassThru
+            if ($u.ExitCode -ne 0) {
+              throw "Silent uninstall failed with exit code $($u.ExitCode)"
+            }
+          }
+          Write-Host "Windows EXE installer smoke test passed."
 
       - name: Upload Windows artifacts
         uses: actions/upload-artifact@v4
         with:
           name: release-windows
-          path: dist/*.zip
+          path: |
+            dist/*.exe
+            dist/*.zip
           if-no-files-found: error
 
   publish-release:
@@ -281,7 +423,7 @@ jobs:
             ```bash
             xattr -cr /Applications/GemiNeko.app
             ```
-          - **Windows (x64)**：下载 `GemiNeko-{tag}-windows-x64.zip`，解压后运行目录内的 `gemineko_app.exe`。
+          - **Windows (x64)**：推荐直接下载安装程序 `GemiNeko-{tag}-windows-x64-setup.exe`（已内置 Visual C++ 运行库、SQLite 与 libmpv，双击一键安装并创建桌面/开始菜单快捷方式，支持标准卸载与覆盖升级）；绿色免安装用户也可下载 `GemiNeko-{tag}-windows-x64-portable.zip` 完整解压后运行 `GemiNeko.exe`。
 
           ### 核心能力
           - **零内置源 & 自配规则仓库**：支持手动粘贴或导入 `.json` 配置文件（MoonTV / TVBox / LibreTV / Kazumi 规则 / 声明式漫画规则 / Base58 / Base64），并在「设置 → 规则仓库」中支持添加 Kazumi `index.json` 仓库与远程订阅链接，在线搜索、按需安装与版本更新检测。
