@@ -103,7 +103,13 @@ class AppUpdateController extends Notifier<AppUpdateState> {
         );
       }
     } catch (error) {
-      if (!token.isCancelled) _fail(error);
+      if (!token.isCancelled) {
+        if (silent) {
+          state = const AppUpdateState(AppUpdatePhase.idle);
+        } else {
+          _fail(error);
+        }
+      }
     }
   }
 
