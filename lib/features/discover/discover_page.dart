@@ -478,7 +478,7 @@ class _AnimeDiscoverViewState extends ConsumerState<_AnimeDiscoverView> {
   Widget build(BuildContext context) {
     ref.listen<String>(
       playerPrefsProvider.select(
-        (PlayerAndNetworkPrefs p) => p.bangumiMirrorUrl,
+        (PlayerAndNetworkPrefs p) => p.effectiveBangumiMirrorUrl,
       ),
       (String? previousMirror, String nextMirror) {
         if (previousMirror != null && previousMirror != nextMirror) {
@@ -808,7 +808,9 @@ class _TmdbCatalogState extends ConsumerState<_TmdbCatalog> {
   @override
   Widget build(BuildContext context) {
     ref.listen<String>(
-      playerPrefsProvider.select((PlayerAndNetworkPrefs p) => p.tmdbMirrorUrl),
+      playerPrefsProvider.select(
+        (PlayerAndNetworkPrefs p) => p.effectiveTmdbMirrorUrl,
+      ),
       (String? previousMirror, String nextMirror) {
         if (previousMirror != null && previousMirror != nextMirror) {
           setState(reset);
@@ -1225,6 +1227,21 @@ class _DoubanCatalogState extends ConsumerState<_DoubanCatalog> {
 
   @override
   Widget build(BuildContext context) {
+    final String doubanMirror = ref.watch(
+      playerPrefsProvider.select(
+        (PlayerAndNetworkPrefs p) => p.effectiveDoubanMirrorUrl,
+      ),
+    );
+    ref.listen<String>(
+      playerPrefsProvider.select(
+        (PlayerAndNetworkPrefs p) => p.effectiveDoubanMirrorUrl,
+      ),
+      (String? previousMirror, String nextMirror) {
+        if (previousMirror != null && previousMirror != nextMirror) {
+          setState(_reset);
+        }
+      },
+    );
     final bool tv = _type == 'tv';
     final List<String> tags = tv ? DoubanClient.tvTags : DoubanClient.movieTags;
     final DoubanCatalogQuery query = DoubanCatalogQuery(
@@ -1399,7 +1416,9 @@ class _DoubanCatalogState extends ConsumerState<_DoubanCatalog> {
                     title: item.title,
                     coverUrl: item.coverUrl,
                     dio: ref.watch(directHttpDioProvider),
-                    proxyKey: 'douban-direct',
+                    proxyKey: doubanMirror.isEmpty
+                        ? 'douban-direct'
+                        : 'douban-relay-$doubanMirror',
                     headers: DoubanClient.imageHeaders,
                     subtitle: item.episodesInfo.isNotEmpty
                         ? item.episodesInfo

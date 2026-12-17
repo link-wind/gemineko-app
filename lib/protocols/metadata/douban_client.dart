@@ -43,10 +43,59 @@ class DoubanCatalogPage {
 }
 
 class DoubanClient {
-  DoubanClient({required this.dio, this.baseUrl = 'https://movie.douban.com'});
+  DoubanClient({
+    required this.dio,
+    String baseUrl = defaultApiBaseUrl,
+    String mirrorBaseUrl = '',
+  }) : baseUrl = _stripTrailingSlash(baseUrl),
+       mirrorBaseUrl = _stripTrailingSlash(mirrorBaseUrl);
+
+  static const String defaultApiBaseUrl = 'https://movie.douban.com';
 
   final Dio dio;
   final String baseUrl;
+  final String mirrorBaseUrl;
+
+  static String _stripTrailingSlash(String raw) =>
+      raw.trim().replaceFirst(RegExp(r'/+$'), '');
+
+  /// 校验并规范化统一元数据/豆瓣中转基地址（留空表示使用官方地址）。
+  /// 仅允许无内嵌凭据、无查询串、无 fragment 的标准 HTTP(S) 基地址。
+  static String normalizeMirrorBaseUrl(String? rawInput) {
+    final String raw = rawInput?.trim() ?? '';
+    if (raw.isEmpty) return '';
+    if (RegExp(r'[\s\\\x00-\x1f\x7f]').hasMatch(raw)) {
+      throw const FormatException(
+        '中转地址不能包含空白或控制字符（示例：https://meta.example.com）',
+      );
+    }
+    final Uri? uri = Uri.tryParse(raw);
+    if (uri == null ||
+        !const <String>{'http', 'https'}.contains(uri.scheme.toLowerCase()) ||
+        uri.host.isEmpty ||
+        uri.userInfo.isNotEmpty ||
+        uri.authority.contains('@') ||
+        uri.hasQuery ||
+        uri.hasFragment ||
+        uri.port < 1 ||
+        uri.port > 65535) {
+      throw const FormatException(
+        '请输入合法的 HTTP(S) 中转基地址（示例：https://meta.example.com），不能含凭据或查询参数',
+      );
+    }
+    final String scheme = uri.scheme.toLowerCase();
+    final bool isDefaultPort =
+        (scheme == 'http' && uri.port == 80) ||
+        (scheme == 'https' && uri.port == 443);
+    final String cleanPath = uri.path.replaceFirst(RegExp(r'/+$'), '');
+    final Uri normalized = Uri(
+      scheme: scheme,
+      host: uri.host.toLowerCase(),
+      port: isDefaultPort ? null : uri.port,
+      path: cleanPath,
+    );
+    return normalized.toString().replaceFirst(RegExp(r'/+$'), '');
+  }
 
   static const int defaultLimit = 20;
   static const int maxStart = 2000;
@@ -93,13 +142,35 @@ class DoubanClient {
     caseSensitive: false,
   );
 
-  static String normalizeCoverUrl(Object? raw) {
+  static bool _isSafeDoubanImagePath(String path) =>
+      path.startsWith('/view/') ||
+      path.startsWith('/lpic/') ||
+      path.startsWith('/mpic/') ||
+      path.startsWith('/spic/') ||
+      path.startsWith('/f/');
+
+  static String normalizeCoverUrl(
+    Object? raw, {
+    String mirrorBaseUrl = '',
+  }) {
+    final String rawStr = raw is String ? raw.trim() : '';
     final String sanitized = MacCmsClient.sanitizeHttpUrl(
       raw is String ? raw : null,
     );
     if (sanitized.isEmpty) return '';
     final Uri uri = Uri.parse(sanitized);
     if (uri.userInfo.isNotEmpty) return '';
+    final String cleanMirror = _stripTrailingSlash(mirrorBaseUrl);
+    if (cleanMirror.isNotEmpty &&
+        _doubanImageHostRe.hasMatch(uri.host) &&
+        !rawStr.contains('..') &&
+        !rawStr.contains('\\') &&
+        !uri.pathSegments.contains('..') &&
+        !uri.path.contains('\\') &&
+        _isSafeDoubanImagePath(uri.path)) {
+      final String host = uri.host.toLowerCase();
+      return '$cleanMirror/douban-img/$host${uri.path}${uri.hasQuery ? '?${uri.query}' : ''}';
+    }
     if (uri.scheme == 'http' &&
         _doubanImageHostRe.hasMatch(uri.host) &&
         (!uri.hasPort || uri.port == 80)) {
@@ -174,6 +245,7 @@ class DoubanClient {
     required String type,
     required int start,
     required int limit,
+    String mirrorBaseUrl = '',
   }) {
     try {
       final Map<dynamic, dynamic> root = jsonDecode(raw) as Map;
@@ -192,7 +264,10 @@ class DoubanClient {
             mediaType: type,
             title: title,
             rate: rate != null && rate > 0 ? rate : null,
-            coverUrl: normalizeCoverUrl(entry['cover']),
+            coverUrl: normalizeCoverUrl(
+              entry['cover'],
+              mirrorBaseUrl: mirrorBaseUrl,
+            ),
             isNew: entry['is_new'] == true,
             episodesInfo: '${entry['episodes_info'] ?? ''}'.trim(),
           ),

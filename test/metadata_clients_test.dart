@@ -6,11 +6,14 @@ import 'package:dio/dio.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:gemineko_app/app/app_state.dart';
+import 'package:gemineko_app/app/theme.dart';
 import 'package:gemineko_app/core/network/bounded_http.dart';
 import 'package:gemineko_app/core/network/dio_factory.dart';
+import 'package:gemineko_app/data/backup/local_backup.dart';
 import 'package:gemineko_app/data/cache/meta_cache_repository.dart';
 import 'package:gemineko_app/data/db/app_database.dart';
 import 'package:gemineko_app/protocols/metadata/bangumi_client.dart';
+import 'package:gemineko_app/protocols/metadata/douban_client.dart';
 import 'package:gemineko_app/protocols/metadata/tmdb_client.dart';
 
 import 'package:gemineko_app/shared/widgets/proxied_image.dart';
@@ -898,6 +901,194 @@ void main() {
     expect(
       page.items.single.posterUrl,
       'https://bgm.example.test/r/800/pic/cover/l/cc/dd/302.jpg',
+    );
+  });
+
+  test('统一元数据中转服务器接管 TMDB、Bangumi 与豆瓣接口和封面，支持单服务覆写与备份往返', () async {
+    expect(
+      DoubanClient.normalizeMirrorBaseUrl('https://META.Example.Test:443///'),
+      'https://meta.example.test',
+    );
+    for (final String bad in <String>[
+      'ftp://meta.example.test',
+      'https://user:pass@meta.example.test',
+      'https://meta.example.test?a=1',
+      'https://meta.example.test#frag',
+    ]) {
+      expect(
+        () => DoubanClient.normalizeMirrorBaseUrl(bad),
+        throwsFormatException,
+      );
+    }
+
+    // 豆瓣封面重写保留真实 imgN.doubanio.com 主机号并拒绝路径穿越
+    expect(
+      DoubanClient.normalizeCoverUrl(
+        'https://img9.doubanio.com/view/photo/s_ratio_poster/public/p123.jpg',
+        mirrorBaseUrl: 'https://meta.example.test/',
+      ),
+      'https://meta.example.test/douban-img/img9.doubanio.com/view/photo/s_ratio_poster/public/p123.jpg',
+    );
+    expect(
+      DoubanClient.normalizeCoverUrl(
+        'https://img2.doubanio.com/view/../secret.jpg',
+        mirrorBaseUrl: 'https://meta.example.test',
+      ),
+      'https://img2.doubanio.com/view/../secret.jpg',
+    );
+    expect(
+      DoubanClient.normalizeCoverUrl(
+        'https://img2.doubanio.com/view/photo/../../view/secret.jpg',
+        mirrorBaseUrl: 'https://meta.example.test',
+      ),
+      'https://img2.doubanio.com/view/photo/../../view/secret.jpg',
+    );
+
+    // 偏好继承、单独覆写与 JSON 备份往返
+    const PlayerAndNetworkPrefs inherited = PlayerAndNetworkPrefs(
+      metadataRelayUrl: 'https://meta.example.test',
+    );
+    expect(inherited.effectiveTmdbMirrorUrl, 'https://meta.example.test');
+    expect(inherited.effectiveBangumiMirrorUrl, 'https://meta.example.test');
+    expect(inherited.effectiveDoubanMirrorUrl, 'https://meta.example.test');
+
+    final PlayerAndNetworkPrefs overridden = inherited.copyWith(
+      tmdbMirrorUrl: 'https://tmdb-only.example.test',
+    );
+    expect(overridden.effectiveTmdbMirrorUrl, 'https://tmdb-only.example.test');
+    expect(overridden.effectiveBangumiMirrorUrl, 'https://meta.example.test');
+    expect(overridden.effectiveDoubanMirrorUrl, 'https://meta.example.test');
+
+    final LocalBackup restored = LocalBackupCodec.importJson(
+      LocalBackupCodec.exportJson(
+        LocalBackup(
+          theme: const GemiNekoThemeConfig(),
+          prefs: overridden,
+          sources: const <Source>[],
+          favorites: const <Favorite>[],
+          history: const <WatchProgressData>[],
+        ),
+      ),
+    );
+    expect(restored.prefs.metadataRelayUrl, 'https://meta.example.test');
+    expect(restored.prefs.tmdbMirrorUrl, 'https://tmdb-only.example.test');
+
+    // 端到端 Provider 验证：仅配 metadataRelayUrl 一个地址，三套元数据客户端全部直连该中转服务器
+    final AppDatabase db = AppDatabase.memory();
+    addTearDown(db.close);
+    await LocalSecrets.update(db, tmdbApiKey: secret);
+    final List<String> directCalls = <String>[];
+    final Dio directDio = mockDio((RequestOptions r) {
+      directCalls.add('${r.method} ${r.uri.host}${r.uri.path}');
+      if (r.uri.path == '/calendar') {
+        return jsonBody(<Object>[
+          for (int day = 1; day <= 7; day++)
+            <String, Object>{
+              'weekday': <String, Object>{'id': day},
+              'items': day == 1
+                  ? <Object>[
+                      <String, Object>{
+                        'id': 11,
+                        'name': 'Relay Anime',
+                        'name_cn': '中转番剧',
+                        'air_date': '2026-04-01',
+                        'images': <String, String>{
+                          'large': 'https://lain.bgm.tv/pic/cover/l/11.jpg',
+                        },
+                      },
+                    ]
+                  : <Object>[],
+            },
+        ]);
+      }
+      if (r.uri.path == '/3/search/multi') {
+        return jsonBody(<String, Object>{
+          'results': <Object>[
+            <String, Object>{
+              'id': 22,
+              'media_type': 'movie',
+              'title': '中转电影',
+              'original_title': 'Relay Movie',
+              'overview': 'desc',
+              'vote_average': 8.2,
+              'release_date': '2026-01-01',
+              'poster_path': '/poster22.jpg',
+              'backdrop_path': '/bg22.jpg',
+            },
+          ],
+        });
+      }
+      if (r.uri.path == '/j/search_subjects') {
+        return jsonBody(<String, Object>{
+          'subjects': <Object>[
+            <String, Object>{
+              'id': '33',
+              'title': '中转豆瓣片',
+              'rate': '8.8',
+              'cover': 'https://img3.doubanio.com/view/photo/s_ratio_poster/public/p33.jpg',
+            },
+          ],
+        });
+      }
+      return ResponseBody.fromString('not found', 404);
+    });
+    addTearDown(() => directDio.close(force: true));
+
+    final ProviderContainer c = ProviderContainer(
+      overrides: [
+        appDatabaseProvider.overrideWithValue(db),
+        directHttpDioProvider.overrideWithValue(directDio),
+      ],
+    );
+    addTearDown(c.dispose);
+    await c.read(localDataProvider.future);
+    await c.read(secretsProvider.future);
+    c
+        .read(playerPrefsProvider.notifier)
+        .setMetadataRelayUrl('https://meta.example.test/');
+
+    final calSub = c.listen(calendarProvider(0), (_, _) {});
+    final tmdbSub = c.listen(tmdbProvider(('中转电影', '2026')), (_, _) {});
+    final doubanSub = c.listen(
+      doubanCatalogProvider(
+        const DoubanCatalogQuery(type: 'movie', tag: '热门'),
+      ),
+      (_, _) {},
+    );
+    addTearDown(() {
+      calSub.close();
+      tmdbSub.close();
+      doubanSub.close();
+    });
+
+    final CacheResult<AnimeCalendar> cal = await c.read(
+      calendarProvider(0).future,
+    );
+    final TmdbEnrichment? tmdb = await c.read(
+      tmdbProvider(('中转电影', '2026')).future,
+    );
+    final CacheResult<DoubanCatalogPage> douban = await c.read(
+      doubanCatalogProvider(
+        const DoubanCatalogQuery(type: 'movie', tag: '热门'),
+      ).future,
+    );
+
+    expect(directCalls, <String>[
+      'GET meta.example.test/calendar',
+      'GET meta.example.test/3/search/multi',
+      'GET meta.example.test/j/search_subjects',
+    ]);
+    expect(
+      cal.data[1]!.single.posterUrl,
+      'https://meta.example.test/pic/cover/l/11.jpg',
+    );
+    expect(
+      tmdb?.posterUrl,
+      'https://meta.example.test/t/p/w500/poster22.jpg',
+    );
+    expect(
+      douban.data.items.single.coverUrl,
+      'https://meta.example.test/douban-img/img3.doubanio.com/view/photo/s_ratio_poster/public/p33.jpg',
     );
   });
 }

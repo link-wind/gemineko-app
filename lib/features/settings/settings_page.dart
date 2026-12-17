@@ -275,7 +275,12 @@ class SettingsPage extends ConsumerWidget {
         showDividers: true,
         dividerIndent: 40,
         padding: EdgeInsets.symmetric(horizontal: 16, vertical: 4),
-        children: [_TmdbTile(), _TmdbMirrorTile(), _BangumiMirrorTile()],
+        children: [
+          _TmdbTile(),
+          _MetadataRelayTile(),
+          _TmdbMirrorTile(),
+          _BangumiMirrorTile(),
+        ],
       ),
       GemiSectionHeader('数据备份与同步'),
       GemiSectionCard(
@@ -1351,6 +1356,43 @@ class _TmdbTile extends ConsumerWidget {
   }
 }
 
+class _MetadataRelayTile extends ConsumerWidget {
+  const _MetadataRelayTile();
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final String relay = ref.watch(
+      playerPrefsProvider.select(
+        (PlayerAndNetworkPrefs p) => p.metadataRelayUrl,
+      ),
+    );
+    return GemiSettingsTile(
+      icon: FLucideIcons.server,
+      title: '统一元数据中转服务器（可选）',
+      subtitle: relay.isEmpty
+          ? '留空按各服务默认策略；填写后统一中转 TMDB / Bangumi / 豆瓣'
+          : '$relay · 统一中转 TMDB / Bangumi / 豆瓣接口与封面',
+      trailing: Icon(
+        FLucideIcons.pencil,
+        size: 15,
+        color: context.gemiColors.mutedText,
+      ),
+      onTap: () => showDialog<void>(
+        context: context,
+        builder: (_) => _MirrorBaseUrlDialog(
+          title: '统一元数据中转服务器',
+          initial: relay,
+          hintText: 'https://meta.example.com',
+          helperText:
+              '填写单个自建反代根地址即可统一中转全部元数据与封面（按路径分流：/3、/t/p → TMDB；/calendar、/v0、/pic、/r、/img → Bangumi；/j/search_subjects、/douban-img/<host> → 豆瓣）。留空恢复默认。',
+          onSave: (String v) =>
+              ref.read(playerPrefsProvider.notifier).setMetadataRelayUrl(v),
+        ),
+      ),
+    );
+  }
+}
+
 class _TmdbMirrorTile extends ConsumerWidget {
   const _TmdbMirrorTile();
 
@@ -1359,12 +1401,20 @@ class _TmdbMirrorTile extends ConsumerWidget {
     final String mirror = ref.watch(
       playerPrefsProvider.select((PlayerAndNetworkPrefs p) => p.tmdbMirrorUrl),
     );
+    final String relay = ref.watch(
+      playerPrefsProvider.select(
+        (PlayerAndNetworkPrefs p) => p.metadataRelayUrl,
+      ),
+    );
+    final String subtitle = mirror.isNotEmpty
+        ? '$mirror · 接口与海报直连免梯子'
+        : relay.isNotEmpty
+        ? '已继承统一中转（$relay），点击可单独覆写'
+        : '默认官方地址（走元数据代理，失败自动直连）';
     return GemiSettingsTile(
       icon: FLucideIcons.route,
       title: 'TMDB 镜像反代地址（可选）',
-      subtitle: mirror.isEmpty
-          ? '默认官方地址（走元数据代理，失败自动直连）'
-          : '$mirror · 接口与海报直连免梯子',
+      subtitle: subtitle,
       trailing: Icon(
         FLucideIcons.pencil,
         size: 15,
@@ -1376,7 +1426,7 @@ class _TmdbMirrorTile extends ConsumerWidget {
           title: 'TMDB 镜像反代地址',
           initial: mirror,
           hintText: 'https://tmdb.example.com',
-          helperText: '填入自建反代根地址（勿加 /3 或 /t/p 后缀），留空恢复官方地址；配置后 TMDB 接口与海报将直连。',
+          helperText: '填入自建反代根地址（勿加 /3 或 /t/p 后缀），留空恢复继承统一中转或官方地址。',
           onSave: (String v) =>
               ref.read(playerPrefsProvider.notifier).setTmdbMirrorUrl(v),
         ),
@@ -1395,12 +1445,20 @@ class _BangumiMirrorTile extends ConsumerWidget {
         (PlayerAndNetworkPrefs p) => p.bangumiMirrorUrl,
       ),
     );
+    final String relay = ref.watch(
+      playerPrefsProvider.select(
+        (PlayerAndNetworkPrefs p) => p.metadataRelayUrl,
+      ),
+    );
+    final String subtitle = mirror.isNotEmpty
+        ? '$mirror · 时刻表、片库与封面直连免梯子'
+        : relay.isNotEmpty
+        ? '已继承统一中转（$relay），点击可单独覆写'
+        : '默认官方地址（走元数据代理，失败自动直连）';
     return GemiSettingsTile(
       icon: FLucideIcons.sparkles,
       title: 'Bangumi 镜像反代地址（可选）',
-      subtitle: mirror.isEmpty
-          ? '默认官方地址（走元数据代理，失败自动直连）'
-          : '$mirror · 时刻表、片库与封面直连免梯子',
+      subtitle: subtitle,
       trailing: Icon(
         FLucideIcons.pencil,
         size: 15,
@@ -1413,7 +1471,7 @@ class _BangumiMirrorTile extends ConsumerWidget {
           initial: mirror,
           hintText: 'https://bgm.example.com',
           helperText:
-              '填入自建反代根地址（勿加 /calendar 或 /v0 后缀），留空恢复官方地址；配置后 Bangumi 接口与封面将直连。',
+              '填入自建反代根地址（勿加 /calendar 或 /v0 后缀），留空恢复继承统一中转或官方地址。',
           onSave: (String v) =>
               ref.read(playerPrefsProvider.notifier).setBangumiMirrorUrl(v),
         ),

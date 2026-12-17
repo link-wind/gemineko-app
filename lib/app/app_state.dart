@@ -485,6 +485,11 @@ class PlayerPrefsController extends Notifier<PlayerAndNetworkPrefs> {
     _save(state.copyWith(metadataProxyUrl: value.trim()));
   }
 
+  void setMetadataRelayUrl(String value) {
+    final String normalized = DoubanClient.normalizeMirrorBaseUrl(value);
+    _save(state.copyWith(metadataRelayUrl: normalized));
+  }
+
   void setTmdbMirrorUrl(String value) {
     final String normalized = TmdbClient.normalizeMirrorBaseUrl(value);
     _save(state.copyWith(tmdbMirrorUrl: normalized));
@@ -956,9 +961,11 @@ final metaCacheProvider = Provider(
 
 BangumiClient _buildBangumiClient(Ref ref) {
   final String mirror = ref.watch(
-    playerPrefsProvider.select((PlayerAndNetworkPrefs p) => p.bangumiMirrorUrl),
+    playerPrefsProvider.select(
+      (PlayerAndNetworkPrefs p) => p.effectiveBangumiMirrorUrl,
+    ),
   );
-  // 配置自建 Bangumi 镜像反代后强制走直连，免梯子访问时刻表、片库与封面；留空则走元数据代理分流。
+  // 配置统一元数据中转或自建 Bangumi 反代后强制走直连，免梯子访问时刻表、片库与封面；留空则走元数据代理分流。
   final Dio dio = mirror.isNotEmpty
       ? ref.watch(directHttpDioProvider)
       : ref.watch(metadataDioProvider);
@@ -1058,9 +1065,11 @@ final bangumiCatalogProvider = FutureProvider.autoDispose
 
 TmdbClient _buildTmdbClient(Ref ref) {
   final String mirror = ref.watch(
-    playerPrefsProvider.select((PlayerAndNetworkPrefs p) => p.tmdbMirrorUrl),
+    playerPrefsProvider.select(
+      (PlayerAndNetworkPrefs p) => p.effectiveTmdbMirrorUrl,
+    ),
   );
-  // 配置自建 TMDB 镜像反代后强制走直连，免梯子直接访问接口与海报；留空则沿用元数据代理分流。
+  // 配置统一元数据中转或自建 TMDB 反代后强制走直连，免梯子直接访问接口与海报；留空则沿用元数据代理分流。
   final Dio dio = mirror.isNotEmpty
       ? ref.watch(directHttpDioProvider)
       : ref.watch(metadataDioProvider);
@@ -1214,8 +1223,15 @@ class DoubanCatalogQuery {
 
 final doubanCatalogProvider = FutureProvider.autoDispose
     .family<CacheResult<DoubanCatalogPage>, DoubanCatalogQuery>((ref, query) {
+      final String mirror = ref.watch(
+        playerPrefsProvider.select(
+          (PlayerAndNetworkPrefs p) => p.effectiveDoubanMirrorUrl,
+        ),
+      );
       final DoubanClient client = DoubanClient(
         dio: ref.watch(directHttpDioProvider),
+        baseUrl: mirror.isEmpty ? DoubanClient.defaultApiBaseUrl : mirror,
+        mirrorBaseUrl: mirror,
       );
       final CancelToken token = CancelToken();
       ref.onDispose(token.cancel);
@@ -1239,6 +1255,7 @@ final doubanCatalogProvider = FutureProvider.autoDispose
               type: query.type,
               start: query.start,
               limit: query.limit,
+              mirrorBaseUrl: client.mirrorBaseUrl,
             ),
           );
     }, retry: (_, _) => null);

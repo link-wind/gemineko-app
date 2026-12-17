@@ -12,6 +12,7 @@ import '../../protocols/maccms/maccms_client.dart';
 import '../../protocols/maccms/subscription_parser.dart';
 import '../../protocols/manga/manga_rule.dart';
 import '../../protocols/metadata/bangumi_client.dart';
+import '../../protocols/metadata/douban_client.dart';
 import '../../protocols/metadata/tmdb_client.dart';
 import '../../protocols/repository/rule_repository.dart';
 import '../db/app_database.dart';
@@ -26,6 +27,7 @@ class PlayerAndNetworkPrefs {
     this.proxySplitEnabled = true,
     this.skipIntroSeconds = 90,
     this.metadataProxyUrl = '',
+    this.metadataRelayUrl = '',
     this.tmdbMirrorUrl = '',
     this.autoCheckUpdates = true,
     this.updateMirrorBaseUrl = '',
@@ -46,12 +48,24 @@ class PlayerAndNetworkPrefs {
   final bool proxySplitEnabled;
   final int skipIntroSeconds;
   final String metadataProxyUrl;
+  final String metadataRelayUrl;
   final String tmdbMirrorUrl;
   final bool autoCheckUpdates;
   final String updateMirrorBaseUrl;
   final String ignoredUpdateTag;
   final int lastUpdateCheckMs;
   final String bangumiMirrorUrl;
+
+  /// TMDB 生效中转地址：单独覆写优先，否则继承统一元数据中转服务器。
+  String get effectiveTmdbMirrorUrl =>
+      tmdbMirrorUrl.isNotEmpty ? tmdbMirrorUrl : metadataRelayUrl;
+
+  /// Bangumi 生效中转地址：单独覆写优先，否则继承统一元数据中转服务器。
+  String get effectiveBangumiMirrorUrl =>
+      bangumiMirrorUrl.isNotEmpty ? bangumiMirrorUrl : metadataRelayUrl;
+
+  /// 豆瓣生效中转地址：继承统一元数据中转服务器。
+  String get effectiveDoubanMirrorUrl => metadataRelayUrl;
 
   PlayerAndNetworkPrefs copyWith({
     bool? hlsAdCleanEnabled,
@@ -62,6 +76,7 @@ class PlayerAndNetworkPrefs {
     MangaReadingMode? mangaReadingMode,
     bool? desktopTheaterMode,
     String? metadataProxyUrl,
+    String? metadataRelayUrl,
     String? tmdbMirrorUrl,
     bool? autoCheckUpdates,
     String? updateMirrorBaseUrl,
@@ -75,6 +90,7 @@ class PlayerAndNetworkPrefs {
       mangaReadingMode: mangaReadingMode ?? this.mangaReadingMode,
       desktopTheaterMode: desktopTheaterMode ?? this.desktopTheaterMode,
       metadataProxyUrl: metadataProxyUrl ?? this.metadataProxyUrl,
+      metadataRelayUrl: metadataRelayUrl ?? this.metadataRelayUrl,
       tmdbMirrorUrl: tmdbMirrorUrl ?? this.tmdbMirrorUrl,
       autoCheckUpdates: autoCheckUpdates ?? this.autoCheckUpdates,
       updateMirrorBaseUrl: updateMirrorBaseUrl ?? this.updateMirrorBaseUrl,
@@ -361,6 +377,7 @@ abstract final class LocalBackupCodec {
     'hlsAdCleanEnabled': p.hlsAdCleanEnabled,
     'proxySplitEnabled': p.proxySplitEnabled,
     'metadataProxyUrl': p.metadataProxyUrl,
+    if (p.metadataRelayUrl.isNotEmpty) 'metadataRelayUrl': p.metadataRelayUrl,
     if (p.tmdbMirrorUrl.isNotEmpty) 'tmdbMirrorUrl': p.tmdbMirrorUrl,
     if (p.bangumiMirrorUrl.isNotEmpty) 'bangumiMirrorUrl': p.bangumiMirrorUrl,
     'autoCheckUpdates': p.autoCheckUpdates,
@@ -440,6 +457,15 @@ abstract final class LocalBackupCodec {
 
   static PlayerAndNetworkPrefs _player(_Json m) {
     DioFactory.proxyDirective(m['metadataProxyUrl']);
+    final Object? rawRelay = m['metadataRelayUrl'];
+    final String metadataRelayUrl;
+    if (rawRelay == null) {
+      metadataRelayUrl = '';
+    } else if (rawRelay is String) {
+      metadataRelayUrl = DoubanClient.normalizeMirrorBaseUrl(rawRelay);
+    } else {
+      throw const FormatException('统一元数据中转地址类型错误');
+    }
     final Object? rawMirror = m['tmdbMirrorUrl'];
     final String tmdbMirrorUrl;
     if (rawMirror == null) {
@@ -481,6 +507,7 @@ abstract final class LocalBackupCodec {
       hlsAdCleanEnabled: m['hlsAdCleanEnabled'],
       proxySplitEnabled: m['proxySplitEnabled'],
       metadataProxyUrl: m['metadataProxyUrl'],
+      metadataRelayUrl: metadataRelayUrl,
       tmdbMirrorUrl: tmdbMirrorUrl,
       autoCheckUpdates: m['autoCheckUpdates'] as bool? ?? true,
       updateMirrorBaseUrl: normalizeUpdateMirror(

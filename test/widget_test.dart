@@ -193,7 +193,9 @@ void main() {
 
   Future<void> settingsEnd(WidgetTester tester) async {
     await tap(tester, find.text('设置'));
-    await tester.drag(find.byType(ListView).first, const Offset(0, -1600));
+    await tester.drag(find.byType(ListView).first, const Offset(0, -1800));
+    await tester.pumpAndSettle();
+    await tester.drag(find.byType(ListView).first, const Offset(0, 60));
     await tester.pumpAndSettle();
   }
 
