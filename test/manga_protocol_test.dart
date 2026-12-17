@@ -21,6 +21,7 @@ import 'package:gemineko_app/protocols/manga/manga_client.dart';
 import 'package:gemineko_app/protocols/manga/manga_rule.dart';
 import 'package:gemineko_app/protocols/repository/rule_repository.dart';
 import 'package:gemineko_app/protocols/repository/rule_repository_parser.dart';
+import 'package:gemineko_app/shared/widgets/proxied_image.dart';
 import 'mock_adapter.dart';
 
 Map<String, dynamic> sampleMangaRule([
@@ -1112,5 +1113,99 @@ void main() {
     seenRequests.clear();
     await client.search(rule, 'demo');
     expect(seenRequests, <String>['m3.example.test/api/v3/search/comic']);
+  });
+
+  test('resolveWebtoonVisiblePage 依据视口真实几何定位页码且不受下方异步变高影响', () {
+    // 1. 正常阅读：页 1 覆盖视口 35% 锚线（y=280），即便页 2/3 高度剧变，页码始终锁定为 1
+    expect(
+      resolveWebtoonVisiblePage(
+        viewportHeight: 800,
+        itemExtents: <int, ({double top, double bottom})>{
+          0: (top: -1200, bottom: -100),
+          1: (top: -100, bottom: 520),
+          2: (top: 520, bottom: 1800),
+        },
+      ),
+      1,
+    );
+    expect(
+      resolveWebtoonVisiblePage(
+        viewportHeight: 800,
+        itemExtents: <int, ({double top, double bottom})>{
+          0: (top: -1200, bottom: -100),
+          1: (top: -100, bottom: 520),
+          2: (top: 520, bottom: 6800),
+        },
+      ),
+      1,
+    );
+
+    // 2. 超长条漫（6000px）贯穿整个视口时稳定保持同一页
+    expect(
+      resolveWebtoonVisiblePage(
+        viewportHeight: 800,
+        itemExtents: <int, ({double top, double bottom})>{
+          2: (top: -2000, bottom: 4000),
+        },
+      ),
+      2,
+    );
+
+    // 3. 顶部与底部边界锁定：顶部短图锁第 0 页，底部短图配合章末卡锁末页
+    expect(
+      resolveWebtoonVisiblePage(
+        viewportHeight: 800,
+        atTop: true,
+        itemExtents: <int, ({double top, double bottom})>{
+          0: (top: 72, bottom: 200),
+          1: (top: 200, bottom: 1200),
+        },
+      ),
+      0,
+    );
+    expect(
+      resolveWebtoonVisiblePage(
+        viewportHeight: 800,
+        atBottom: true,
+        itemExtents: <int, ({double top, double bottom})>{
+          4: (top: -400, bottom: 80),
+          5: (top: 80, bottom: 250),
+        },
+      ),
+      5,
+    );
+
+    // 4. 锚线落在空白区时退化为选取视口内可见高度最大的页面
+    expect(
+      resolveWebtoonVisiblePage(
+        viewportHeight: 800,
+        itemExtents: <int, ({double top, double bottom})>{
+          0: (top: 0, bottom: 120),
+          1: (top: 400, bottom: 780),
+        },
+      ),
+      1,
+    );
+  });
+
+  test('ImageDownloadLimiter 严格将并发下载数限制在上限内并在异常后释放槽位', () async {
+    final ImageDownloadLimiter limiter = ImageDownloadLimiter(maxConcurrent: 3);
+    int peak = 0;
+    int completed = 0;
+
+    final List<Future<void>> tasks = List<Future<void>>.generate(10, (int i) {
+      return limiter.run(() async {
+        if (limiter.activeCount > peak) peak = limiter.activeCount;
+        await Future<void>.delayed(const Duration(milliseconds: 12));
+        if (i == 2) throw StateError('transient');
+        completed++;
+      }).catchError((Object _) {});
+    });
+
+    await Future.wait<void>(tasks);
+    expect(peak, lessThanOrEqualTo(3));
+    expect(peak, greaterThanOrEqualTo(2));
+    expect(completed, 9);
+    expect(limiter.activeCount, 0);
   });
 }

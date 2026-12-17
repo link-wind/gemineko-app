@@ -6101,5 +6101,220 @@ void main() {
         expect(tester.takeException(), isNull);
       },
     );
+
+    testWidgets(
+      '条漫加载支持瞬态 503 重试与受控 CDN 重定向，且下方图片异步解码变高时页码绝不跳动',
+      (WidgetTester tester) async {
+        // 1. 验证 DioNetworkImage 漫画模式：503 瞬态失败自动重试 + 跨主机 HTTPS 302 仅保留 UA/Referer + 拒绝 HTTPS→HTTP 降级
+        int retryCalls = 0;
+        final List<Map<String, dynamic>> redirectHeaders =
+            <Map<String, dynamic>>[];
+        final Dio mangaImgDio = Dio()
+          ..httpClientAdapter = MockAdapter((RequestOptions o) async {
+            if (o.uri.host == 'flaky.example.test') {
+              retryCalls++;
+              if (retryCalls < 3) {
+                return ResponseBody.fromString('busy', 503);
+              }
+              return ResponseBody.fromBytes(png1x1, 200);
+            }
+            if (o.uri.host == 'cdn-entry.example.test') {
+              return ResponseBody.fromString(
+                '',
+                302,
+                headers: <String, List<String>>{
+                  'location': <String>[
+                    o.uri.path.contains('downgrade')
+                        ? 'http://edge.example.test/p.png'
+                        : 'https://edge.example.test/p.png',
+                  ],
+                },
+              );
+            }
+            if (o.uri.host == 'edge.example.test') {
+              redirectHeaders.add(Map<String, dynamic>.of(o.headers));
+              return ResponseBody.fromBytes(png1x1, 200);
+            }
+            return ResponseBody.fromBytes(png1x1, 200);
+          });
+        addTearDown(() => mangaImgDio.close(force: true));
+
+        Object? retryErr;
+        Object? redirectErr;
+        Object? downgradeErr;
+        await tester.pumpWidget(
+          MaterialApp(
+            home: Column(
+              children: [
+                Image(
+                  image: DioNetworkImage(
+                    'https://flaky.example.test/p1.png',
+                    dio: mangaImgDio,
+                    proxyKey: 'retry-test',
+                    maxBytes: DioNetworkImage.mangaPageMaxBytes,
+                    maxRetries: 2,
+                    retryBaseDelay: Duration.zero,
+                  ),
+                  errorBuilder: (_, Object e, _) {
+                    retryErr = e;
+                    return const SizedBox.shrink();
+                  },
+                ),
+                Image(
+                  image: DioNetworkImage(
+                    'https://cdn-entry.example.test/ok.png',
+                    dio: mangaImgDio,
+                    proxyKey: 'redir-test',
+                    headers: const <String, String>{
+                      'User-Agent': 'GemiTest/1.0',
+                      'Referer': 'https://cdn-entry.example.test/',
+                      'Authorization': 'Bearer should-be-stripped',
+                    },
+                    allowCrossHostHttpsRedirect: true,
+                  ),
+                  errorBuilder: (_, Object e, _) {
+                    redirectErr = e;
+                    return const SizedBox.shrink();
+                  },
+                ),
+                Image(
+                  image: DioNetworkImage(
+                    'https://cdn-entry.example.test/downgrade.png',
+                    dio: mangaImgDio,
+                    proxyKey: 'downgrade-test',
+                    allowCrossHostHttpsRedirect: true,
+                  ),
+                  errorBuilder: (_, Object e, _) {
+                    downgradeErr = e;
+                    return const SizedBox.shrink();
+                  },
+                ),
+              ],
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+        expect(retryCalls, 3);
+        expect(retryErr, isNull);
+        expect(redirectErr, isNull);
+        expect(redirectHeaders, hasLength(1));
+        expect(redirectHeaders.single['User-Agent'], 'GemiTest/1.0');
+        expect(
+          redirectHeaders.single['Referer'],
+          'https://cdn-entry.example.test/',
+        );
+        expect(redirectHeaders.single.containsKey('Authorization'), isFalse);
+        expect(downgradeErr, isA<FormatException>());
+
+        // 2. 条漫实景：第 1/2 页正常渲染，第 3 页延迟返回 503 后自动重试恢复且高度变化，全程页码稳定锁定不回跳
+        int page3Calls = 0;
+        final Completer<void> releasePage3 = Completer<void>();
+        final ProviderContainer c = await launchPage(
+          tester,
+          size: const Size(1280, 800),
+          catalog: (RequestOptions r) async {
+            if (r.uri.host == 'wt.example.test') {
+              if (r.uri.path == '/ch1') {
+                return jsonBody({
+                  'pages': [
+                    {'url': 'https://img.wt.example.test/1.png'},
+                    {'url': 'https://img.wt.example.test/2.png'},
+                    {'url': 'https://img.wt.example.test/3.png'},
+                    {'url': 'https://img.wt.example.test/4.png'},
+                  ],
+                });
+              }
+            }
+            if (r.uri.host == 'img.wt.example.test') {
+              if (r.uri.path == '/3.png') {
+                page3Calls++;
+                if (page3Calls == 1) {
+                  await releasePage3.future;
+                  return ResponseBody.fromString('temp error', 503);
+                }
+              }
+              return ResponseBody.fromBytes(png1x1, 200);
+            }
+            return ResponseBody.fromBytes(png1x1, 200);
+          },
+        );
+        c
+            .read(playerPrefsProvider.notifier)
+            .setMangaReadingMode(MangaReadingMode.webtoon);
+
+        final ParsedSourceSite site = SubscriptionParser.parseRaw(
+          jsonEncode({
+            'type': 'manga',
+            'mode': 'api',
+            'name': '条漫稳态测试源',
+            'baseURL': 'https://wt.example.test',
+            'searchURL': '/s?q=@keyword',
+            'searchList': 'list',
+            'searchTitle': 'name',
+            'searchUrl': 'id',
+            'chapterList': 'chapters',
+            'chapterTitle': 'name',
+            'chapterUrl': 'url',
+            'pageList': 'pages',
+            'pageImage': 'url',
+          }),
+        ).sites.single;
+        final MangaDetail detail = MangaDetail(
+          sourceKey: site.sourceKey,
+          sourceName: site.name,
+          mangaId: MangaClient.encodeMangaId('wt1'),
+          title: '条漫稳态测试',
+          coverUrl: '',
+          chapters: const <MangaChapter>[
+            MangaChapter(
+              ordinal: 1,
+              title: '第 1 话',
+              url: 'https://wt.example.test/ch1',
+            ),
+          ],
+        );
+
+        tester
+            .element(find.byType(Scaffold).first)
+            .push(
+              '/manga/read',
+              extra: MangaReaderLaunchArgs(
+                detail: detail,
+                rule: site.mangaRule,
+                chapterIndex: 0,
+              ),
+            );
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 120));
+        await tester.pump(const Duration(milliseconds: 120));
+
+        // 位于第 1 页时放行第 3 页（先 503 再自动重试成功），页码必须稳定停在 1 / 4 不乱跳
+        expect(find.text('1 / 4'), findsOneWidget);
+        releasePage3.complete();
+        await tester.pump(const Duration(milliseconds: 500));
+        await tester.pump(const Duration(milliseconds: 500));
+        await tester.runAsync(
+          () => Future<void>.delayed(const Duration(milliseconds: 50)),
+        );
+        await tester.pumpAndSettle();
+        expect(page3Calls, greaterThanOrEqualTo(2));
+        expect(find.text('1 / 4'), findsOneWidget);
+        expect(find.text('第 3 页图片加载失败'), findsNothing);
+
+        // 向下滚动到第 2 页位置，页码准确推进到 2 / 4
+        final ScrollableState scrollable = tester.state<ScrollableState>(
+          find
+              .descendant(
+                of: find.byType(MangaReaderPage),
+                matching: find.byType(Scrollable),
+              )
+              .first,
+        );
+        scrollable.position.jumpTo(920);
+        await tester.pumpAndSettle();
+        expect(find.text('2 / 4'), findsOneWidget);
+        expect(tester.takeException(), isNull);
+      },
+    );
   });
 }

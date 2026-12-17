@@ -86,6 +86,67 @@ List<int> orderSpreadForDisplay(List<int> spread, MangaReadingMode mode) {
   return spread;
 }
 
+/// 纯函数：根据视口内已渲染条漫页的相对纵向区间 `[top, bottom]` 计算当前阅读页码。
+///
+/// 优先命中视口顶部向下 35% 处的阅读锚线；若锚线落在边距/间隙则取视口内可见高度最大的页；
+/// 滚到顶部时锁定第 0 页，滚到底部时优先命中末页。绝不依赖 `maxScrollExtent` 比例估算，
+/// 防止未加载条漫异步变高导致页码回跳。
+int? resolveWebtoonVisiblePage({
+  required double viewportHeight,
+  required Map<int, ({double top, double bottom})> itemExtents,
+  double anchorFraction = 0.35,
+  bool atTop = false,
+  bool atBottom = false,
+}) {
+  if (viewportHeight <= 0 || itemExtents.isEmpty) return null;
+  if (atTop && itemExtents.containsKey(0)) {
+    final ({double top, double bottom}) first = itemExtents[0]!;
+    if (first.bottom > 0) return 0;
+  }
+  if (atBottom) {
+    int? maxVisibleIdx;
+    for (final MapEntry<int, ({double top, double bottom})> entry
+        in itemExtents.entries) {
+      if (entry.value.bottom > 0 && entry.value.top < viewportHeight) {
+        if (maxVisibleIdx == null || entry.key > maxVisibleIdx) {
+          maxVisibleIdx = entry.key;
+        }
+      }
+    }
+    if (maxVisibleIdx != null) return maxVisibleIdx;
+  }
+
+  final double anchorY = viewportHeight * anchorFraction.clamp(0.0, 1.0);
+  int? anchorMatch;
+  for (final MapEntry<int, ({double top, double bottom})> entry
+      in itemExtents.entries) {
+    if (entry.value.top <= anchorY && entry.value.bottom > anchorY) {
+      if (anchorMatch == null || entry.key < anchorMatch) {
+        anchorMatch = entry.key;
+      }
+    }
+  }
+  if (anchorMatch != null) return anchorMatch;
+
+  int? bestIndex;
+  double bestOverlap = 0;
+  for (final MapEntry<int, ({double top, double bottom})> entry
+      in itemExtents.entries) {
+    final double visibleTop = math.max(0.0, entry.value.top);
+    final double visibleBottom = math.min(viewportHeight, entry.value.bottom);
+    final double overlap = visibleBottom - visibleTop;
+    if (overlap > bestOverlap ||
+        (overlap == bestOverlap &&
+            overlap > 0 &&
+            bestIndex != null &&
+            entry.key < bestIndex)) {
+      bestOverlap = overlap;
+      bestIndex = entry.key;
+    }
+  }
+  return bestIndex;
+}
+
 class _MangaScrollBehavior extends MaterialScrollBehavior {
   const _MangaScrollBehavior();
 
@@ -141,6 +202,7 @@ class MangaReaderPage extends StatelessWidget {
     key: ValueKey((
       args?.detail?.itemKey,
       args?.rule,
+      args?.groupIndex,
       args?.chapterIndex,
       args?.initialPage,
     )),
@@ -186,6 +248,13 @@ class _MangaReaderPageState extends ConsumerState<_ReadingSession> {
   final Map<int, int> _retrySeeds = <int, int>{};
   final Map<String, double> _pageAspectRatios = <String, double>{};
   final Set<String> _precachedKeys = <String>{};
+  final GlobalKey _webtoonViewportKey = GlobalKey();
+  final Map<int, GlobalKey> _webtoonItemKeys = <int, GlobalKey>{};
+  final ImageDownloadLimiter _imageLimiter = ImageDownloadLimiter(
+    maxConcurrent: 4,
+  );
+  bool _programmaticWebtoonScroll = false;
+  bool _webtoonSyncScheduled = false;
   DateTime _lastWheelAt = DateTime.fromMillisecondsSinceEpoch(0);
   bool _preferredRtl = true;
 
@@ -362,9 +431,79 @@ class _MangaReaderPageState extends ConsumerState<_ReadingSession> {
     }
   }
 
+  static const double _webtoonMaxWidth = 880.0;
+  static const double _webtoonVerticalPadding = 72.0;
+
+  double _fallbackWebtoonAspectRatio() {
+    if (_pageAspectRatios.isEmpty) return 1 / 1.35;
+    final List<double> sorted = _pageAspectRatios.values
+        .where((double r) => r.isFinite && r > 0)
+        .toList()
+      ..sort();
+    if (sorted.isEmpty) return 1 / 1.35;
+    return sorted[sorted.length ~/ 2].clamp(0.22, 2.0);
+  }
+
+  double _estimatedWebtoonPageHeight(int index, double width, double dpr) {
+    final String ratioKey = index < _pages.length
+        ? '$_chapterIndex:$index:${_pages[index].url}'
+        : '';
+    final double? known = ratioKey.isEmpty ? null : _pageAspectRatios[ratioKey];
+    if (known != null && known > 0) {
+      return ((width / known) * dpr).round() / dpr;
+    }
+    final double fallbackRatio = _fallbackWebtoonAspectRatio();
+    final double est = (width / fallbackRatio).clamp(320.0, 1400.0);
+    return (est * dpr).round() / dpr;
+  }
+
+  ImageProvider _buildPageImageProvider(
+    int index, {
+    required bool webtoon,
+    double? webtoonWidth,
+    double? dpr,
+    bool watchProviders = false,
+  }) {
+    final MangaPageImage page = _pages[index];
+    final int seed = _retrySeeds[index] ?? 0;
+    final PlayerAndNetworkPrefs prefs = watchProviders
+        ? ref.watch(playerPrefsProvider)
+        : ref.read(playerPrefsProvider);
+    final Dio dio = page.useProxy
+        ? (watchProviders
+              ? ref.watch(metadataDioProvider)
+              : ref.read(metadataDioProvider))
+        : (watchProviders
+              ? ref.watch(macCmsClientProvider).transport
+              : ref.read(macCmsClientProvider).transport);
+    final String proxyTag = page.useProxy && prefs.proxySplitEnabled
+        ? 'manga-proxy-${prefs.metadataProxyUrl}-$seed'
+        : 'manga-$seed';
+    final DioNetworkImage base = DioNetworkImage(
+      page.url,
+      dio: dio,
+      proxyKey: proxyTag,
+      headers: page.headers,
+      maxBytes: DioNetworkImage.mangaPageMaxBytes,
+      maxRetries: 2,
+      receiveTimeout: const Duration(seconds: 25),
+      allowCrossHostHttpsRedirect: true,
+      limiter: _imageLimiter,
+    );
+    if (!webtoon ||
+        webtoonWidth == null ||
+        dpr == null ||
+        webtoonWidth <= 0 ||
+        dpr <= 0) {
+      return base;
+    }
+    final int cacheWidth = (webtoonWidth * dpr).round().clamp(720, 2200);
+    return ResizeImage.resizeIfNeeded(cacheWidth, null, base);
+  }
+
   void _precacheAhead() {
     if (_isDemo || !mounted || _pages.isEmpty) return;
-    final PlayerAndNetworkPrefs prefs = ref.read(playerPrefsProvider);
+    final MangaReadingMode mode = ref.read(playerPrefsProvider).mangaReadingMode;
     final next = _chapterIndex + 1;
     if (_pages.length - _currentPage <= 3 &&
         next < _chapters.length &&
@@ -372,27 +511,32 @@ class _MangaReaderPageState extends ConsumerState<_ReadingSession> {
         _prefetchToken == null) {
       _prefetch = _prefetchNext(next);
     }
-    final int end = math.min(_pages.length - 1, _currentPage + 4);
+    final double screenWidth = MediaQuery.sizeOf(context).width;
+    final double webtoonWidth = math.min(screenWidth, _webtoonMaxWidth);
+    final double dpr = MediaQuery.devicePixelRatioOf(context);
+    // 条漫本身已有大视口缓存，仅顺延预取前方 2 页且与可见页共用 4 路并发队列与同一 ResizeImage 键。
+    final int aheadCount = mode.isWebtoon ? 2 : 3;
+    final int end = math.min(_pages.length - 1, _currentPage + aheadCount);
     for (int i = _currentPage + 1; i <= end; i++) {
       final MangaPageImage page = _pages[i];
-      final String cacheId = '$_chapterIndex:$i:${page.url}';
+      final int seed = _retrySeeds[i] ?? 0;
+      final String cacheId =
+          '$_chapterIndex:$i:${page.url}:$seed:${mode.isWebtoon ? webtoonWidth.round() : 0}';
       if (!_precachedKeys.add(cacheId)) continue;
-      final Dio dio = page.useProxy
-          ? ref.read(metadataDioProvider)
-          : ref.read(macCmsClientProvider).transport;
-      final String proxyTag = page.useProxy && prefs.proxySplitEnabled
-          ? 'manga-proxy-${prefs.metadataProxyUrl}-0'
-          : 'manga-0';
+      final ImageProvider provider = _buildPageImageProvider(
+        i,
+        webtoon: mode.isWebtoon,
+        webtoonWidth: webtoonWidth,
+        dpr: dpr,
+      );
       unawaited(
         precacheImage(
-          DioNetworkImage(
-            page.url,
-            dio: dio,
-            proxyKey: proxyTag,
-            headers: page.headers,
-          ),
+          provider,
           context,
-          onError: (_, _) => _precachedKeys.remove(cacheId),
+          onError: (_, _) {
+            _precachedKeys.remove(cacheId);
+            unawaited(provider.evict().catchError((Object _) => false));
+          },
         ),
       );
     }
@@ -422,6 +566,7 @@ class _MangaReaderPageState extends ConsumerState<_ReadingSession> {
       _retrySeeds.clear();
       _pageAspectRatios.clear();
       _precachedKeys.clear();
+      _webtoonItemKeys.clear();
     });
     _webtoonTransform.value = Matrix4.identity();
     if (_webtoonZoomed) {
@@ -477,25 +622,147 @@ class _MangaReaderPageState extends ConsumerState<_ReadingSession> {
     _pageController?.dispose();
     _pageController = PageController(initialPage: spreadIdx);
     _webtoonTransform.value = Matrix4.identity();
-    if (_webtoonController.hasClients) {
-      _webtoonController.jumpTo(0);
+    if (!mode.isWebtoon) return;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || !_webtoonController.hasClients) return;
+      if (page <= 0) {
+        _webtoonController.jumpTo(0);
+      } else {
+        final double target = _resolveWebtoonTargetOffset(page);
+        _webtoonController.jumpTo(target);
+      }
+    });
+  }
+
+  double _resolveWebtoonTargetOffset(int targetPage) {
+    final ScrollPosition pos = _webtoonController.position;
+    final RenderBox? viewportBox =
+        _webtoonViewportKey.currentContext?.findRenderObject() as RenderBox?;
+    final RenderBox? itemBox =
+        _webtoonItemKeys[targetPage]?.currentContext?.findRenderObject()
+            as RenderBox?;
+    if (viewportBox != null &&
+        viewportBox.hasSize &&
+        itemBox != null &&
+        itemBox.hasSize) {
+      final double itemTop = itemBox
+          .localToGlobal(Offset.zero, ancestor: viewportBox)
+          .dy;
+      return (pos.pixels + itemTop - _webtoonVerticalPadding).clamp(
+        0.0,
+        pos.maxScrollExtent,
+      );
+    }
+    final double width = math.min(
+      MediaQuery.sizeOf(context).width,
+      _webtoonMaxWidth,
+    );
+    final double dpr = MediaQuery.devicePixelRatioOf(context);
+    double sum = _webtoonVerticalPadding;
+    for (int i = 0; i < targetPage; i++) {
+      sum += _estimatedWebtoonPageHeight(i, width, dpr);
+    }
+    return sum.clamp(0.0, pos.maxScrollExtent);
+  }
+
+  void _scheduleWebtoonSync() {
+    if (_webtoonSyncScheduled || !mounted) return;
+    _webtoonSyncScheduled = true;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _webtoonSyncScheduled = false;
+      if (mounted && !_programmaticWebtoonScroll) {
+        _syncWebtoonVisiblePage();
+      }
+    });
+  }
+
+  void _syncWebtoonVisiblePage() {
+    if (!_webtoonController.hasClients || _totalPages <= 1) return;
+    final RenderBox? viewportBox =
+        _webtoonViewportKey.currentContext?.findRenderObject() as RenderBox?;
+    if (viewportBox == null || !viewportBox.hasSize) return;
+    final double viewportHeight = viewportBox.size.height;
+    if (viewportHeight <= 0) return;
+
+    final Map<int, ({double top, double bottom})> extents =
+        <int, ({double top, double bottom})>{};
+    for (final MapEntry<int, GlobalKey> entry in _webtoonItemKeys.entries) {
+      final RenderObject? ro = entry.value.currentContext?.findRenderObject();
+      if (ro is! RenderBox || !ro.hasSize) continue;
+      final double top = ro
+          .localToGlobal(Offset.zero, ancestor: viewportBox)
+          .dy;
+      extents[entry.key] = (top: top, bottom: top + ro.size.height);
+    }
+    if (extents.isEmpty) return;
+
+    final ScrollPosition pos = _webtoonController.position;
+    final bool atTop = pos.pixels <= pos.minScrollExtent + 4.0;
+    final bool atBottom =
+        pos.maxScrollExtent > 0 && pos.pixels >= pos.maxScrollExtent - 4.0;
+    final int? visible = resolveWebtoonVisiblePage(
+      viewportHeight: viewportHeight,
+      itemExtents: extents,
+      atTop: atTop,
+      atBottom: atBottom,
+    );
+    if (visible != null && visible != _currentPage) {
+      _currentPage = visible;
+      _persistProgress();
+      _precacheAhead();
     }
   }
 
   void _onWebtoonScroll() {
-    if (!_webtoonController.hasClients || _totalPages <= 1) return;
-    final double maxExtent = _webtoonController.position.maxScrollExtent;
-    if (maxExtent <= 0) return;
-    final double ratio = (_webtoonController.offset / maxExtent).clamp(
-      0.0,
-      1.0,
-    );
-    final int estimated = (ratio * (_totalPages - 1)).round();
-    if (estimated != _currentPage) {
-      _currentPage = estimated;
-      _persistProgress();
-      _precacheAhead();
+    if (_programmaticWebtoonScroll) return;
+    // ScrollController 监听在 RenderViewport.performLayout 之前触发，必须延迟到本帧布局完成后读取真实几何。
+    _scheduleWebtoonSync();
+  }
+
+  void _onWebtoonPageMetricsResolved(
+    int pageIndex,
+    String ratioKey,
+    double ratio,
+    double heightDelta,
+  ) {
+    _pageAspectRatios[ratioKey] = ratio;
+    // 若视口严格上方的已滚过页在晚到解码后改变高度，补偿滚动像素以冻结当前阅读画面与页码。
+    if (pageIndex < _currentPage &&
+        heightDelta.abs() >= 1.0 &&
+        _webtoonController.hasClients &&
+        !_webtoonController.position.isScrollingNotifier.value) {
+      final RenderBox? viewportBox =
+          _webtoonViewportKey.currentContext?.findRenderObject() as RenderBox?;
+      final RenderBox? itemBox =
+          _webtoonItemKeys[pageIndex]?.currentContext?.findRenderObject()
+              as RenderBox?;
+      if (viewportBox != null &&
+          viewportBox.hasSize &&
+          itemBox != null &&
+          itemBox.hasSize) {
+        final double itemBottom =
+            itemBox.localToGlobal(Offset.zero, ancestor: viewportBox).dy +
+            itemBox.size.height;
+        if (itemBottom <= 16.0) {
+          WidgetsBinding.instance.addPostFrameCallback((_) {
+            if (!mounted ||
+                !_webtoonController.hasClients ||
+                _webtoonController.position.isScrollingNotifier.value) {
+              return;
+            }
+            final ScrollPosition pos = _webtoonController.position;
+            final double compensated = (pos.pixels + heightDelta).clamp(
+              0.0,
+              pos.maxScrollExtent,
+            );
+            if ((compensated - pos.pixels).abs() >= 0.5) {
+              pos.correctPixels(compensated);
+            }
+          });
+        }
+      }
     }
+    _scheduleWebtoonSync();
   }
 
   void _persistProgress() {
@@ -535,13 +802,20 @@ class _MangaReaderPageState extends ConsumerState<_ReadingSession> {
     _precacheAhead();
     if (mode.isWebtoon) {
       if (_webtoonController.hasClients && _totalPages > 1) {
-        final double targetOffset =
-            _webtoonController.position.maxScrollExtent *
-            (clamped / (_totalPages - 1));
-        _webtoonController.animateTo(
-          targetOffset,
-          duration: const Duration(milliseconds: 220),
-          curve: Curves.easeOutCubic,
+        final double targetOffset = _resolveWebtoonTargetOffset(clamped);
+        _programmaticWebtoonScroll = true;
+        unawaited(
+          _webtoonController
+              .animateTo(
+                targetOffset,
+                duration: const Duration(milliseconds: 220),
+                curve: Curves.easeOutCubic,
+              )
+              .catchError((Object _) {})
+              .whenComplete(() {
+                _programmaticWebtoonScroll = false;
+                if (mounted) _scheduleWebtoonSync();
+              }),
         );
       }
     } else {
@@ -1196,30 +1470,46 @@ class _MangaReaderPageState extends ConsumerState<_ReadingSession> {
           panEnabled: _webtoonZoomed,
           child: ScrollConfiguration(
             behavior: _scrollBehavior,
-            child: ListView.builder(
-              key: ValueKey<String>('manga-webtoon-$_chapterIndex-$_totalPages'),
-              controller: _webtoonController,
-              physics: _webtoonZoomed
-                  ? const NeverScrollableScrollPhysics()
-                  : null,
-              scrollCacheExtent: ScrollCacheExtent.pixels(
-                math.max(1600.0, viewportHeight * 2.5),
-              ),
-              padding: const EdgeInsets.symmetric(vertical: 72),
-              itemCount: _totalPages + (hasFooter ? 1 : 0),
-              itemBuilder: (context, index) {
-                if (hasFooter && index == _totalPages) {
-                  return _buildWebtoonEndCard();
-                }
-                return RepaintBoundary(
-                  child: Center(
-                    child: ConstrainedBox(
-                      constraints: const BoxConstraints(maxWidth: 880),
-                      child: _buildPageTile(index, fitWidth: true),
+            child: KeyedSubtree(
+              key: _webtoonViewportKey,
+              child: ListView.builder(
+                key: ValueKey<String>(
+                  'manga-webtoon-$_chapterIndex-$_totalPages',
+                ),
+                controller: _webtoonController,
+                physics: _webtoonZoomed
+                    ? const NeverScrollableScrollPhysics()
+                    : null,
+                scrollCacheExtent: ScrollCacheExtent.pixels(
+                  math.max(1600.0, viewportHeight * 2.5),
+                ),
+                padding: const EdgeInsets.symmetric(
+                  vertical: _webtoonVerticalPadding,
+                ),
+                itemCount: _totalPages + (hasFooter ? 1 : 0),
+                itemBuilder: (context, index) {
+                  if (hasFooter && index == _totalPages) {
+                    return _buildWebtoonEndCard();
+                  }
+                  final GlobalKey itemKey = _webtoonItemKeys.putIfAbsent(
+                    index,
+                    GlobalKey.new,
+                  );
+                  return RepaintBoundary(
+                    child: KeyedSubtree(
+                      key: itemKey,
+                      child: Center(
+                        child: ConstrainedBox(
+                          constraints: const BoxConstraints(
+                            maxWidth: _webtoonMaxWidth,
+                          ),
+                          child: _buildPageTile(index, fitWidth: true),
+                        ),
+                      ),
                     ),
-                  ),
-                );
-              },
+                  );
+                },
+              ),
             ),
           ),
         ),
@@ -1452,19 +1742,18 @@ class _MangaReaderPageState extends ConsumerState<_ReadingSession> {
     }
     final MangaPageImage page = _pages[index];
     final int seed = _retrySeeds[index] ?? 0;
-    final PlayerAndNetworkPrefs prefs = ref.watch(playerPrefsProvider);
-    final Dio dio = page.useProxy
-        ? ref.watch(metadataDioProvider)
-        : ref.watch(macCmsClientProvider).transport;
-    final String proxyTag = page.useProxy && prefs.proxySplitEnabled
-        ? 'manga-proxy-${prefs.metadataProxyUrl}-$seed'
-        : 'manga-$seed';
+    final double webtoonWidth = math.min(
+      MediaQuery.sizeOf(context).width,
+      _webtoonMaxWidth,
+    );
+    final double dpr = MediaQuery.devicePixelRatioOf(context);
     final String ratioKey = '$_chapterIndex:$index:${page.url}';
-    final ImageProvider provider = DioNetworkImage(
-      page.url,
-      dio: dio,
-      proxyKey: proxyTag,
-      headers: page.headers,
+    final ImageProvider provider = _buildPageImageProvider(
+      index,
+      webtoon: fitWidth,
+      webtoonWidth: fitWidth ? webtoonWidth : null,
+      dpr: fitWidth ? dpr : null,
+      watchProviders: true,
     );
     if (fitWidth) {
       return _WebtoonPageImage(
@@ -1473,9 +1762,9 @@ class _MangaReaderPageState extends ConsumerState<_ReadingSession> {
         pageIndex: index,
         ink: _ink,
         cachedAspectRatio: _pageAspectRatios[ratioKey],
-        onAspectRatioResolved: (double ratio) {
-          _pageAspectRatios[ratioKey] = ratio;
-        },
+        fallbackAspectRatio: _fallbackWebtoonAspectRatio(),
+        onMetricsResolved: (double ratio, double heightDelta) =>
+            _onWebtoonPageMetricsResolved(index, ratioKey, ratio, heightDelta),
         onRetryPage: () => setState(() => _retrySeeds[index] = seed + 1),
         onRefreshChapter: _isDemo
             ? null
@@ -1493,17 +1782,29 @@ class _MangaReaderPageState extends ConsumerState<_ReadingSession> {
       fit: BoxFit.contain,
       gaplessPlayback: true,
       filterQuality: FilterQuality.medium,
-      loadingBuilder: (context, child, progress) {
-        if (progress == null) return child;
+      frameBuilder: (
+        BuildContext context,
+        Widget child,
+        int? frame,
+        bool wasSynchronouslyLoaded,
+      ) {
+        if (wasSynchronouslyLoaded || frame != null) return child;
         return SizedBox(
           height: 320,
           child: Center(
             child: Column(
               mainAxisSize: MainAxisSize.min,
               children: [
-                CircularProgressIndicator(color: _ink),
+                Icon(
+                  FLucideIcons.image,
+                  size: 24,
+                  color: _ink.withValues(alpha: 0.42),
+                ),
                 const SizedBox(height: 8),
-                Text('第 ${index + 1} 页加载中', style: TextStyle(color: _ink)),
+                Text(
+                  '第 ${index + 1} 页加载中',
+                  style: TextStyle(color: _ink.withValues(alpha: 0.72)),
+                ),
               ],
             ),
           ),
@@ -2016,7 +2317,8 @@ class _WebtoonPageImage extends StatefulWidget {
     required this.pageIndex,
     required this.ink,
     required this.cachedAspectRatio,
-    required this.onAspectRatioResolved,
+    required this.fallbackAspectRatio,
+    required this.onMetricsResolved,
     required this.onRetryPage,
     required this.onRefreshChapter,
   });
@@ -2025,7 +2327,8 @@ class _WebtoonPageImage extends StatefulWidget {
   final int pageIndex;
   final Color ink;
   final double? cachedAspectRatio;
-  final ValueChanged<double> onAspectRatioResolved;
+  final double fallbackAspectRatio;
+  final void Function(double ratio, double heightDelta) onMetricsResolved;
   final VoidCallback onRetryPage;
   final VoidCallback? onRefreshChapter;
 
@@ -2037,6 +2340,9 @@ class _WebtoonPageImageState extends State<_WebtoonPageImage> {
   ImageStream? _stream;
   ImageStreamListener? _listener;
   double? _aspectRatio;
+  double? _lastWidth;
+  double? _lastDpr;
+  double? _lastRenderedHeight;
 
   @override
   void initState() {
@@ -2061,6 +2367,9 @@ class _WebtoonPageImageState extends State<_WebtoonPageImage> {
     }
   }
 
+  double _alignedHeightFor(double width, double ratio, double dpr) =>
+      ((width / ratio) * dpr).round() / dpr;
+
   void _resolveDimensions() {
     final ImageStream nextStream = widget.provider.resolve(
       createLocalImageConfiguration(context),
@@ -2073,7 +2382,14 @@ class _WebtoonPageImageState extends State<_WebtoonPageImage> {
       final int h = info.image.height;
       if (w <= 0 || h <= 0) return;
       final double ratio = w / h;
-      widget.onAspectRatioResolved(ratio);
+      final double? width = _lastWidth;
+      final double? dpr = _lastDpr;
+      final double? prevHeight = _lastRenderedHeight;
+      final double heightDelta =
+          (width != null && dpr != null && prevHeight != null)
+          ? _alignedHeightFor(width, ratio, dpr) - prevHeight
+          : 0.0;
+      widget.onMetricsResolved(ratio, heightDelta);
       if (!mounted) return;
       if (_aspectRatio == null || (_aspectRatio! - ratio).abs() > 0.002) {
         if (synchronousCall) {
@@ -2108,13 +2424,22 @@ class _WebtoonPageImageState extends State<_WebtoonPageImage> {
         final double width = constraints.maxWidth.isFinite
             ? constraints.maxWidth
             : MediaQuery.sizeOf(context).width;
+        _lastWidth = width;
+        _lastDpr = dpr;
         final double? ratio = _aspectRatio ?? widget.cachedAspectRatio;
         final double? alignedHeight = ratio == null || ratio <= 0
             ? null
-            : ((width / ratio) * dpr).round() / dpr;
-        final double placeholderHeight =
-            alignedHeight ??
-            ((width * 1.35).clamp(320.0, 960.0) * dpr).round() / dpr;
+            : _alignedHeightFor(width, ratio, dpr);
+        final double fallbackHeight =
+            ((width / widget.fallbackAspectRatio.clamp(0.22, 2.0)).clamp(
+                      320.0,
+                      1400.0,
+                    ) *
+                    dpr)
+                .round() /
+            dpr;
+        final double placeholderHeight = alignedHeight ?? fallbackHeight;
+        _lastRenderedHeight = alignedHeight ?? placeholderHeight;
 
         return Image(
           image: widget.provider,
@@ -2124,8 +2449,13 @@ class _WebtoonPageImageState extends State<_WebtoonPageImage> {
           fit: alignedHeight != null ? BoxFit.fill : BoxFit.fitWidth,
           gaplessPlayback: true,
           filterQuality: FilterQuality.medium,
-          loadingBuilder: (context, child, progress) {
-            if (progress == null) return child;
+          frameBuilder: (
+            BuildContext context,
+            Widget child,
+            int? frame,
+            bool wasSynchronouslyLoaded,
+          ) {
+            if (wasSynchronouslyLoaded || frame != null) return child;
             return SizedBox(
               width: width,
               height: placeholderHeight,
@@ -2133,11 +2463,17 @@ class _WebtoonPageImageState extends State<_WebtoonPageImage> {
                 child: Column(
                   mainAxisSize: MainAxisSize.min,
                   children: [
-                    CircularProgressIndicator(color: widget.ink),
+                    Icon(
+                      FLucideIcons.image,
+                      size: 24,
+                      color: widget.ink.withValues(alpha: 0.42),
+                    ),
                     const SizedBox(height: 8),
                     Text(
                       '第 ${widget.pageIndex + 1} 页加载中',
-                      style: TextStyle(color: widget.ink),
+                      style: TextStyle(
+                        color: widget.ink.withValues(alpha: 0.72),
+                      ),
                     ),
                   ],
                 ),
