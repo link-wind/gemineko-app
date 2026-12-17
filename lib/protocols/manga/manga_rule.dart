@@ -4,6 +4,7 @@ library;
 import 'dart:convert';
 
 import '../../core/manga_reading_mode.dart';
+import '../../core/network/source_host_health.dart';
 import '../kazumi/kazumi_rule.dart';
 
 /// 声明式漫画源解析模式：`html` 为网页 XPath 解析，`api` 为结构化 JSON 接口解析。
@@ -39,7 +40,13 @@ class MangaSourceRule {
     this.detailCover = '',
     this.chaptersURL = '',
     this.chaptersTotalPath = '',
+    this.chapterGroupList = '',
+    this.chapterGroupId = '',
+    this.chapterGroupName = '',
     this.pagesURL = '',
+    this.fallbackPagesURLs = const <String>[],
+    this.pageOrderPath = '',
+    this.mirrorBaseURLs = const <String>[],
     this.defaultReadingMode = MangaReadingMode.webtoon,
     this.userAgent = '',
     this.referer = '',
@@ -78,7 +85,13 @@ class MangaSourceRule {
   final String detailCover;
   final String chaptersURL;
   final String chaptersTotalPath;
+  final String chapterGroupList;
+  final String chapterGroupId;
+  final String chapterGroupName;
   final String pagesURL;
+  final List<String> fallbackPagesURLs;
+  final String pageOrderPath;
+  final List<String> mirrorBaseURLs;
   final MangaReadingMode defaultReadingMode;
   final String userAgent;
   final String referer;
@@ -89,6 +102,17 @@ class MangaSourceRule {
   final String canonicalJson;
 
   bool get isApi => mode == MangaRuleMode.api;
+
+  bool get hasChapterGroups =>
+      chapterGroupList.isNotEmpty &&
+      chapterGroupId.isNotEmpty &&
+      chaptersURL.contains('{group}');
+
+  /// 当前规则内声明的全部同源镜像节点（主 `baseURL` 排在首位，后接去重后的 `mirrorBaseURLs`）。
+  List<Uri> get candidateBaseUris => List<Uri>.unmodifiable(<Uri>[
+    Uri.parse(baseURL),
+    for (final String mirror in mirrorBaseURLs) Uri.parse(mirror),
+  ]);
 
   /// 页面/接口请求头（合并自定义请求头与标准 UA / Referer）。
   Map<String, String> get headers => Map<String, String>.unmodifiable(
@@ -119,6 +143,8 @@ class MangaRuleParser {
   static const int maxBytes = 64 * 1024;
   static const int maxCustomHeaders = 16;
   static const int maxHeaderValueLength = 512;
+  static const int maxMirrorBaseURLs = 8;
+  static const int maxFallbackPagesURLs = 4;
   static final RegExp _crlfRe = RegExp(r'[\r\n]');
   static final RegExp _headerNameRe = RegExp(r'^[A-Za-z0-9-]{1,64}$');
 
@@ -195,6 +221,36 @@ class MangaRuleParser {
     if (baseUri == null) {
       throw const FormatException('漫画规则 baseURL 必须是合法的 HTTP(S) 地址且不能内嵌凭据');
     }
+
+    final List<String> mirrorBaseURLs = <String>[];
+    final Object? rawMirrors = map['mirrorBaseURLs'];
+    if (rawMirrors != null) {
+      if (rawMirrors is! List) {
+        throw const FormatException('漫画规则 mirrorBaseURLs 必须为字符串数组');
+      }
+      if (rawMirrors.length > maxMirrorBaseURLs) {
+        throw const FormatException(
+          '漫画规则 mirrorBaseURLs 数量超过 $maxMirrorBaseURLs 个上限',
+        );
+      }
+      final Set<String> seenOrigins = <String>{
+        SourceHostHealth.originKey(baseUri),
+      };
+      for (final Object? entry in rawMirrors) {
+        if (entry is! String || entry.trim().isEmpty) {
+          throw const FormatException('漫画规则 mirrorBaseURLs 包含空值或非字符串条目');
+        }
+        final Uri? mirrorUri = KazumiRuleParser.httpUri(entry.trim());
+        if (mirrorUri == null) {
+          throw const FormatException(
+            '漫画规则 mirrorBaseURLs 必须是合法的 HTTP(S) 地址且不能内嵌凭据',
+          );
+        }
+        if (seenOrigins.add(SourceHostHealth.originKey(mirrorUri))) {
+          mirrorBaseURLs.add(mirrorUri.toString());
+        }
+      }
+    }
     if (!searchRaw.contains('@keyword')) {
       throw const FormatException('漫画规则 searchURL 必须包含 @keyword 占位符');
     }
@@ -231,12 +287,31 @@ class MangaRuleParser {
         KazumiRuleParser.httpUri(
               chaptersURL
                   .replaceAll('{id}', 'test')
+                  .replaceAll('{group}', 'default')
                   .replaceAll('{offset}', '0')
                   .replaceAll('{page}', '1'),
               base: baseUri,
             ) ==
             null) {
       throw const FormatException('漫画规则 chaptersURL 不是合法的 HTTP(S) 模板地址');
+    }
+
+    final String chapterGroupList = opt('chapterGroupList');
+    final String chapterGroupId = opt('chapterGroupId');
+    final String chapterGroupName = opt('chapterGroupName');
+    if (chapterGroupList.isNotEmpty) {
+      if (chapterGroupId.isEmpty) {
+        throw const FormatException('漫画规则配置 chapterGroupList 时必须提供 chapterGroupId');
+      }
+      if (!chaptersURL.contains('{group}')) {
+        throw const FormatException(
+          '漫画规则配置 chapterGroupList 时 chaptersURL 必须包含 {group} 占位符',
+        );
+      }
+    } else if (chaptersURL.contains('{group}')) {
+      throw const FormatException(
+        '漫画规则 chaptersURL 包含 {group} 时必须配置 chapterGroupList 与 chapterGroupId',
+      );
     }
 
     final String pagesURL = opt('pagesURL');
@@ -250,6 +325,44 @@ class MangaRuleParser {
             null) {
       throw const FormatException('漫画规则 pagesURL 不是合法的 HTTP(S) 模板地址');
     }
+
+    final List<String> fallbackPagesURLs = <String>[];
+    final Object? rawFallbacks = map['fallbackPagesURLs'];
+    if (rawFallbacks != null) {
+      if (rawFallbacks is! List) {
+        throw const FormatException('漫画规则 fallbackPagesURLs 必须为字符串数组');
+      }
+      if (rawFallbacks.length > maxFallbackPagesURLs) {
+        throw const FormatException(
+          '漫画规则 fallbackPagesURLs 数量超过 $maxFallbackPagesURLs 个上限',
+        );
+      }
+      final Set<String> seenTemplates = <String>{
+        if (pagesURL.isNotEmpty) pagesURL,
+      };
+      for (final Object? entry in rawFallbacks) {
+        if (entry is! String || entry.trim().isEmpty) {
+          throw const FormatException('漫画规则 fallbackPagesURLs 包含空值或非字符串条目');
+        }
+        final String tpl = entry.trim();
+        if (KazumiRuleParser.httpUri(
+              tpl
+                  .replaceAll('{mangaId}', 'test')
+                  .replaceAll('{chapterId}', 'test'),
+              base: baseUri,
+            ) ==
+            null) {
+          throw const FormatException(
+            '漫画规则 fallbackPagesURLs 不是合法的 HTTP(S) 模板地址',
+          );
+        }
+        if (seenTemplates.add(tpl)) {
+          fallbackPagesURLs.add(tpl);
+        }
+      }
+    }
+
+    final String pageOrderPath = opt('pageOrderPath');
 
     final String searchList = req('searchList', '搜索结果列表规则');
     final String searchTitle = req('searchTitle', '漫画标题规则');
@@ -324,6 +437,7 @@ class MangaRuleParser {
       'name': name,
       'version': version,
       'baseURL': baseUri.toString(),
+      if (mirrorBaseURLs.isNotEmpty) 'mirrorBaseURLs': mirrorBaseURLs,
       if (rankURL.isNotEmpty) 'rankURL': rankURL,
       if (rankTotalPath.isNotEmpty) 'rankTotalPath': rankTotalPath,
       if (rankList.isNotEmpty) 'rankList': rankList,
@@ -342,12 +456,17 @@ class MangaRuleParser {
       if (detailAuthor.isNotEmpty) 'detailAuthor': detailAuthor,
       if (chaptersURL.isNotEmpty) 'chaptersURL': chaptersURL,
       if (chaptersTotalPath.isNotEmpty) 'chaptersTotalPath': chaptersTotalPath,
+      if (chapterGroupList.isNotEmpty) 'chapterGroupList': chapterGroupList,
+      if (chapterGroupId.isNotEmpty) 'chapterGroupId': chapterGroupId,
+      if (chapterGroupName.isNotEmpty) 'chapterGroupName': chapterGroupName,
       'chapterList': chapterList,
       'chapterTitle': chapterTitle,
       'chapterUrl': chapterUrl,
       if (pagesURL.isNotEmpty) 'pagesURL': pagesURL,
+      if (fallbackPagesURLs.isNotEmpty) 'fallbackPagesURLs': fallbackPagesURLs,
       'pageList': pageList,
       'pageImage': pageImage,
+      if (pageOrderPath.isNotEmpty) 'pageOrderPath': pageOrderPath,
       if (detailSummary.isNotEmpty) 'detailSummary': detailSummary,
       if (detailCover.isNotEmpty) 'detailCover': detailCover,
       'defaultReadingMode': readingMode.name,
@@ -388,7 +507,13 @@ class MangaRuleParser {
       detailCover: detailCover,
       chaptersURL: chaptersURL,
       chaptersTotalPath: chaptersTotalPath,
+      chapterGroupList: chapterGroupList,
+      chapterGroupId: chapterGroupId,
+      chapterGroupName: chapterGroupName,
       pagesURL: pagesURL,
+      fallbackPagesURLs: List<String>.unmodifiable(fallbackPagesURLs),
+      pageOrderPath: pageOrderPath,
+      mirrorBaseURLs: List<String>.unmodifiable(mirrorBaseURLs),
       defaultReadingMode: readingMode,
       userAgent: userAgent,
       referer: referer,

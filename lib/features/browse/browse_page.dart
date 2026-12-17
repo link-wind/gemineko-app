@@ -1205,6 +1205,7 @@ class _MangaSiteCatalogState extends ConsumerState<_MangaSiteCatalog> {
       final MangaRankPage result = await MangaClient(
         dio: dio,
         sourceKey: widget.site.sourceKey,
+        hostHealth: ref.read(mangaHostHealthProvider),
       ).fetchRankPage(
         widget.site.mangaRule,
         page: 1,
@@ -1258,6 +1259,7 @@ class _MangaSiteCatalogState extends ConsumerState<_MangaSiteCatalog> {
       final MangaRankPage result = await MangaClient(
         dio: dio,
         sourceKey: widget.site.sourceKey,
+        hostHealth: ref.read(mangaHostHealthProvider),
       ).fetchRankPage(
         widget.site.mangaRule,
         page: _page + 1,

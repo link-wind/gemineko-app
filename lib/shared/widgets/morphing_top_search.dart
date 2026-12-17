@@ -297,6 +297,7 @@ class _MorphingTopSearchOverlayState
             return await MangaClient(
               dio: dio,
               sourceKey: site.sourceKey,
+              hostHealth: ref.read(mangaHostHealthProvider),
             ).search(site.mangaRule, query, cancelToken: token);
           } catch (_) {
             return null;

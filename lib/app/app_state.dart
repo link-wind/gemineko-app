@@ -11,6 +11,7 @@ import '../core/hls/hls_local_proxy.dart';
 import '../core/manga_reading_mode.dart';
 import '../core/media_domain.dart';
 import '../core/network/dio_factory.dart';
+import '../core/network/source_host_health.dart';
 import '../data/backup/local_backup.dart';
 import '../data/cache/meta_cache_repository.dart';
 import '../data/db/app_database.dart';
@@ -299,6 +300,12 @@ class ImportedSourcesController extends Notifier<List<ManagedSource>> {
       final int? existingIdx = indexByIdentity[identity];
       if (existingIdx != null) {
         final ManagedSource prev = merged[existingIdx];
+        if (prev.site.isManga && prev.site.rulesJson != incoming.rulesJson) {
+          ref.read(mangaHostHealthProvider).clearSource(prev.site.sourceKey);
+          ref
+              .read(mangaResponseCacheProvider)
+              .invalidateSource(prev.site.sourceKey);
+        }
         merged[existingIdx] = prev.copyWith(
           site: ParsedSourceSite(
             sourceKey: prev.site.sourceKey,
@@ -547,10 +554,18 @@ final macCmsClientProvider = Provider<MacCmsClient>((ref) {
   ref.onDispose(client.close);
   return client;
 });
+final mangaHostHealthProvider = Provider<SourceHostHealth>(
+  (_) => SourceHostHealth(),
+);
+final mangaResponseCacheProvider = Provider<MangaResponseCache>(
+  (_) => MangaResponseCache(),
+);
 final cinemaAggregatorProvider = Provider(
   (ref) => CinemaAggregator(
     ref.watch(macCmsClientProvider),
     proxyDio: ref.watch(metadataDioProvider),
+    mangaHostHealth: ref.watch(mangaHostHealthProvider),
+    mangaCache: ref.watch(mangaResponseCacheProvider),
   ),
 );
 final metadataDioProvider = Provider<Dio>((ref) {

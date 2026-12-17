@@ -33,6 +33,8 @@ final _mangaDetailProvider = FutureProvider.autoDispose
             ? ref.watch(metadataDioProvider)
             : ref.watch(macCmsClientProvider).transport,
         sourceKey: key.$1.sourceKey,
+        hostHealth: ref.watch(mangaHostHealthProvider),
+        cache: ref.watch(mangaResponseCacheProvider),
       );
       return client.fetchDetail(rule, key.$2, cancelToken: token);
     }, retry: (_, _) => null);
@@ -56,6 +58,7 @@ class MangaDetailPage extends ConsumerStatefulWidget {
 class _MangaDetailPageState extends ConsumerState<MangaDetailPage> {
   bool _reversed = false;
   int? _chunk;
+  int? _groupIndex;
   final ScrollController _scrollController = ScrollController();
   final ValueNotifier<double> _scrollOffset = ValueNotifier<double>(0.0);
 
@@ -83,6 +86,7 @@ class _MangaDetailPageState extends ConsumerState<MangaDetailPage> {
     MangaDetail detail,
     MangaSourceRule rule,
     int chapterIndex, {
+    int groupIndex = 0,
     int initialPage = 0,
   }) {
     context.push(
@@ -90,6 +94,7 @@ class _MangaDetailPageState extends ConsumerState<MangaDetailPage> {
       extra: MangaReaderLaunchArgs(
         detail: detail,
         rule: rule,
+        groupIndex: groupIndex,
         chapterIndex: chapterIndex,
         initialPage: initialPage,
       ),
@@ -195,6 +200,16 @@ class _MangaDetailPageState extends ConsumerState<MangaDetailPage> {
                   context,
                   detail,
                   site!.mangaRule,
+                  onRefreshDetail: () {
+                    ref
+                        .read(mangaResponseCacheProvider)
+                        .removeDetail(
+                          site.sourceKey,
+                          site.mangaRule.canonicalJson,
+                          widget.mangaId,
+                        );
+                    ref.invalidate(provider);
+                  },
                   coverDio: coverDio,
                   proxyTag: proxyTag,
                   hPad: hPad,
@@ -212,6 +227,7 @@ class _MangaDetailPageState extends ConsumerState<MangaDetailPage> {
     BuildContext context,
     MangaDetail detail,
     MangaSourceRule rule, {
+    required VoidCallback onRefreshDetail,
     required Dio coverDio,
     required String proxyTag,
     required double hPad,
@@ -223,18 +239,33 @@ class _MangaDetailPageState extends ConsumerState<MangaDetailPage> {
         .watch(watchHistoryProvider)
         .where((WatchProgressData h) => h.itemKey == detail.itemKey)
         .firstOrNull;
-    final int resumeChapterIdx = prev == null || detail.chapters.isEmpty
+    final int resumeGroupIdx = prev == null || detail.groups.isEmpty
         ? 0
-        : (prev.episodeOrdinal - 1).clamp(0, detail.chapters.length - 1);
+        : prev.lineIndex.clamp(0, detail.groups.length - 1);
+    final List<MangaChapter> resumeChapters = detail.chaptersForGroup(
+      resumeGroupIdx,
+    );
+    final int resumeChapterIdx = prev == null || resumeChapters.isEmpty
+        ? 0
+        : (prev.episodeOrdinal - 1).clamp(0, resumeChapters.length - 1);
     final int resumePage = prev == null
         ? 0
         : (prev.positionMs - 1).clamp(0, 999);
+
+    final int activeGroupIdx = detail.groups.isEmpty
+        ? 0
+        : (_groupIndex ?? resumeGroupIdx).clamp(0, detail.groups.length - 1);
+    final List<MangaChapter> activeChapters = detail.chaptersForGroup(
+      activeGroupIdx,
+    );
     final List<MangaChapter> ordered = _reversed
-        ? detail.chapters.reversed.toList()
-        : detail.chapters;
+        ? activeChapters.reversed.toList()
+        : activeChapters;
 
     int defaultChunk = 0;
-    if (prev != null && ordered.length > kDetailRangeChunkSize) {
+    if (prev != null &&
+        (detail.groups.isEmpty || prev.lineIndex == activeGroupIdx) &&
+        ordered.length > kDetailRangeChunkSize) {
       final int pos = ordered.indexWhere(
         (MangaChapter c) => c.ordinal == prev.episodeOrdinal,
       );
@@ -313,7 +344,9 @@ class _MangaDetailPageState extends ConsumerState<MangaDetailPage> {
                           Text('作者：${detail.author}'),
                         const SizedBox(height: 4),
                         Text(
-                          '${detail.sourceName} · 共 ${detail.chapters.length} 话',
+                          detail.groups.length > 1
+                              ? '${detail.sourceName} · ${detail.groups.length} 个分组 · 共 ${detail.totalChapterCount} 话'
+                              : '${detail.sourceName} · 共 ${detail.totalChapterCount} 话',
                           style: Theme.of(context).textTheme.bodySmall,
                         ),
                         if (prev != null) ...[
@@ -338,12 +371,13 @@ class _MangaDetailPageState extends ConsumerState<MangaDetailPage> {
                   SquishPlayButton(
                     prev != null ? '继续阅读' : '开始阅读',
                     icon: FLucideIcons.bookOpen,
-                    onPressed: detail.chapters.isEmpty
+                    onPressed: resumeChapters.isEmpty
                         ? null
                         : () => _openReader(
                             detail,
                             rule,
                             resumeChapterIdx,
+                            groupIndex: resumeGroupIdx,
                             initialPage: prev != null ? resumePage : 0,
                           ),
                   ),
@@ -375,15 +409,45 @@ class _MangaDetailPageState extends ConsumerState<MangaDetailPage> {
                 ),
               ],
               const SizedBox(height: 18),
+              if (detail.groups.length > 1) ...[
+                Wrap(
+                  spacing: 8,
+                  runSpacing: 8,
+                  children: [
+                    for (int g = 0; g < detail.groups.length; g++)
+                      GemiFilterPill(
+                        label:
+                            '${detail.groups[g].name} (${detail.groups[g].chapters.length})',
+                        selected: g == activeGroupIdx,
+                        onTap: () {
+                          if (activeGroupIdx == g) return;
+                          setState(() {
+                            _groupIndex = g;
+                            _chunk = null;
+                          });
+                        },
+                      ),
+                  ],
+                ),
+                const SizedBox(height: 12),
+              ],
               Row(
                 children: [
                   Expanded(
                     child: Text(
-                      '章节列表',
+                      detail.groups.length > 1
+                          ? '章节列表 · ${detail.groups[activeGroupIdx].name}'
+                          : '章节列表',
                       style: Theme.of(context).textTheme.titleMedium?.copyWith(
                         fontWeight: FontWeight.w600,
                       ),
                     ),
+                  ),
+                  IconButton(
+                    tooltip: '刷新目录',
+                    visualDensity: VisualDensity.compact,
+                    onPressed: onRefreshDetail,
+                    icon: const Icon(FLucideIcons.refreshCw, size: 15),
                   ),
                   TextButton.icon(
                     onPressed: () => setState(() {
@@ -408,12 +472,12 @@ class _MangaDetailPageState extends ConsumerState<MangaDetailPage> {
                 ),
               ],
               const SizedBox(height: 12),
-              if (detail.chapters.isEmpty) const Text('该漫画暂未提取到章节，请检查漫画规则。'),
+              if (activeChapters.isEmpty) const Text('该漫画暂未提取到章节，请检查漫画规则。'),
             ],
           ),
         ),
       ),
-      if (detail.chapters.isNotEmpty)
+      if (activeChapters.isNotEmpty)
         SliverPadding(
           padding: EdgeInsets.symmetric(horizontal: hPad),
           sliver: SliverLayoutBuilder(
@@ -430,9 +494,12 @@ class _MangaDetailPageState extends ConsumerState<MangaDetailPage> {
                 itemCount: visibleChapters.length,
                 itemBuilder: (BuildContext context, int i) {
                   final MangaChapter ch = visibleChapters[i];
-                  final bool isCurrent = prev?.episodeOrdinal == ch.ordinal;
-                  final double readFraction =
-                      isCurrent && prev != null && prev.fraction > 0
+                  final bool isCurrent =
+                      prev != null &&
+                      (detail.groups.isEmpty ||
+                          prev.lineIndex == activeGroupIdx) &&
+                      prev.episodeOrdinal == ch.ordinal;
+                  final double readFraction = isCurrent && prev.fraction > 0
                       ? prev.fraction.clamp(0.08, 1.0)
                       : 0.0;
                   final bool isDark =
@@ -460,7 +527,12 @@ class _MangaDetailPageState extends ConsumerState<MangaDetailPage> {
                       ),
                     ),
                     child: InkWell(
-                      onTap: () => _openReader(detail, rule, ch.ordinal - 1),
+                      onTap: () => _openReader(
+                        detail,
+                        rule,
+                        ch.ordinal - 1,
+                        groupIndex: activeGroupIdx,
+                      ),
                       child: Stack(
                         fit: StackFit.expand,
                         children: [

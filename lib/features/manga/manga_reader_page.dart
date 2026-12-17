@@ -31,6 +31,7 @@ class MangaReaderLaunchArgs {
   const MangaReaderLaunchArgs({
     this.detail,
     this.rule,
+    this.groupIndex = 0,
     this.chapterIndex = 0,
     this.initialPage = 0,
     this.demo = false,
@@ -39,12 +40,14 @@ class MangaReaderLaunchArgs {
   const MangaReaderLaunchArgs.demo()
     : detail = null,
       rule = null,
+      groupIndex = 0,
       chapterIndex = 0,
       initialPage = 0,
       demo = true;
 
   final MangaDetail? detail;
   final MangaSourceRule? rule;
+  final int groupIndex;
   final int chapterIndex;
   final int initialPage;
   final bool demo;
@@ -195,20 +198,23 @@ class _MangaReaderPageState extends ConsumerState<_ReadingSession> {
   static const _MangaScrollBehavior _scrollBehavior = _MangaScrollBehavior();
 
   bool get _isDemo => _args.demo || _args.detail == null || _args.rule == null;
+  int get _groupIndex => _args.groupIndex;
+  List<MangaChapter> get _chapters =>
+      _args.detail!.chaptersForGroup(_groupIndex);
   int get _totalPages => _isDemo ? _demoPageCount : _pages.length;
 
   String get _bookTitle => _isDemo ? '月下分镜 · 阅读器交互演示' : _args.detail!.title;
 
   String get _chapterTitle {
     if (_isDemo) return '第 1 话 · 离线矢量样页';
-    final List<MangaChapter> chapters = _args.detail!.chapters;
+    final List<MangaChapter> chapters = _chapters;
     if (_chapterIndex < 0 || _chapterIndex >= chapters.length) return '';
     return chapters[_chapterIndex].title;
   }
 
   String? get _nextChapterTitle {
     if (_isDemo) return null;
-    final List<MangaChapter> chapters = _args.detail!.chapters;
+    final List<MangaChapter> chapters = _chapters;
     if (_chapterIndex + 1 >= chapters.length) return null;
     return chapters[_chapterIndex + 1].title;
   }
@@ -307,15 +313,28 @@ class _MangaReaderPageState extends ConsumerState<_ReadingSession> {
     return '${pair.first + 1} / $_totalPages';
   }
 
-  Future<List<MangaPageImage>> _fetchPages(int index, CancelToken token) {
+  Future<List<MangaPageImage>> _fetchPages(
+    int index,
+    CancelToken token, {
+    bool bypassCache = false,
+  }) {
     final rule = _args.rule!;
     final detail = _args.detail!;
+    final MangaChapter chapter = _chapters[index];
     return MangaClient(
       dio: rule.useProxy
           ? ref.read(metadataDioProvider)
           : ref.read(macCmsClientProvider).transport,
       sourceKey: detail.sourceKey,
-    ).fetchChapterPages(rule, detail.chapters[index].url, cancelToken: token);
+      hostHealth: ref.read(mangaHostHealthProvider),
+      cache: ref.read(mangaResponseCacheProvider),
+    ).fetchChapterPages(
+      rule,
+      chapter.url,
+      fallbackUrls: chapter.fallbackUrls,
+      bypassCache: bypassCache,
+      cancelToken: token,
+    );
   }
 
   void _putChapterCache(int index, List<MangaPageImage> pages) {
@@ -348,7 +367,7 @@ class _MangaReaderPageState extends ConsumerState<_ReadingSession> {
     final PlayerAndNetworkPrefs prefs = ref.read(playerPrefsProvider);
     final next = _chapterIndex + 1;
     if (_pages.length - _currentPage <= 3 &&
-        next < _args.detail!.chapters.length &&
+        next < _chapters.length &&
         !_chapterCache.containsKey(next) &&
         _prefetchToken == null) {
       _prefetch = _prefetchNext(next);
@@ -385,8 +404,7 @@ class _MangaReaderPageState extends ConsumerState<_ReadingSession> {
     bool forceRefresh = false,
   }) async {
     if (_isDemo) return;
-    final MangaDetail detail = _args.detail!;
-    if (chapterIndex < 0 || chapterIndex >= detail.chapters.length) return;
+    if (chapterIndex < 0 || chapterIndex >= _chapters.length) return;
     _token?.cancel();
     final CancelToken request = CancelToken();
     _token = request;
@@ -421,7 +439,11 @@ class _MangaReaderPageState extends ConsumerState<_ReadingSession> {
       }
       final loaded =
           (!forceRefresh ? _chapterCache[chapterIndex] : null) ??
-          await _fetchPages(chapterIndex, request);
+          await _fetchPages(
+            chapterIndex,
+            request,
+            bypassCache: forceRefresh,
+          );
       if (request.isCancelled || !mounted) return;
       _putChapterCache(chapterIndex, loaded);
       final int clampedPage = initialPage.clamp(
@@ -479,8 +501,9 @@ class _MangaReaderPageState extends ConsumerState<_ReadingSession> {
   void _persistProgress() {
     if (_isDemo || _totalPages <= 0) return;
     final MangaDetail detail = _args.detail!;
-    if (_chapterIndex < 0 || _chapterIndex >= detail.chapters.length) return;
-    final MangaChapter chapter = detail.chapters[_chapterIndex];
+    final List<MangaChapter> chapters = _chapters;
+    if (_chapterIndex < 0 || _chapterIndex >= chapters.length) return;
+    final MangaChapter chapter = chapters[_chapterIndex];
     ref
         .read(watchHistoryProvider.notifier)
         .saveIfMounted(
@@ -490,7 +513,7 @@ class _MangaReaderPageState extends ConsumerState<_ReadingSession> {
             vodId: detail.mangaId,
             title: detail.title,
             coverUrl: detail.coverUrl,
-            lineIndex: 0,
+            lineIndex: _groupIndex,
             episodeOrdinal: chapter.ordinal,
             episodeLabel: chapter.title,
             positionMs: _currentPage + 1,
@@ -550,7 +573,7 @@ class _MangaReaderPageState extends ConsumerState<_ReadingSession> {
       _jumpToPage(spreads[nextSpread].first, mode);
     } else if (delta > 0 &&
         !_isDemo &&
-        _chapterIndex + 1 < _args.detail!.chapters.length) {
+        _chapterIndex + 1 < _chapters.length) {
       // 首次到达末页时展示轻量章末过渡卡防误滑硬切，再次翻页直接进入下一话。
       if (_chapterEndPrompt) {
         _loadChapter(_chapterIndex + 1);
@@ -600,7 +623,7 @@ class _MangaReaderPageState extends ConsumerState<_ReadingSession> {
     _ensurePageController(mode);
     final bool hasPrevChapter = !_isDemo && _chapterIndex > 0;
     final bool hasNextChapter =
-        !_isDemo && _chapterIndex + 1 < _args.detail!.chapters.length;
+        !_isDemo && _chapterIndex + 1 < _chapters.length;
     final bool narrow = MediaQuery.sizeOf(context).width < 420;
     final Duration hudDuration = GemiNekoMotion.resolve(
       context,
@@ -1724,7 +1747,7 @@ class _MangaReaderPageState extends ConsumerState<_ReadingSession> {
   }
 
   Future<void> _showChaptersSheet(BuildContext context) {
-    final List<MangaChapter> chapters = _args.detail!.chapters;
+    final List<MangaChapter> chapters = _chapters;
     return showModalBottomSheet<void>(
       context: context,
       useSafeArea: true,

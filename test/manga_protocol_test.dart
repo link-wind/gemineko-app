@@ -7,6 +7,8 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:gemineko_app/app/app_state.dart';
 import 'package:gemineko_app/core/manga_reading_mode.dart';
 import 'package:gemineko_app/core/network/dio_factory.dart';
+import 'package:gemineko_app/core/network/source_host_health.dart';
+import 'package:gemineko_app/core/network/ttl_cache.dart';
 import 'package:gemineko_app/data/backup/local_backup.dart';
 import 'package:gemineko_app/data/db/app_database.dart';
 import 'package:gemineko_app/data/sync/webdav_sync.dart';
@@ -17,6 +19,8 @@ import 'package:gemineko_app/protocols/maccms/maccms_client.dart';
 import 'package:gemineko_app/protocols/maccms/subscription_parser.dart';
 import 'package:gemineko_app/protocols/manga/manga_client.dart';
 import 'package:gemineko_app/protocols/manga/manga_rule.dart';
+import 'package:gemineko_app/protocols/repository/rule_repository.dart';
+import 'package:gemineko_app/protocols/repository/rule_repository_parser.dart';
 import 'mock_adapter.dart';
 
 Map<String, dynamic> sampleMangaRule([
@@ -670,5 +674,443 @@ void main() {
     );
     expect(MangaClient.supportsRankPagination(staticRule), isFalse);
     expect(MangaClient.buildRankUri(staticRule, page: 2), isNull);
+  });
+
+  test('SourceHostHealth 按源严格隔离、按延迟优先排序、2 分钟冷却与过期恢复', () {
+    DateTime now = DateTime.utc(2026, 12, 17, 12, 0, 0);
+    final SourceHostHealth health = SourceHostHealth(
+      cooldownDuration: const Duration(minutes: 2),
+      clock: () => now,
+    );
+    final Uri m1 = Uri.parse('https://m1.example.test:443');
+    final Uri m2 = Uri.parse('https://m2.example.test');
+    final Uri m3 = Uri.parse('https://m3.example.test');
+    final Uri m4 = Uri.parse('https://m4.example.test');
+
+    expect(SourceHostHealth.originKey(m1), 'https://m1.example.test');
+    expect(
+      SourceHostHealth.rewriteOrigin(
+        Uri.parse('https://m1.example.test/api/v3/comics?limit=20#top'),
+        Uri.parse('https://m2.example.test:8443'),
+      ).toString(),
+      'https://m2.example.test:8443/api/v3/comics?limit=20#top',
+    );
+
+    // 初始保持声明顺序并受 maxAttempts 截断
+    expect(
+      health.rankCandidates(
+        sourceKey: 'src_a',
+        candidates: <Uri>[m1, m2, m3, m4],
+        maxAttempts: 3,
+      ),
+      <Uri>[m1, m2, m3],
+    );
+
+    // src_a 中 m1 失败进冷却、m3 比 m2 更快；同时验证 src_b 完全不受 src_a 污染
+    health.recordFailure(sourceKey: 'src_a', origin: m1);
+    health.recordSuccess(sourceKey: 'src_a', origin: m2, latencyMs: 180);
+    health.recordSuccess(sourceKey: 'src_a', origin: m3, latencyMs: 45);
+
+    expect(health.isInCooldown(sourceKey: 'src_a', origin: m1), isTrue);
+    expect(health.isInCooldown(sourceKey: 'src_b', origin: m1), isFalse);
+    expect(
+      health.rankCandidates(
+        sourceKey: 'src_a',
+        candidates: <Uri>[m1, m2, m3, m4],
+        maxAttempts: 4,
+      ),
+      <Uri>[m3, m2, m4, m1],
+    );
+    expect(
+      health.rankCandidates(
+        sourceKey: 'src_b',
+        candidates: <Uri>[m1, m2, m3],
+        maxAttempts: 3,
+      ),
+      <Uri>[m1, m2, m3],
+    );
+
+    // 2 分钟后 m1 冷却结束恢复为未测速健康节点
+    now = now.add(const Duration(minutes: 2));
+    expect(health.isInCooldown(sourceKey: 'src_a', origin: m1), isFalse);
+    expect(
+      health.rankCandidates(
+        sourceKey: 'src_a',
+        candidates: <Uri>[m1, m2, m3],
+        maxAttempts: 3,
+      ),
+      <Uri>[m3, m2, m1],
+    );
+  });
+
+  test('TtlCache 支持有界 LRU 淘汰与 TTL 过期失效', () {
+    DateTime now = DateTime.utc(2026, 12, 17, 12, 0, 0);
+    final TtlCache<String, String> cache = TtlCache<String, String>(
+      maxEntries: 2,
+      clock: () => now,
+    );
+
+    cache.put('a', 'vA', const Duration(minutes: 5));
+    cache.put('b', 'vB', const Duration(minutes: 5));
+    // 访问 a 刷新活跃度，插入 c 后应淘汰最久未用的 b
+    expect(cache.get('a'), 'vA');
+    cache.put('c', 'vC', const Duration(minutes: 1));
+    expect(cache.get('b'), isNull);
+    expect(cache.get('a'), 'vA');
+    expect(cache.get('c'), 'vC');
+
+    now = now.add(const Duration(minutes: 1));
+    expect(cache.get('c'), isNull);
+    expect(cache.get('a'), 'vA');
+  });
+
+  test('MangaRuleParser 校验新字段并支持单规则仓库一键导入与原位更新', () {
+    Map<String, dynamic> fullRule({
+      List<String> mirrors = const <String>[
+        'https://m1.example.test',
+        'https://m2.example.test',
+        'https://m1.example.test/',
+      ],
+      String version = '1.1',
+    }) => <String, dynamic>{
+      'type': 'manga',
+      'mode': 'api',
+      'name': '多镜像示例漫源',
+      'version': version,
+      'baseURL': 'https://primary.example.test',
+      'mirrorBaseURLs': mirrors,
+      'searchURL': '/api/v3/search/comic?q=@keyword',
+      'searchList': 'results.list',
+      'searchTitle': 'name',
+      'searchUrl': 'path_word',
+      'detailURL': '/api/v3/comic2/{id}',
+      'detailTitle': 'results.comic.name',
+      'chapterGroupList': 'results.groups',
+      'chapterGroupId': 'path_word',
+      'chapterGroupName': 'name',
+      'chaptersURL': '/api/v3/comic/{id}/group/{group}/chapters?offset={offset}',
+      'chaptersTotalPath': 'results.total',
+      'chapterList': 'results.list',
+      'chapterTitle': 'name',
+      'chapterUrl': 'uuid',
+      'pagesURL': '/api/v3/comic/{mangaId}/chapter/{chapterId}',
+      'fallbackPagesURLs': <String>[
+        '/api/v3/comic/{mangaId}/chapter2/{chapterId}',
+      ],
+      'pageList': 'results.chapter.contents',
+      'pageImage': 'url',
+      'pageOrderPath': 'results.chapter.words',
+    };
+
+    final MangaSourceRule parsed = MangaRuleParser.parseRule(fullRule());
+    expect(parsed.mirrorBaseURLs, <String>[
+      'https://m1.example.test',
+      'https://m2.example.test',
+    ]);
+    expect(parsed.fallbackPagesURLs, <String>[
+      '/api/v3/comic/{mangaId}/chapter2/{chapterId}',
+    ]);
+    expect(parsed.pageOrderPath, 'results.chapter.words');
+    expect(parsed.hasChapterGroups, isTrue);
+
+    final MangaSourceRule roundTrip = MangaRuleParser.fromJson(
+      parsed.toCanonicalJson(),
+    );
+    expect(roundTrip.toCanonicalJson(), parsed.toCanonicalJson());
+    expect(roundTrip.candidateBaseUris.length, 3);
+
+    // 校验非法输入显式拒绝
+    expect(
+      () => MangaRuleParser.parseRule(<String, dynamic>{
+        ...fullRule(),
+        'mirrorBaseURLs': <String>['ftp://bad.example.test'],
+      }),
+      throwsFormatException,
+    );
+    expect(
+      () => MangaRuleParser.parseRule(<String, dynamic>{
+        ...fullRule(),
+        'mirrorBaseURLs': List<String>.generate(
+          9,
+          (int i) => 'https://m$i.example.test',
+        ),
+      }),
+      throwsFormatException,
+    );
+    expect(
+      () => MangaRuleParser.parseRule(<String, dynamic>{
+        ...fullRule(),
+        'chapterGroupId': '',
+      }),
+      throwsFormatException,
+    );
+    expect(
+      () => MangaRuleParser.parseRule(<String, dynamic>{
+        ...fullRule(),
+        'chapterGroupList': '',
+      }),
+      throwsFormatException,
+    );
+
+    // 验证单规则仓库一键导入 + 仅修改 mirrorBaseURLs 原位触发可更新且 identity 不变
+    final Uri repoUri = Uri.parse('https://repo.example.test/rules.json');
+    final RepoCatalog repoV1 = RuleRepositoryParser.parseManifest(
+      jsonEncode(<Object>[fullRule(version: '1.1')]),
+      manifestUri: repoUri,
+    );
+    expect(repoV1.entries, hasLength(1));
+    final ParsedSourceSite installedV1 = repoV1.entries.single.inlineSite!;
+
+    final RepoCatalog repoV2 = RuleRepositoryParser.parseManifest(
+      jsonEncode(<Object>[
+        fullRule(
+          version: '1.2',
+          mirrors: const <String>[
+            'https://m2.example.test',
+            'https://m3.example.test',
+          ],
+        ),
+      ]),
+      manifestUri: repoUri,
+    );
+    final RepoRuleMatchStatus status = matchRepositoryEntry(
+      repoV2.entries.single,
+      <ParsedSourceSite>[installedV1],
+    );
+    expect(status.state, RepoRuleInstallState.updateAvailable);
+    expect(status.installedSourceKey, installedV1.sourceKey);
+    expect(
+      repoV2.entries.single.inlineSite!.identity,
+      installedV1.identity,
+    );
+  });
+
+  test('MangaClient 多镜像串行故障转移、非 JSON 劫持回退、并发 ping、乱序重排、多分组与 TTL 缓存', () async {
+    DateTime now = DateTime.utc(2026, 12, 17, 12, 0, 0);
+    final SourceHostHealth health = SourceHostHealth(clock: () => now);
+    final MangaResponseCache cache = MangaResponseCache(clock: () => now);
+
+    final List<String> seenRequests = <String>[];
+    int detailHits = 0;
+    int pagesHits = 0;
+
+    final Dio dio = Dio()
+      ..httpClientAdapter = MockAdapter((RequestOptions o) async {
+        final Uri u = o.uri;
+        seenRequests.add('${u.host}${u.path}');
+
+        // m1：主域模拟被劫持/故障（搜漫返回 HTTP 200 HTML 劫持页，其它返回 503）
+        if (u.host == 'm1.example.test') {
+          if (u.path.contains('/search/comic')) {
+            return ResponseBody.fromString('<html>blocked</html>', 200);
+          }
+          return ResponseBody.fromString('service unavailable', 503);
+        }
+
+        // m2 & m3：健康镜像（ping 测速时故意让 m2 略慢于 m3）
+        if (u.path == '/api/v3/rank') {
+          if (u.host == 'm2.example.test') {
+            await Future<void>.delayed(const Duration(milliseconds: 30));
+          }
+          return ResponseBody.fromString(
+            jsonEncode(<String, Object>{
+              'results': <String, Object>{
+                'list': <Map<String, Object>>[
+                  <String, Object>{'name': '热榜一', 'path_word': 'hot1'},
+                ],
+              },
+            }),
+            200,
+          );
+        }
+
+        if (u.path == '/api/v3/search/comic') {
+          return ResponseBody.fromString(
+            jsonEncode(<String, Object>{
+              'results': <String, Object>{
+                'list': <Map<String, Object>>[
+                  <String, Object>{'name': '测试漫', 'path_word': 'demo-comic'},
+                ],
+              },
+            }),
+            200,
+          );
+        }
+
+        if (u.path == '/api/v3/comic2/demo-comic') {
+          detailHits++;
+          return ResponseBody.fromString(
+            jsonEncode(<String, Object>{
+              'results': <String, Object>{
+                'comic': <String, Object>{
+                  'name': '测试漫',
+                  'brief': '多分组简介',
+                },
+                'groups': <String, Object>{
+                  'default': <String, Object>{
+                    'path_word': 'default',
+                    'name': '正篇',
+                  },
+                  'tankobon': <String, Object>{
+                    'path_word': 'tankobon',
+                    'name': '单行本',
+                  },
+                },
+              },
+            }),
+            200,
+          );
+        }
+
+        if (u.path == '/api/v3/comic/demo-comic/group/default/chapters') {
+          return ResponseBody.fromString(
+            jsonEncode(<String, Object>{
+              'results': <String, Object>{
+                'total': 1,
+                'list': <Map<String, Object>>[
+                  <String, Object>{'name': '第 1 话', 'uuid': 'ch-1'},
+                ],
+              },
+            }),
+            200,
+          );
+        }
+
+        if (u.path == '/api/v3/comic/demo-comic/group/tankobon/chapters') {
+          return ResponseBody.fromString(
+            jsonEncode(<String, Object>{
+              'results': <String, Object>{
+                'total': 1,
+                'list': <Map<String, Object>>[
+                  <String, Object>{'name': '卷 1', 'uuid': 'vol-1'},
+                ],
+              },
+            }),
+            200,
+          );
+        }
+
+        // 主章节路径返回 404，验证不污染镜像健康度并自动切到 fallbackPagesURLs (/chapter2/)
+        if (u.path == '/api/v3/comic/demo-comic/chapter/ch-1') {
+          return ResponseBody.fromString('not found', 404);
+        }
+
+        if (u.path == '/api/v3/comic/demo-comic/chapter2/ch-1') {
+          pagesHits++;
+          return ResponseBody.fromString(
+            jsonEncode(<String, Object>{
+              'results': <String, Object>{
+                'chapter': <String, Object>{
+                  'contents': <Map<String, Object>>[
+                    <String, Object>{'url': 'https://cdn.example.test/p2.webp'},
+                    <String, Object>{'url': 'https://cdn.example.test/p0.webp'},
+                    <String, Object>{'url': 'https://cdn.example.test/p1.webp'},
+                  ],
+                  'words': <int>[2, 0, 1],
+                },
+              },
+            }),
+            200,
+          );
+        }
+
+        return ResponseBody.fromString('not found', 404);
+      });
+    addTearDown(() => dio.close(force: true));
+
+    final MangaSourceRule rule = MangaRuleParser.parseRule(<String, dynamic>{
+      'type': 'manga',
+      'mode': 'api',
+      'name': '镜像实战测试源',
+      'baseURL': 'https://m1.example.test',
+      'mirrorBaseURLs': <String>[
+        'https://m2.example.test',
+        'https://m3.example.test',
+      ],
+      'rankURL': '/api/v3/rank',
+      'searchURL': '/api/v3/search/comic?q=@keyword',
+      'searchList': 'results.list',
+      'searchTitle': 'name',
+      'searchUrl': 'path_word',
+      'detailURL': '/api/v3/comic2/{id}',
+      'detailTitle': 'results.comic.name',
+      'detailSummary': 'results.comic.brief',
+      'chapterGroupList': 'results.groups',
+      'chapterGroupId': 'path_word',
+      'chapterGroupName': 'name',
+      'chaptersURL': '/api/v3/comic/{id}/group/{group}/chapters?offset={offset}',
+      'chaptersTotalPath': 'results.total',
+      'chapterList': 'results.list',
+      'chapterTitle': 'name',
+      'chapterUrl': 'uuid',
+      'pagesURL': '/api/v3/comic/{mangaId}/chapter/{chapterId}',
+      'fallbackPagesURLs': <String>[
+        '/api/v3/comic/{mangaId}/chapter2/{chapterId}',
+      ],
+      'pageList': 'results.chapter.contents',
+      'pageImage': 'url',
+      'pageOrderPath': 'results.chapter.words',
+    });
+
+    final MangaClient client = MangaClient(
+      dio: dio,
+      sourceKey: 'manga_mirror',
+      hostHealth: health,
+      cache: cache,
+    );
+
+    // 1. 搜索：m1 返回 200 HTML 劫持页 -> 自动标记冷却并切到 m2 成功
+    final List<MangaSummary> hits = await client.search(rule, 'demo');
+    expect(hits.single.title, '测试漫');
+    expect(health.isInCooldown(sourceKey: 'manga_mirror', origin: Uri.parse('https://m1.example.test')), isTrue);
+    expect(seenRequests.take(2).toList(), <String>[
+      'm1.example.test/api/v3/search/comic',
+      'm2.example.test/api/v3/search/comic',
+    ]);
+
+    // 2. 详情 + 多分组 + TTL 缓存：m1 仍在冷却直接走 m2；二次请求命中 5 分钟缓存不发网
+    final MangaDetail detail = await client.fetchDetail(rule, hits.single.mangaId);
+    expect(detail.groups.map((g) => g.name).toList(), <String>['正篇', '单行本']);
+    expect(detail.chaptersForGroup(0).single.title, '第 1 话');
+    expect(detail.chaptersForGroup(1).single.title, '卷 1');
+    expect(detail.chaptersForGroup(0).single.fallbackUrls, hasLength(1));
+    expect(detailHits, 1);
+
+    final MangaDetail cachedDetail = await client.fetchDetail(rule, hits.single.mangaId);
+    expect(cachedDetail.title, '测试漫');
+    expect(detailHits, 1);
+
+    // bypassCache=true 强制刷新
+    await client.fetchDetail(rule, hits.single.mangaId, bypassCache: true);
+    expect(detailHits, 2);
+
+    // 3. 章节图：/chapter/ch-1 404 不拉黑 m2，直接回退到 /chapter2/ch-1 并按 words=[2,0,1] 还原页序
+    final MangaChapter ch1 = detail.chaptersForGroup(0).single;
+    final List<MangaPageImage> pages = await client.fetchChapterPages(
+      rule,
+      ch1.url,
+      fallbackUrls: ch1.fallbackUrls,
+    );
+    expect(pages.map((p) => p.url).toList(), <String>[
+      'https://cdn.example.test/p0.webp',
+      'https://cdn.example.test/p1.webp',
+      'https://cdn.example.test/p2.webp',
+    ]);
+    expect(health.isInCooldown(sourceKey: 'manga_mirror', origin: Uri.parse('https://m2.example.test')), isFalse);
+    expect(pagesHits, 1);
+
+    // 20 分钟内命中缓存；过 20 分钟后过期重拉
+    await client.fetchChapterPages(rule, ch1.url, fallbackUrls: ch1.fallbackUrls);
+    expect(pagesHits, 1);
+    now = now.add(const Duration(minutes: 21));
+    await client.fetchChapterPages(rule, ch1.url, fallbackUrls: ch1.fallbackUrls);
+    expect(pagesHits, 2);
+
+    // 4. 显式 ping 并发测速全部镜像：m3 更快，后续普通请求优先命中 m3
+    final int bestMs = await client.ping(rule);
+    expect(bestMs, greaterThanOrEqualTo(0));
+    seenRequests.clear();
+    await client.search(rule, 'demo');
+    expect(seenRequests, <String>['m3.example.test/api/v3/search/comic']);
   });
 }

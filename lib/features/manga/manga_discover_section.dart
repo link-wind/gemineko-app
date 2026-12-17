@@ -146,6 +146,7 @@ class _MangaDiscoverSectionState extends ConsumerState<MangaDiscoverSection> {
               final MangaRankPage result = await MangaClient(
                 dio: dio,
                 sourceKey: cursor.site.sourceKey,
+                hostHealth: ref.read(mangaHostHealthProvider),
               ).fetchRankPage(
                 cursor.site.mangaRule,
                 page: 1,
@@ -243,6 +244,7 @@ class _MangaDiscoverSectionState extends ConsumerState<MangaDiscoverSection> {
               final MangaRankPage result = await MangaClient(
                 dio: dio,
                 sourceKey: cursor.site.sourceKey,
+                hostHealth: ref.read(mangaHostHealthProvider),
               ).fetchRankPage(
                 cursor.site.mangaRule,
                 page: cursor.page + 1,

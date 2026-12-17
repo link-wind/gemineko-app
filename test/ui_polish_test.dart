@@ -5975,5 +5975,131 @@ void main() {
         expect(tester.takeException(), isNull);
       },
     );
+
+    testWidgets(
+      '漫画详情页支持多分组切换、目录刷新穿透缓存与跨分组阅读进度落库',
+      (WidgetTester tester) async {
+        int detailRequests = 0;
+        final ProviderContainer c = await launchPage(
+          tester,
+          size: const Size(1280, 800),
+          catalog: (RequestOptions r) {
+            if (r.uri.host == 'group.example.test') {
+              if (r.uri.path == '/api/comic/g1') {
+                detailRequests++;
+                return jsonBody({
+                  'results': {
+                    'comic': {
+                      'name': '多分组测试漫',
+                      'cover': 'https://img.example.test/g-cover.png',
+                      'brief': '包含正篇与单行本分组。',
+                    },
+                    'groups': {
+                      'default': {'path_word': 'default', 'name': '正篇'},
+                      'tankobon': {'path_word': 'tankobon', 'name': '单行本'},
+                    },
+                  },
+                });
+              }
+              if (r.uri.path == '/api/comic/g1/group/default/chapters') {
+                return jsonBody({
+                  'results': {
+                    'total': 1,
+                    'list': [
+                      {'name': '正篇第1话', 'uuid': 'main-1'},
+                    ],
+                  },
+                });
+              }
+              if (r.uri.path == '/api/comic/g1/group/tankobon/chapters') {
+                return jsonBody({
+                  'results': {
+                    'total': 1,
+                    'list': [
+                      {'name': '单行本第1卷', 'uuid': 'vol-1'},
+                    ],
+                  },
+                });
+              }
+              if (r.uri.path == '/api/comic/g1/chapter/vol-1') {
+                return jsonBody({
+                  'results': {
+                    'chapter': {
+                      'contents': [
+                        {'url': 'https://img.example.test/vol-p1.png'},
+                      ],
+                    },
+                  },
+                });
+              }
+            }
+            return ResponseBody.fromBytes(png1x1, 200);
+          },
+        );
+
+        final ParsedSourceSite mangaSite = SubscriptionParser.parseRaw(
+          jsonEncode({
+            'type': 'manga',
+            'mode': 'api',
+            'name': '分组测试漫源',
+            'baseURL': 'https://group.example.test',
+            'searchURL': '/api/search?q=@keyword',
+            'searchList': 'results.list',
+            'searchTitle': 'name',
+            'searchUrl': 'path_word',
+            'detailURL': '/api/comic/{id}',
+            'detailTitle': 'results.comic.name',
+            'detailCover': 'results.comic.cover',
+            'detailSummary': 'results.comic.brief',
+            'chapterGroupList': 'results.groups',
+            'chapterGroupId': 'path_word',
+            'chapterGroupName': 'name',
+            'chaptersURL': '/api/comic/{id}/group/{group}/chapters',
+            'chaptersTotalPath': 'results.total',
+            'chapterList': 'results.list',
+            'chapterTitle': 'name',
+            'chapterUrl': 'uuid',
+            'pagesURL': '/api/comic/{mangaId}/chapter/{chapterId}',
+            'pageList': 'results.chapter.contents',
+            'pageImage': 'url',
+          }),
+        ).sites.single;
+        c.read(importedSourcesProvider.notifier).importSites([mangaSite]);
+        await tester.pumpAndSettle();
+
+        final String encodedId = MangaClient.encodeMangaId('g1');
+        tester
+            .element(find.byType(Scaffold).first)
+            .push('/manga/detail/${mangaSite.sourceKey}/$encodedId');
+        await tester.pumpAndSettle();
+
+        expect(find.byType(MangaDetailPage), findsOneWidget);
+        expect(find.text('正篇 (1)'), findsOneWidget);
+        expect(find.text('单行本 (1)'), findsOneWidget);
+        expect(find.text('正篇第1话'), findsOneWidget);
+        expect(find.text('单行本第1卷'), findsNothing);
+        expect(detailRequests, 1);
+
+        // 点击刷新目录穿透 5 分钟缓存重新请求
+        await tap(tester, find.byTooltip('刷新目录'));
+        expect(detailRequests, 2);
+
+        // 切换到「单行本」分组并打开阅读器，验证阅读进度记录了 lineIndex = 1
+        await tap(tester, find.text('单行本 (1)'));
+        expect(find.text('单行本第1卷'), findsOneWidget);
+        expect(find.text('正篇第1话'), findsNothing);
+
+        await tap(tester, find.text('单行本第1卷'));
+        expect(find.byType(MangaReaderPage), findsOneWidget);
+        final WatchProgressData? saved = c
+            .read(watchHistoryProvider)
+            .where((h) => h.vodId == encodedId)
+            .firstOrNull;
+        expect(saved, isNotNull);
+        expect(saved!.lineIndex, 1);
+        expect(saved.episodeLabel, '单行本第1卷');
+        expect(tester.takeException(), isNull);
+      },
+    );
   });
 }

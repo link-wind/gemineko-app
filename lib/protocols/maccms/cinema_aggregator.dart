@@ -3,6 +3,7 @@ import 'dart:math';
 
 import 'package:dio/dio.dart';
 
+import '../../core/network/source_host_health.dart';
 import '../kazumi/kazumi_client.dart';
 import '../manga/manga_client.dart';
 import 'maccms_client.dart';
@@ -120,9 +121,16 @@ Stream<T> concurrentSources<T>(
 );
 
 class CinemaAggregator {
-  const CinemaAggregator(this.client, {this.proxyDio});
+  const CinemaAggregator(
+    this.client, {
+    this.proxyDio,
+    this.mangaHostHealth,
+    this.mangaCache,
+  });
   final MacCmsClient client;
   final Dio? proxyDio;
+  final SourceHostHealth? mangaHostHealth;
+  final MangaResponseCache? mangaCache;
 
   KazumiClient _kazumi(ParsedSourceSite site, [Duration? timeout]) =>
       KazumiClient(
@@ -137,6 +145,8 @@ class CinemaAggregator {
         : client.transport,
     sourceKey: site.sourceKey,
     timeout: timeout ?? client.timeout,
+    hostHealth: mangaHostHealth,
+    cache: mangaCache,
   );
   Future<VodDetail> fetchDetail(
     ParsedSourceSite site,
