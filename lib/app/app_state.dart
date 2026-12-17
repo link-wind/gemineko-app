@@ -1,7 +1,9 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:io';
 
 import 'package:dio/dio.dart';
+import 'package:flutter/services.dart' show PlatformException;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -10,8 +12,11 @@ import '../core/anime4k_preset.dart';
 import '../core/hls/hls_local_proxy.dart';
 import '../core/manga_reading_mode.dart';
 import '../core/media_domain.dart';
+import '../core/network/bounded_http.dart';
 import '../core/network/dio_factory.dart';
 import '../core/network/source_host_health.dart';
+import '../core/update/app_updater.dart';
+import '../core/update/update_http.dart';
 import '../data/backup/local_backup.dart';
 import '../data/cache/meta_cache_repository.dart';
 import '../data/db/app_database.dart';
@@ -26,9 +31,12 @@ import '../protocols/metadata/douban_client.dart';
 import '../protocols/metadata/tmdb_client.dart';
 import '../protocols/repository/rule_repository.dart';
 import '../protocols/repository/rule_repository_client.dart';
+import '../shared/platform/app_update_installer.dart';
 import 'theme.dart';
 
 export '../data/backup/local_backup.dart' show PlayerAndNetworkPrefs;
+
+part 'app_update_state.dart';
 
 /// 主题色切换时的圆形波纹扩散事件。
 class ThemeWaveEvent {
@@ -485,6 +493,19 @@ class PlayerPrefsController extends Notifier<PlayerAndNetworkPrefs> {
   void setBangumiMirrorUrl(String value) {
     final String normalized = BangumiClient.normalizeMirrorBaseUrl(value);
     _save(state.copyWith(bangumiMirrorUrl: normalized));
+  }
+
+  void setAutoCheckUpdates(bool enabled) =>
+      _save(state.copyWith(autoCheckUpdates: enabled));
+
+  void setUpdateMirrorBaseUrl(String value) =>
+      _save(state.copyWith(updateMirrorBaseUrl: normalizeUpdateMirror(value)));
+
+  void ignoreUpdate(String tag) => _save(state.copyWith(ignoredUpdateTag: tag));
+
+  void recordUpdateCheck(int nowMs) {
+    state = state.copyWith(lastUpdateCheckMs: nowMs);
+    _write(ref, (db) => db.putSetting(kLastUpdateCheckKey, nowMs.toString()));
   }
 
   void toggleProxySplit(bool enabled) {

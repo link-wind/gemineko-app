@@ -3,6 +3,7 @@ import 'package:forui/forui.dart';
 import 'package:go_router/go_router.dart';
 import 'package:material_ui/material_ui.dart';
 
+import 'update_panel.dart';
 import '../player/player_effects_sheet.dart';
 import '../../core/manga_reading_mode.dart';
 import '../../core/network/bounded_http.dart';
@@ -225,7 +226,7 @@ class SettingsPage extends ConsumerWidget {
           GemiSwitchTile(
             icon: FLucideIcons.split,
             title: '元数据 / 视频流代理分流',
-            subtitle: '仅元数据、勾选代理的漫画源与规则仓库使用下方代理，代理失效自动直连重试，视频流始终直连。',
+            subtitle: '仅应用更新、元数据、勾选代理的漫画源与规则仓库使用下方代理，代理失效自动直连重试，视频流始终直连。',
             value: prefs.proxySplitEnabled,
             onChanged: ref.read(playerPrefsProvider.notifier).toggleProxySplit,
           ),
@@ -263,6 +264,12 @@ class SettingsPage extends ConsumerWidget {
       ),
     ];
     const data = <Widget>[
+      GemiSectionHeader('应用更新'),
+      GemiSectionCard(
+        padding: EdgeInsets.symmetric(horizontal: 16, vertical: 6),
+        showDividers: true,
+        children: [UpdatePanel(), _UpdatePreferences()],
+      ),
       GemiSectionHeader('元数据增强'),
       GemiSectionCard(
         showDividers: true,
@@ -1411,6 +1418,46 @@ class _BangumiMirrorTile extends ConsumerWidget {
               ref.read(playerPrefsProvider.notifier).setBangumiMirrorUrl(v),
         ),
       ),
+    );
+  }
+}
+
+class _UpdatePreferences extends ConsumerWidget {
+  const _UpdatePreferences();
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final prefs = ref.watch(playerPrefsProvider);
+    final controller = ref.read(playerPrefsProvider.notifier);
+    final busy = ref.watch(appUpdateProvider.select((s) => s.busy));
+    return Column(
+      children: [
+        GemiSwitchTile(
+          icon: FLucideIcons.refreshCw,
+          title: '启动时静默检查更新',
+          subtitle: '每 24 小时最多检查一次，下载前会征求确认',
+          value: prefs.autoCheckUpdates,
+          onChanged: controller.setAutoCheckUpdates,
+        ),
+        GemiSettingsTile(
+          icon: FLucideIcons.globe,
+          title: '更新镜像反代地址（可选）',
+          subtitle: prefs.updateMirrorBaseUrl.isEmpty
+              ? '默认使用 GitHub'
+              : prefs.updateMirrorBaseUrl,
+          enabled: !busy,
+          onTap: () => showDialog<void>(
+            context: context,
+            builder: (_) => _MirrorBaseUrlDialog(
+              title: '更新镜像反代地址',
+              initial: prefs.updateMirrorBaseUrl,
+              hintText: '留空恢复 GitHub',
+              helperText: '镜像按原路径提供发布信息、安装包和校验清单。请仅使用可信的 HTTPS 镜像。',
+              onSave: controller.setUpdateMirrorBaseUrl,
+            ),
+          ),
+        ),
+      ],
     );
   }
 }

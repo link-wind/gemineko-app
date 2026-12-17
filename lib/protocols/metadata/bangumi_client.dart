@@ -2,6 +2,7 @@ import 'dart:convert';
 
 import 'package:dio/dio.dart';
 
+import '../../core/app_version.dart';
 import '../../core/network/bounded_http.dart';
 import '../maccms/maccms_client.dart';
 
@@ -156,14 +157,11 @@ class BangumiClient {
     return '';
   }
 
-  static const String _userAgent =
-      'GemiNeko/0.1.5 (https://github.com/link-wind/gemineko-app)';
-
   Future<String> fetchCalendar({CancelToken? cancelToken}) async {
     final response = await boundedRequest(
       dio,
       '$baseUrl/calendar',
-      headers: const {'User-Agent': _userAgent},
+      headers: const {'User-Agent': kAppUserAgent},
       cancelToken: cancelToken,
     );
     if (response.status != 200) {
@@ -217,7 +215,7 @@ class BangumiClient {
       '$baseUrl/v0/search/subjects',
       method: 'POST',
       headers: const <String, String>{
-        'User-Agent': _userAgent,
+        'User-Agent': kAppUserAgent,
         'Content-Type': 'application/json',
       },
       query: <String, String>{'limit': '$limit', 'offset': '$offset'},

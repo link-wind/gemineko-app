@@ -6,6 +6,7 @@ import '../../core/danmaku/danmaku_model.dart';
 import '../../core/manga_reading_mode.dart';
 import '../../core/media_domain.dart';
 import '../../core/network/dio_factory.dart';
+import '../../core/update/update_http.dart';
 import '../../protocols/kazumi/kazumi_rule.dart';
 import '../../protocols/maccms/maccms_client.dart';
 import '../../protocols/maccms/subscription_parser.dart';
@@ -16,6 +17,9 @@ import '../../protocols/repository/rule_repository.dart';
 import '../db/app_database.dart';
 import '../sync/tombstones.dart';
 
+// 静默检查时间独立写入本机，避免每日检查覆盖 WebDAV 上更新的播放偏好。
+const String kLastUpdateCheckKey = 'lastUpdateCheckMs';
+
 class PlayerAndNetworkPrefs {
   const PlayerAndNetworkPrefs({
     this.hlsAdCleanEnabled = true,
@@ -23,6 +27,10 @@ class PlayerAndNetworkPrefs {
     this.skipIntroSeconds = 90,
     this.metadataProxyUrl = '',
     this.tmdbMirrorUrl = '',
+    this.autoCheckUpdates = true,
+    this.updateMirrorBaseUrl = '',
+    this.ignoredUpdateTag = '',
+    this.lastUpdateCheckMs = 0,
     this.bangumiMirrorUrl = '',
     this.danmaku = const DanmakuConfig.defaults(),
     this.anime4kPreset = Anime4kPreset.off,
@@ -39,6 +47,10 @@ class PlayerAndNetworkPrefs {
   final int skipIntroSeconds;
   final String metadataProxyUrl;
   final String tmdbMirrorUrl;
+  final bool autoCheckUpdates;
+  final String updateMirrorBaseUrl;
+  final String ignoredUpdateTag;
+  final int lastUpdateCheckMs;
   final String bangumiMirrorUrl;
 
   PlayerAndNetworkPrefs copyWith({
@@ -51,6 +63,10 @@ class PlayerAndNetworkPrefs {
     bool? desktopTheaterMode,
     String? metadataProxyUrl,
     String? tmdbMirrorUrl,
+    bool? autoCheckUpdates,
+    String? updateMirrorBaseUrl,
+    String? ignoredUpdateTag,
+    int? lastUpdateCheckMs,
     String? bangumiMirrorUrl,
   }) {
     return PlayerAndNetworkPrefs(
@@ -60,6 +76,10 @@ class PlayerAndNetworkPrefs {
       desktopTheaterMode: desktopTheaterMode ?? this.desktopTheaterMode,
       metadataProxyUrl: metadataProxyUrl ?? this.metadataProxyUrl,
       tmdbMirrorUrl: tmdbMirrorUrl ?? this.tmdbMirrorUrl,
+      autoCheckUpdates: autoCheckUpdates ?? this.autoCheckUpdates,
+      updateMirrorBaseUrl: updateMirrorBaseUrl ?? this.updateMirrorBaseUrl,
+      ignoredUpdateTag: ignoredUpdateTag ?? this.ignoredUpdateTag,
+      lastUpdateCheckMs: lastUpdateCheckMs ?? this.lastUpdateCheckMs,
       bangumiMirrorUrl: bangumiMirrorUrl ?? this.bangumiMirrorUrl,
       hlsAdCleanEnabled: hlsAdCleanEnabled ?? this.hlsAdCleanEnabled,
       proxySplitEnabled: proxySplitEnabled ?? this.proxySplitEnabled,
@@ -94,9 +114,12 @@ class LocalBackup {
       theme: settings['theme'] == null
           ? const GemiNekoThemeConfig()
           : LocalBackupCodec._theme(jsonDecode(settings['theme']!)),
-      prefs: settings['player'] == null
-          ? const PlayerAndNetworkPrefs()
-          : LocalBackupCodec._player(jsonDecode(settings['player']!)),
+      prefs: (settings['player'] == null
+              ? const PlayerAndNetworkPrefs()
+              : LocalBackupCodec._player(jsonDecode(settings['player']!)))
+          .copyWith(
+            lastUpdateCheckMs: int.tryParse(settings[kLastUpdateCheckKey] ?? '') ?? 0,
+          ),
       sources: await db.loadAllSources(),
       favorites: await db.loadFavorites(),
       history: await db.loadWatchHistory(limit: -1),
@@ -340,6 +363,9 @@ abstract final class LocalBackupCodec {
     'metadataProxyUrl': p.metadataProxyUrl,
     if (p.tmdbMirrorUrl.isNotEmpty) 'tmdbMirrorUrl': p.tmdbMirrorUrl,
     if (p.bangumiMirrorUrl.isNotEmpty) 'bangumiMirrorUrl': p.bangumiMirrorUrl,
+    'autoCheckUpdates': p.autoCheckUpdates,
+    'updateMirrorBaseUrl': p.updateMirrorBaseUrl,
+    'ignoredUpdateTag': p.ignoredUpdateTag,
     'skipIntroSeconds': p.skipIntroSeconds,
     'danmaku': p.danmaku.toJson(),
     'anime4kPreset': p.anime4kPreset.name,
@@ -456,6 +482,11 @@ abstract final class LocalBackupCodec {
       proxySplitEnabled: m['proxySplitEnabled'],
       metadataProxyUrl: m['metadataProxyUrl'],
       tmdbMirrorUrl: tmdbMirrorUrl,
+      autoCheckUpdates: m['autoCheckUpdates'] as bool? ?? true,
+      updateMirrorBaseUrl: normalizeUpdateMirror(
+        m['updateMirrorBaseUrl'] as String? ?? '',
+      ),
+      ignoredUpdateTag: m['ignoredUpdateTag'] as String? ?? '',
       bangumiMirrorUrl: bangumiMirrorUrl,
       skipIntroSeconds: skipIntroSeconds,
     );

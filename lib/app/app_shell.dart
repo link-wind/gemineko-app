@@ -7,6 +7,7 @@ import 'package:forui/forui.dart';
 import 'package:go_router/go_router.dart';
 import 'package:material_ui/material_ui.dart';
 
+import '../features/settings/update_panel.dart';
 import '../shared/widgets/ambient_canvas.dart';
 import '../shared/widgets/expressive_buttons.dart';
 import '../shared/widgets/floating_glass_dock.dart';
@@ -74,6 +75,11 @@ class _GemiNekoShellState extends ConsumerState<GemiNekoShell> {
   void initState() {
     super.initState();
     search.addListener(_onSearchToggled);
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted && ref.read(startupUpdateCheckProvider)) {
+        ref.read(appUpdateProvider.notifier).check(silent: true);
+      }
+    });
     // 详情页也可能由深链直接打开，等主壳和搜索覆盖层挂载后再消费一次。
     ref.listenManual(_pendingSearch, (_, request) {
       if (request == null) return;
@@ -124,6 +130,19 @@ class _GemiNekoShellState extends ConsumerState<GemiNekoShell> {
     if (wide) return false;
     if (notification.depth != 0 || notification.metrics.axis != Axis.vertical) {
       return false;
+    }
+    // 设置列表延迟构建，等末段布局完成后再判断，方便用户完成配置后直接切页。
+    if (notification is ScrollEndNotification &&
+        widget.navigationShell.currentIndex == 3 &&
+        _dockMinimized) {
+      final scroll = notification.context?.findAncestorStateOfType<ScrollableState>();
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted || scroll == null || !scroll.mounted) return;
+        final position = scroll.position;
+        if (position.extentAfter <= position.viewportDimension / 4) {
+          _expandDock();
+        }
+      });
     }
     if (notification is! ScrollUpdateNotification) return false;
     final double delta = notification.scrollDelta ?? 0;
@@ -206,6 +225,12 @@ class _GemiNekoShellState extends ConsumerState<GemiNekoShell> {
                             right: 0,
                             height: kGemiNekoHeaderHeight,
                             child: _Header(index: index, wide: wide),
+                          ),
+                          const Positioned(
+                            top: kGemiNekoHeaderHeight + 4,
+                            left: 12,
+                            right: 12,
+                            child: AppUpdateBanner(),
                           ),
                           if (!wide)
                             AnimatedPositioned(
