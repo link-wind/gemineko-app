@@ -620,10 +620,7 @@ class _SidebarNavItemState extends State<_SidebarNavItem> {
           child: InkWell(
             borderRadius: BorderRadius.circular(9),
             onHover: (bool v) => setState(() => _hovered = v),
-            onTap: () {
-              HapticFeedback.selectionClick();
-              widget.onTap();
-            },
+            onTap: widget.onTap,
             child: AnimatedContainer(
               duration: GemiNekoMotion.resolve(context, GemiNekoMotion.fast),
               padding: EdgeInsets.symmetric(

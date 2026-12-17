@@ -1,4 +1,3 @@
-import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:forui/forui.dart';
 import 'package:material_ui/material_ui.dart';
@@ -57,7 +56,6 @@ class _AdShieldSwitchState extends ConsumerState<AdShieldSwitch> {
           borderRadius: BorderRadius.circular(radius),
           onHighlightChanged: (bool value) => setState(() => pressed = value),
           onTap: () {
-            HapticFeedback.selectionClick();
             ref
                 .read(playerPrefsProvider.notifier)
                 .toggleHlsAdClean(!prefEnabled);

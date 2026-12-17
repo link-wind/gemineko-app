@@ -1,5 +1,4 @@
 import 'package:flutter/physics.dart';
-import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -83,12 +82,7 @@ class _SquishPlayButtonState extends State<SquishPlayButton>
             borderRadius: BorderRadius.circular(pressed ? 13 : 26),
           ),
         ),
-        onPressed: widget.onPressed == null
-            ? null
-            : () {
-                HapticFeedback.lightImpact();
-                widget.onPressed!();
-              },
+        onPressed: widget.onPressed,
         icon: Icon(widget.icon),
         label: Text(
           widget.label,
@@ -162,7 +156,6 @@ class SpringChannelSwitcher extends ConsumerWidget {
                 behavior: HitTestBehavior.opaque,
                 onTap: () {
                   if (channel == active) return;
-                  HapticFeedback.selectionClick();
                   ref.read(activeChannelProvider.notifier).setChannel(channel);
                 },
                 child: Padding(
@@ -370,10 +363,6 @@ class _SlidingSelectionState extends State<SlidingSelection>
       (count - 1).toDouble(),
     );
     final int target = (localDx / slotWidth).floor().clamp(0, count - 1);
-    final int current = _dragTargetIndex ?? _safeIndex;
-    if (target != current) {
-      HapticFeedback.selectionClick();
-    }
     _slotCtrl.stop();
     _slotCtrl.value = rawSlot;
     if (!_isDragging || _dragTargetIndex != target) {
@@ -524,10 +513,7 @@ class _SlidingSelectionState extends State<SlidingSelection>
                           borderRadius: BorderRadius.circular(lensRadius),
                           splashFactory: NoSplash.splashFactory,
                           highlightColor: Colors.transparent,
-                          onTap: () {
-                            HapticFeedback.selectionClick();
-                            widget.onChanged(i);
-                          },
+                          onTap: () => widget.onChanged(i),
                           child: Builder(
                             builder: (BuildContext context) {
                               final Color activeColor = !widget.liquidPill

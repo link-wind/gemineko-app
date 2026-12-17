@@ -1,7 +1,6 @@
 import 'dart:math' as math;
 import 'dart:ui' as ui show FragmentShader, ImageFilter;
 
-import 'package:flutter/services.dart';
 import 'package:forui/forui.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -111,10 +110,7 @@ class FloatingGlassDock extends StatelessWidget {
                                 borderRadius: BorderRadius.circular(
                                   compactRadius,
                                 ),
-                                onTap: () {
-                                  HapticFeedback.selectionClick();
-                                  onExpand?.call();
-                                },
+                                onTap: onExpand,
                                 child: Center(
                                   child: Padding(
                                     padding: const EdgeInsets.symmetric(

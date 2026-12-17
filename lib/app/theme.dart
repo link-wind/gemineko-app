@@ -667,6 +667,7 @@ class GemiNekoTheme {
       colors: colors,
       touch: touch,
       icons: const FIcons.lucide(),
+      hapticFeedback: const FHapticFeedback.none(),
     );
     return baseForui.copyWith(
       switchStyle: buildSwitchStyle(

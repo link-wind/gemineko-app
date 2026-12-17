@@ -1,6 +1,5 @@
 import 'dart:async';
 
-import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:forui/forui.dart';
 import 'package:go_router/go_router.dart';
@@ -492,10 +491,7 @@ class _ShelfPageState extends ConsumerState<ShelfPage> {
           ),
           child: const Icon(FLucideIcons.trash2, size: 18, color: Colors.white),
         ),
-        onDismissed: (_) {
-          HapticFeedback.mediumImpact();
-          remove();
-        },
+        onDismissed: (_) => remove(),
         child: tile,
       );
     });

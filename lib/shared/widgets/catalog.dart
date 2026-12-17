@@ -1,5 +1,4 @@
 import 'package:dio/dio.dart';
-import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:forui/forui.dart';
 import 'package:go_router/go_router.dart';
@@ -388,10 +387,7 @@ class _MediaPosterCardState extends State<MediaPosterCard> {
         child: InkWell(
           borderRadius: BorderRadius.circular(10),
           hoverColor: Colors.transparent,
-          onTap: () {
-            HapticFeedback.selectionClick();
-            widget.onTap();
-          },
+          onTap: widget.onTap,
           onHighlightChanged: (bool v) {
             if (_pressed != v) setState(() => _pressed = v);
           },

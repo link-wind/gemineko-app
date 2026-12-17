@@ -1,4 +1,3 @@
-import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:forui/forui.dart';
 import 'package:go_router/go_router.dart';
@@ -1506,10 +1505,7 @@ class _BorderlessPill extends StatelessWidget {
         type: MaterialType.transparency,
         child: InkWell(
           borderRadius: BorderRadius.circular(9),
-          onTap: () {
-            HapticFeedback.selectionClick();
-            onTap();
-          },
+          onTap: onTap,
           child: AnimatedContainer(
             duration: GemiNekoMotion.resolve(context, GemiNekoMotion.fast),
             curve: GemiNekoMotion.smoothOut,

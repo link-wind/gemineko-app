@@ -1,7 +1,6 @@
 /// GemiNeko 统一设计底座组件：分组容器卡、标题头、桌面悬停+按压缩放交互容器与磨砂角标。
 library;
 
-import 'package:flutter/services.dart';
 import 'package:forui/forui.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -120,14 +119,12 @@ class GemiInteractiveSurface extends StatefulWidget {
     this.onTap,
     this.borderRadius = 18,
     this.enableHoverLift = true,
-    this.haptic = false,
   });
 
   final Widget child;
   final VoidCallback? onTap;
   final double borderRadius;
   final bool enableHoverLift;
-  final bool haptic;
 
   @override
   State<GemiInteractiveSurface> createState() => _GemiInteractiveSurfaceState();
@@ -164,12 +161,7 @@ class _GemiInteractiveSurfaceState extends State<GemiInteractiveSurface> {
           type: MaterialType.transparency,
           child: InkWell(
             borderRadius: radius,
-            onTap: widget.onTap == null
-                ? null
-                : () {
-                    if (widget.haptic) HapticFeedback.selectionClick();
-                    widget.onTap!();
-                  },
+            onTap: widget.onTap,
             onHighlightChanged: (bool v) {
               if (_pressed != v) setState(() => _pressed = v);
             },
@@ -323,10 +315,7 @@ class _GemiFilterPillState extends State<GemiFilterPill> {
           onFocusChange: (bool value) {
             if (value != _focused) setState(() => _focused = value);
           },
-          onTap: () {
-            HapticFeedback.selectionClick();
-            widget.onTap();
-          },
+          onTap: widget.onTap,
           child: ConstrainedBox(
             constraints: const BoxConstraints(minHeight: 34),
             child: Padding(
@@ -439,12 +428,7 @@ class _GemiActionButtonState extends State<GemiActionButton> {
           onFocusChange: (bool value) {
             if (value != _focused) setState(() => _focused = value);
           },
-          onTap: !enabled
-              ? null
-              : () {
-                  HapticFeedback.selectionClick();
-                  widget.onPressed!();
-                },
+          onTap: !enabled ? null : widget.onPressed,
           child: ExcludeSemantics(
             child: ConstrainedBox(
               constraints: const BoxConstraints(minHeight: 42),
