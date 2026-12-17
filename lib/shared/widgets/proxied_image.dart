@@ -18,8 +18,13 @@ bool shouldProxyMetadataImage(String url) {
     return false;
   }
   return uri.host == 'image.tmdb.org' ||
-      RegExp(r'^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)*bgm\.tv$')
-          .hasMatch(uri.host);
+      RegExp(
+        r'^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)*bgm\.tv$',
+      ).hasMatch(uri.host) ||
+      RegExp(
+        r'^img\d+\.doubanio\.com$',
+        caseSensitive: false,
+      ).hasMatch(uri.host);
 }
 
 /// 有界图片并发下载限流器：防止条漫/翻页预取同时向同一图床发起过多大图请求引发 429 或超时。

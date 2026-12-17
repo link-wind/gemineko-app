@@ -9,8 +9,12 @@ import 'sync_merger.dart';
 export 'sync_merger.dart';
 
 class LocalSecrets {
-  const LocalSecrets({this.tmdbApiKey = '', this.webDavPassword = ''});
-  final String tmdbApiKey, webDavPassword;
+  const LocalSecrets({
+    this.tmdbApiKey = '',
+    this.webDavPassword = '',
+    this.relayToken = '',
+  });
+  final String tmdbApiKey, webDavPassword, relayToken;
 
   static Future<LocalSecrets> read(AppDatabase db) async {
     final map = jsonDecode(
@@ -19,6 +23,7 @@ class LocalSecrets {
     return LocalSecrets(
       tmdbApiKey: map['tmdbApiKey'] ?? '',
       webDavPassword: map['webDavPassword'] ?? '',
+      relayToken: map['relayToken'] ?? '',
     );
   }
 
@@ -26,6 +31,7 @@ class LocalSecrets {
     AppDatabase db, {
     String? tmdbApiKey,
     String? webDavPassword,
+    String? relayToken,
   }) async {
     final old = await read(db);
     await db.putSetting(
@@ -33,6 +39,7 @@ class LocalSecrets {
       jsonEncode({
         'tmdbApiKey': tmdbApiKey ?? old.tmdbApiKey,
         'webDavPassword': webDavPassword ?? old.webDavPassword,
+        'relayToken': relayToken ?? old.relayToken,
       }),
     );
   }

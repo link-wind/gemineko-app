@@ -481,8 +481,16 @@ class PlayerPrefsController extends Notifier<PlayerAndNetworkPrefs> {
   }
 
   void setMetadataProxyUrl(String value) {
-    DioFactory.proxyDirective(value);
-    _save(state.copyWith(metadataProxyUrl: value.trim()));
+    final ParsedNetworkRelay parsed = DioFactory.parseRelayUrl(value);
+    _save(
+      state.copyWith(
+        metadataProxyUrl: parsed.normalizedUrl,
+        metadataRelayUrl: '',
+        tmdbMirrorUrl: '',
+        bangumiMirrorUrl: '',
+        updateMirrorBaseUrl: '',
+      ),
+    );
   }
 
   void setMetadataRelayUrl(String value) {
@@ -594,14 +602,34 @@ final cinemaAggregatorProvider = Provider(
     mangaCache: ref.watch(mangaResponseCacheProvider),
   ),
 );
+typedef RelayConnectionTester = Future<String> Function({
+  required String relayUrl,
+  String relayToken,
+});
+
+final relayConnectionTesterProvider = Provider<RelayConnectionTester>(
+  (_) => DioFactory.testRelayConnection,
+);
+
 final metadataDioProvider = Provider<Dio>((ref) {
-  final proxy = ref.watch(
+  final ({bool enabled, String url}) relay = ref.watch(
     playerPrefsProvider.select(
-      (prefs) => prefs.proxySplitEnabled ? prefs.metadataProxyUrl : null,
+      (PlayerAndNetworkPrefs prefs) => (
+        enabled: prefs.proxySplitEnabled,
+        url: prefs.metadataProxyUrl,
+      ),
     ),
   );
+  final String effectiveUrl = relay.enabled ? relay.url : '';
+  final ParsedNetworkRelay parsed = DioFactory.parseRelayUrl(effectiveUrl);
+  final String token = parsed.isGateway
+      ? ref.watch(
+          secretsProvider.select((s) => s.value?.relayToken ?? ''),
+        )
+      : '';
   final dio = DioFactory.create(
-    proxyUrl: proxy,
+    proxyUrl: effectiveUrl,
+    relayToken: token,
     fallbackDirectOnFailure: true,
   );
   ref.onDispose(() => dio.close(force: true));
@@ -959,22 +987,8 @@ final metaCacheProvider = Provider(
   (ref) => MetaCacheRepository(ref.watch(appDatabaseProvider)),
 );
 
-BangumiClient _buildBangumiClient(Ref ref) {
-  final String mirror = ref.watch(
-    playerPrefsProvider.select(
-      (PlayerAndNetworkPrefs p) => p.effectiveBangumiMirrorUrl,
-    ),
-  );
-  // 配置统一元数据中转或自建 Bangumi 反代后强制走直连，免梯子访问时刻表、片库与封面；留空则走元数据代理分流。
-  final Dio dio = mirror.isNotEmpty
-      ? ref.watch(directHttpDioProvider)
-      : ref.watch(metadataDioProvider);
-  return BangumiClient(
-    dio: dio,
-    baseUrl: mirror.isEmpty ? BangumiClient.defaultApiBaseUrl : mirror,
-    mirrorBaseUrl: mirror,
-  );
-}
+BangumiClient _buildBangumiClient(Ref ref) =>
+    BangumiClient(dio: ref.watch(metadataDioProvider));
 
 final calendarProvider = FutureProvider.autoDispose
     .family<CacheResult<AnimeCalendar>, int>((ref, refresh) {
@@ -1063,22 +1077,8 @@ final bangumiCatalogProvider = FutureProvider.autoDispose
           );
     }, retry: (_, _) => null);
 
-TmdbClient _buildTmdbClient(Ref ref) {
-  final String mirror = ref.watch(
-    playerPrefsProvider.select(
-      (PlayerAndNetworkPrefs p) => p.effectiveTmdbMirrorUrl,
-    ),
-  );
-  // 配置统一元数据中转或自建 TMDB 反代后强制走直连，免梯子直接访问接口与海报；留空则沿用元数据代理分流。
-  final Dio dio = mirror.isNotEmpty
-      ? ref.watch(directHttpDioProvider)
-      : ref.watch(metadataDioProvider);
-  return TmdbClient(
-    dio: dio,
-    baseUrl: mirror.isEmpty ? TmdbClient.defaultApiBaseUrl : mirror,
-    imageBaseUrl: mirror.isEmpty ? TmdbClient.defaultImageBaseUrl : mirror,
-  );
-}
+TmdbClient _buildTmdbClient(Ref ref) =>
+    TmdbClient(dio: ref.watch(metadataDioProvider));
 
 final tmdbProvider = FutureProvider.autoDispose
     .family<TmdbEnrichment?, (String, String)>((ref, item) async {
@@ -1223,15 +1223,16 @@ class DoubanCatalogQuery {
 
 final doubanCatalogProvider = FutureProvider.autoDispose
     .family<CacheResult<DoubanCatalogPage>, DoubanCatalogQuery>((ref, query) {
-      final String mirror = ref.watch(
+      final bool useRelay = ref.watch(
         playerPrefsProvider.select(
-          (PlayerAndNetworkPrefs p) => p.effectiveDoubanMirrorUrl,
+          (PlayerAndNetworkPrefs p) =>
+              p.proxySplitEnabled && p.metadataProxyUrl.trim().isNotEmpty,
         ),
       );
       final DoubanClient client = DoubanClient(
-        dio: ref.watch(directHttpDioProvider),
-        baseUrl: mirror.isEmpty ? DoubanClient.defaultApiBaseUrl : mirror,
-        mirrorBaseUrl: mirror,
+        dio: useRelay
+            ? ref.watch(metadataDioProvider)
+            : ref.watch(directHttpDioProvider),
       );
       final CancelToken token = CancelToken();
       ref.onDispose(token.cancel);

@@ -7,17 +7,15 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:gemineko_app/app/app_state.dart';
 import 'package:gemineko_app/app/theme.dart';
 import 'package:gemineko_app/core/network/bounded_http.dart';
+import 'package:gemineko_app/core/network/dio_factory.dart';
 import 'package:gemineko_app/data/backup/local_backup.dart';
-import 'package:gemineko_app/data/cache/meta_cache_repository.dart';
 import 'package:gemineko_app/data/db/app_database.dart';
 import 'package:gemineko_app/data/sync/webdav_sync.dart';
 import 'package:gemineko_app/features/settings/settings_page.dart';
 import 'package:gemineko_app/main.dart';
 import 'package:gemineko_app/protocols/maccms/maccms_client.dart';
 import 'package:gemineko_app/protocols/maccms/subscription_parser.dart';
-import 'package:gemineko_app/protocols/metadata/bangumi_client.dart';
 import 'package:gemineko_app/protocols/metadata/douban_client.dart';
-import 'package:gemineko_app/protocols/metadata/tmdb_client.dart';
 import 'package:gemineko_app/shared/widgets/backup_file_port.dart';
 import 'package:gemineko_app/shared/widgets/floating_glass_dock.dart';
 import 'package:gemineko_app/shared/widgets/wavy_progress_bar.dart';
@@ -479,52 +477,96 @@ void main() {
       expect(merged.data.prefs.metadataProxyUrl, 'http://127.0.0.1:7890');
     });
 
-    testWidgets('在设置页配置 TMDB 镜像地址后，发现页直连镜像加载 TMDB 影片并跳过失效代理', (
+    testWidgets('设置页仅保留单一统一中转入口，填入地址与密钥测通后透明接管 TMDB 与 Bangumi 发现页', (
       WidgetTester tester,
     ) async {
+      const String token = 'ui-relay-secret';
+      const String gatewayUrl = 'https://relay.example.test';
+      final List<String> proxiedTargets = <String>[];
+      String? testedUrl;
+      String? testedToken;
+
       final AppDatabase db = AppDatabase.memory();
       addTearDown(db.close);
       await LocalSecrets.update(
         db,
         tmdbApiKey: '0123456789abcdef0123456789abcdef',
       );
-      final List<Uri> directUris = <Uri>[];
-      final Dio directDio = mockDio((RequestOptions r) {
-        directUris.add(r.uri);
-        if (r.uri.host == 'tmdb.example.test' &&
-            r.uri.path == '/3/genre/movie/list') {
-          return jsonBody(<String, Object>{
-            'genres': <Map<String, Object>>[
-              <String, Object>{'id': 878, 'name': '科幻'},
-            ],
-          });
+
+      final HttpClientAdapter gatewayTransport = mockDio((RequestOptions r) {
+        if (r.uri.origin == gatewayUrl && r.uri.path == '/proxy') {
+          if (r.headers['X-Relay-Token'] != token) {
+            return ResponseBody.fromString('', 401);
+          }
+          final Uri target = Uri.parse(r.uri.queryParameters['url'] ?? '');
+          proxiedTargets.add('${target.host}${target.path}');
+          if (target.host == 'api.themoviedb.org' &&
+              target.path == '/3/genre/movie/list') {
+            return jsonBody(<String, Object>{
+              'genres': <Map<String, Object>>[
+                <String, Object>{'id': 878, 'name': '科幻'},
+              ],
+            });
+          }
+          if (target.host == 'api.themoviedb.org' &&
+              target.path == '/3/trending/movie/week') {
+            return jsonBody(<String, Object>{
+              'page': 1,
+              'total_pages': 1,
+              'total_results': 1,
+              'results': <Map<String, Object>>[
+                <String, Object>{
+                  'id': 777,
+                  'title': '统一中转科幻大片',
+                  'original_title': 'Unified Relay Movie',
+                  'release_date': '2026-03-01',
+                  'overview': '经由统一中转网关加载',
+                  'vote_average': 9.1,
+                  'poster_path': '/sg.jpg',
+                  'backdrop_path': '/sg_bg.jpg',
+                  'genre_ids': <int>[878],
+                },
+              ],
+            });
+          }
+          if (target.host == 'api.bgm.tv' && target.path == '/calendar') {
+            return jsonBody(<Map<String, Object>>[
+              for (int day = 1; day <= 7; day++)
+                <String, Object>{
+                  'weekday': <String, int>{'id': day},
+                  'items': <Map<String, Object>>[
+                    <String, Object>{
+                      'id': 500 + day,
+                      'name': 'Relay Day $day',
+                      'name_cn': '统一中转新番$day',
+                      'air_date': '2026-04-0$day',
+                      'images': const <String, String>{},
+                    },
+                  ],
+                },
+            ]);
+          }
+          if (target.host == 'api.bgm.tv' &&
+              target.path == '/v0/search/subjects') {
+            return jsonBody(<String, Object>{
+              'total': 1,
+              'limit': 20,
+              'offset': 0,
+              'data': <Map<String, Object>>[
+                <String, Object>{
+                  'id': 601,
+                  'name': 'Unified Relay Anime',
+                  'name_cn': '统一中转番剧库作品',
+                  'date': '2026-01-01',
+                  'score': 8.8,
+                  'images': const <String, String>{},
+                },
+              ],
+            });
+          }
         }
-        if (r.uri.host == 'tmdb.example.test' &&
-            r.uri.path == '/3/trending/movie/week') {
-          return jsonBody(<String, Object>{
-            'page': 1,
-            'total_pages': 1,
-            'total_results': 1,
-            'results': <Map<String, Object>>[
-              <String, Object>{
-                'id': 777,
-                'title': '星门镜像直连大片',
-                'original_title': 'Stargate Mirror',
-                'release_date': '2026-03-01',
-                'overview': '通过自建镜像直连加载',
-                'vote_average': 9.1,
-                'poster_path': '/sg.jpg',
-                'backdrop_path': '/sg_bg.jpg',
-                'genre_ids': <int>[878],
-              },
-            ],
-          });
-        }
-        return ResponseBody.fromString('', 404);
-      });
-      final Dio brokenProxyDio = mockDio(
-        (_) => ResponseBody.fromString('', 503),
-      );
+        return ResponseBody.fromString('', 503);
+      }).httpClientAdapter;
 
       tester.view.physicalSize = const Size(1280, 800);
       tester.view.devicePixelRatio = 1.0;
@@ -534,8 +576,33 @@ void main() {
         ProviderScope(
           overrides: [
             appDatabaseProvider.overrideWithValue(db),
-            directHttpDioProvider.overrideWithValue(directDio),
-            metadataDioProvider.overrideWithValue(brokenProxyDio),
+            directHttpDioProvider.overrideWithValue(
+              mockDio((_) => ResponseBody.fromString('', 503)),
+            ),
+            relayConnectionTesterProvider.overrideWithValue(
+              ({required String relayUrl, String relayToken = ''}) async {
+                testedUrl = DioFactory.parseRelayUrl(relayUrl).normalizedUrl;
+                testedToken = relayToken;
+                return '中转网关连接正常（18 ms）';
+              },
+            ),
+            metadataDioProvider.overrideWith((ref) {
+              final prefs = ref.watch(playerPrefsProvider);
+              final secretToken =
+                  ref.watch(secretsProvider).value?.relayToken ?? '';
+              final parsed = DioFactory.parseRelayUrl(
+                prefs.proxySplitEnabled ? prefs.metadataProxyUrl : '',
+              );
+              final dio = Dio();
+              dio.httpClientAdapter = parsed.isGateway
+                  ? RelayHttpClientAdapter(
+                      gatewayBaseUrl: parsed.normalizedUrl,
+                      relayToken: secretToken,
+                      inner: gatewayTransport,
+                    )
+                  : gatewayTransport;
+              return dio;
+            }),
             macCmsClientProvider.overrideWithValue(
               MacCmsClient(
                 dio: mockDio((_) => jsonBody({'code': 1, 'list': []})),
@@ -547,15 +614,20 @@ void main() {
       );
       await tester.pumpAndSettle();
 
-      // 未配镜像时走 metadataDioProvider 返回 503。
+      // 未配中转时 TMDB 直连失败返回 503
       expect(find.textContaining('HTTP 503'), findsOneWidget);
 
-      // 进入设置页配置自建 TMDB 镜像地址（含大写与尾斜杠验证规范化）。
+      // 进入设置页：确认不再存在散落的单独中转配置项
       await tester.tap(find.text('设置').last);
       await tester.pumpAndSettle();
-      final Finder mirrorTile = find.text('TMDB 镜像反代地址（可选）');
+      expect(find.text('TMDB 镜像反代地址（可选）'), findsNothing);
+      expect(find.text('Bangumi 镜像反代地址（可选）'), findsNothing);
+      expect(find.text('更新镜像反代地址（可选）'), findsNothing);
+      expect(find.text('统一元数据中转服务器（可选）'), findsNothing);
+
+      final Finder relayTile = find.text('统一中转 / 代理地址');
       await tester.scrollUntilVisible(
-        mirrorTile,
+        relayTile,
         240,
         scrollable: find
             .descendant(
@@ -565,197 +637,43 @@ void main() {
             .first,
       );
       await tester.pumpAndSettle();
-      await tester.tap(mirrorTile);
+      await tester.tap(relayTile);
       await tester.pumpAndSettle();
 
       await tester.enterText(
         find.byType(TextFormField),
-        'https://TMDB.Example.TEST/',
+        'https://RELAY.Example.Test/',
       );
+      await tester.enterText(find.byType(TextField).last, token);
+      await tester.tap(find.text('测试连接'));
+      await tester.pumpAndSettle();
+      expect(testedUrl, gatewayUrl);
+      expect(testedToken, token);
+      expect(find.text('中转网关连接正常（18 ms）'), findsOneWidget);
+
       await tester.tap(find.text('保存'));
       await tester.pumpAndSettle();
       await tester.runAsync(db.flush);
+      await tester.pumpAndSettle();
 
-      final ProviderContainer container = ProviderScope.containerOf(
-        tester.element(find.byType(GemiNekoApp)),
-      );
-      expect(
-        container.read(playerPrefsProvider).tmdbMirrorUrl,
-        'https://tmdb.example.test',
-      );
-      expect(
-        find.text('https://tmdb.example.test · 接口与海报直连免梯子'),
-        findsOneWidget,
-      );
+      expect(find.text('$gatewayUrl · 统一中转网关（已配密钥）'), findsOneWidget);
 
-      // 切回发现页，TMDB 自动改走 directHttpDioProvider 请求镜像域名并加载成功。
+      // 切回发现页：TMDB 影片与 Bangumi 番剧全部透明走这一个中转网关加载成功
       await tester.tap(find.text('发现').last);
       await tester.pumpAndSettle();
+      expect(find.text('统一中转科幻大片'), findsOneWidget);
 
-      expect(find.text('星门镜像直连大片'), findsOneWidget);
-      expect(
-        directUris.any(
-          (Uri u) =>
-              u.host == 'tmdb.example.test' &&
-              u.path == '/3/trending/movie/week',
-        ),
-        isTrue,
-      );
-
-      // 验证海报 URL 已实时指向镜像地址（不走官方 image.tmdb.org）。
-      final CacheResult<TmdbCatalogPage> cached = await container.read(
-        tmdbCatalogProvider(const TmdbCatalogQuery(type: 'movie')).future,
-      );
-      expect(
-        cached.data.items.single.posterUrl,
-        'https://tmdb.example.test/t/p/w500/sg.jpg',
-      );
-    });
-
-    testWidgets('在设置页配置 Bangumi 镜像地址后，番剧发现页直连镜像加载时刻表与番剧片库并跳过失效代理', (
-      WidgetTester tester,
-    ) async {
-      final AppDatabase db = AppDatabase.memory();
-      addTearDown(db.close);
-      final List<Uri> directUris = <Uri>[];
-      final Dio directDio = mockDio((RequestOptions r) {
-        directUris.add(r.uri);
-        if (r.uri.host == 'bgm.example.test' && r.uri.path == '/calendar') {
-          return jsonBody(<Map<String, Object>>[
-            for (int day = 1; day <= 7; day++)
-              <String, Object>{
-                'weekday': <String, int>{'id': day},
-                'items': <Map<String, Object>>[
-                  <String, Object>{
-                    'id': 500 + day,
-                    'name': 'Mirror Day $day',
-                    'name_cn': '直连镜像新番$day',
-                    'air_date': '2026-04-0$day',
-                    'images': <String, String>{
-                      'large':
-                          'http://lain.bgm.tv/pic/cover/l/01/02/50$day.jpg',
-                    },
-                  },
-                ],
-              },
-          ]);
-        }
-        if (r.uri.host == 'bgm.example.test' &&
-            r.uri.path == '/v0/search/subjects') {
-          return jsonBody(<String, Object>{
-            'total': 1,
-            'limit': 20,
-            'offset': 0,
-            'data': <Map<String, Object>>[
-              <String, Object>{
-                'id': 601,
-                'name': 'Mirror Anime Catalog',
-                'name_cn': '直连镜像番剧库作品',
-                'date': '2026-01-01',
-                'score': 8.8,
-                'images': <String, String>{
-                  'medium':
-                      'https://lain.bgm.tv/r/800/pic/cover/l/03/04/601.jpg',
-                },
-              },
-            ],
-          });
-        }
-        if (r.uri.path == '/j/search_subjects') {
-          return jsonBody(<String, Object>{'subjects': const <Object>[]});
-        }
-        return ResponseBody.fromString('', 404);
-      });
-      final Dio brokenProxyDio = mockDio(
-        (_) => ResponseBody.fromString('', 503),
-      );
-
-      tester.view.physicalSize = const Size(1280, 800);
-      tester.view.devicePixelRatio = 1.0;
-      addTearDown(tester.view.reset);
-
-      await tester.pumpWidget(
-        ProviderScope(
-          overrides: [
-            appDatabaseProvider.overrideWithValue(db),
-            directHttpDioProvider.overrideWithValue(directDio),
-            metadataDioProvider.overrideWithValue(brokenProxyDio),
-            macCmsClientProvider.overrideWithValue(
-              MacCmsClient(
-                dio: mockDio((_) => jsonBody({'code': 1, 'list': []})),
-              ),
-            ),
-          ],
-          child: const GemiNekoApp(),
-        ),
-      );
-      await tester.pumpAndSettle();
-
-      // 进入设置页配置 Bangumi 镜像地址。
-      await tester.tap(find.text('设置').last);
-      await tester.pumpAndSettle();
-      final Finder bgmMirrorTile = find.text('Bangumi 镜像反代地址（可选）');
-      await tester.scrollUntilVisible(
-        bgmMirrorTile,
-        240,
-        scrollable: find
-            .descendant(
-              of: find.byType(SettingsPage),
-              matching: find.byType(Scrollable),
-            )
-            .first,
-      );
-      await tester.pumpAndSettle();
-      await tester.tap(bgmMirrorTile);
-      await tester.pumpAndSettle();
-
-      await tester.enterText(
-        find.byType(TextFormField),
-        'https://BGM.Example.TEST/',
-      );
-      await tester.tap(find.text('保存'));
-      await tester.pumpAndSettle();
-      await tester.runAsync(db.flush);
-
-      final ProviderContainer container = ProviderScope.containerOf(
-        tester.element(find.byType(GemiNekoApp)),
-      );
-      expect(
-        container.read(playerPrefsProvider).bangumiMirrorUrl,
-        'https://bgm.example.test',
-      );
-      expect(
-        find.text('https://bgm.example.test · 时刻表、片库与封面直连免梯子'),
-        findsOneWidget,
-      );
-
-      // 切回发现页 → 番剧，直接经由 directHttpDioProvider 访问镜像加载时刻表与番剧片库。
-      await tester.tap(find.text('发现').last);
-      await tester.pumpAndSettle();
       await tester.tap(find.text('番剧').first);
       await tester.pumpAndSettle();
+      expect(find.text('统一中转番剧库作品'), findsOneWidget);
 
-      expect(find.text('直连镜像番剧库作品'), findsOneWidget);
       expect(
-        directUris.any(
-          (Uri u) => u.host == 'bgm.example.test' && u.path == '/calendar',
-        ),
-        isTrue,
-      );
-      expect(
-        directUris.any(
-          (Uri u) =>
-              u.host == 'bgm.example.test' && u.path == '/v0/search/subjects',
-        ),
-        isTrue,
-      );
-
-      final CacheResult<BangumiCatalogPage> cat = await container.read(
-        bangumiCatalogProvider(const BangumiCatalogQuery()).future,
-      );
-      expect(
-        cat.data.items.single.posterUrl,
-        'https://bgm.example.test/r/800/pic/cover/l/03/04/601.jpg',
+        proxiedTargets,
+        containsAll(<String>[
+          'api.themoviedb.org/3/trending/movie/week',
+          'api.bgm.tv/calendar',
+          'api.bgm.tv/v0/search/subjects',
+        ]),
       );
     });
   });

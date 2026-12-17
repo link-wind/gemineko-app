@@ -1305,27 +1305,12 @@ void main() {
     await tester.pumpAndSettle();
 
     await tester.scrollUntilVisible(
-      find.text('TMDB 镜像反代地址（可选）'),
-      120,
+      find.text('统一中转 / 代理地址'),
+      -120,
       scrollable: listScroll,
     );
     await tester.pumpAndSettle();
-    await tap(tester, find.text('TMDB 镜像反代地址（可选）'));
-    tester.view.viewInsets = const FakeViewPadding(bottom: 260);
-    await tester.pumpAndSettle();
-    expect(tester.takeException(), isNull);
-    await tester.ensureVisible(find.text('取消'));
-    await tap(tester, find.text('取消'));
-    tester.view.viewInsets = FakeViewPadding.zero;
-    await tester.pumpAndSettle();
-
-    await tester.scrollUntilVisible(
-      find.text('Bangumi 镜像反代地址（可选）'),
-      120,
-      scrollable: listScroll,
-    );
-    await tester.pumpAndSettle();
-    await tap(tester, find.text('Bangumi 镜像反代地址（可选）'));
+    await tap(tester, find.text('统一中转 / 代理地址'));
     tester.view.viewInsets = const FakeViewPadding(bottom: 260);
     await tester.pumpAndSettle();
     expect(tester.takeException(), isNull);
@@ -2256,17 +2241,17 @@ void main() {
     await tap(tester, find.text('星河'));
     expect(find.byTooltip('HLS · 去广告'), findsOneWidget);
   });
-  testWidgets('代理地址拒绝无效输入，合法值在本地设置中可恢复', (tester) async {
+  testWidgets('统一中转/代理地址拒绝无效输入，支持 Clash 代理与 HTTPS 网关及本地密钥隔离', (tester) async {
     await launch(tester);
     await tap(tester, find.text('设置'));
     await tester.drag(find.byType(ListView).first, const Offset(0, -820));
     await tester.pumpAndSettle();
-    await tester.ensureVisible(find.text('元数据代理地址'));
+    await tester.ensureVisible(find.text('统一中转 / 代理地址'));
     await tester.pumpAndSettle();
-    await tap(tester, find.text('元数据代理地址'));
+    await tap(tester, find.text('统一中转 / 代理地址'));
     await tester.enterText(find.byType(TextFormField), 'invalid');
     await tap(tester, find.text('保存'));
-    expect(find.textContaining('有效端口'), findsOneWidget);
+    expect(find.textContaining('请输入有效的 HTTPS 中转地址'), findsOneWidget);
     await tester.enterText(
       find.byType(TextFormField),
       'http://proxy.example.test:7890',
@@ -2276,10 +2261,26 @@ void main() {
       tester.element(find.byType(GemiNekoApp)),
       listen: false,
     );
-    final snapshot = await LocalBackup.read(
-      container.read(appDatabaseProvider),
-    );
+    final db = container.read(appDatabaseProvider);
+    final snapshot = await LocalBackup.read(db);
     expect(snapshot.prefs.metadataProxyUrl, 'http://proxy.example.test:7890');
+
+    // 切换为统一 HTTPS 中转网关 + 密钥，密钥仅存 LocalSecrets 不随 JSON 备份泄露
+    await tap(tester, find.text('统一中转 / 代理地址'));
+    await tester.enterText(
+      find.byType(TextFormField),
+      'https://Relay.Example.Test/',
+    );
+    await tester.enterText(find.byType(TextField).last, 'secret-relay-token');
+    await tap(tester, find.text('保存'));
+    await tester.runAsync(db.flush);
+    final updated = await LocalBackup.read(db);
+    expect(updated.prefs.metadataProxyUrl, 'https://relay.example.test');
+    expect((await LocalSecrets.read(db)).relayToken, 'secret-relay-token');
+    expect(
+      LocalBackupCodec.exportJson(updated).contains('secret-relay-token'),
+      isFalse,
+    );
   });
 
   testWidgets('设置降低透明度、全量并发测活进度和持久化失败原因', (tester) async {

@@ -242,9 +242,16 @@ class LocalBackup {
         final PlayerAndNetworkPrefs prevPrefs = LocalBackupCodec._player(
           jsonDecode(previousSettings['player']!),
         );
+        final bool importHasRemoteRelay = DioFactory.isSyncableRelayUrl(
+          prefs.metadataProxyUrl,
+        );
         restoredPrefs = prefs.copyWith(
-          metadataProxyUrl: prevPrefs.metadataProxyUrl,
-          proxySplitEnabled: prevPrefs.proxySplitEnabled,
+          metadataProxyUrl: importHasRemoteRelay
+              ? prefs.metadataProxyUrl
+              : prevPrefs.metadataProxyUrl,
+          proxySplitEnabled: importHasRemoteRelay
+              ? prefs.proxySplitEnabled
+              : prevPrefs.proxySplitEnabled,
         );
       } catch (_) {}
     }
@@ -456,7 +463,13 @@ abstract final class LocalBackupCodec {
   }
 
   static PlayerAndNetworkPrefs _player(_Json m) {
-    DioFactory.proxyDirective(m['metadataProxyUrl']);
+    final Object? rawProxy = m['metadataProxyUrl'];
+    if (rawProxy != null && rawProxy is! String) {
+      throw const FormatException('统一中转/代理地址类型错误');
+    }
+    final ParsedNetworkRelay parsedProxy = DioFactory.parseRelayUrl(
+      rawProxy as String?,
+    );
     final Object? rawRelay = m['metadataRelayUrl'];
     final String metadataRelayUrl;
     if (rawRelay == null) {
@@ -466,6 +479,9 @@ abstract final class LocalBackupCodec {
     } else {
       throw const FormatException('统一元数据中转地址类型错误');
     }
+    final String unifiedProxyUrl = parsedProxy.normalizedUrl.isNotEmpty
+        ? parsedProxy.normalizedUrl
+        : metadataRelayUrl;
     final Object? rawMirror = m['tmdbMirrorUrl'];
     final String tmdbMirrorUrl;
     if (rawMirror == null) {
@@ -506,7 +522,7 @@ abstract final class LocalBackupCodec {
       desktopTheaterMode: rawTheater == true,
       hlsAdCleanEnabled: m['hlsAdCleanEnabled'],
       proxySplitEnabled: m['proxySplitEnabled'],
-      metadataProxyUrl: m['metadataProxyUrl'],
+      metadataProxyUrl: unifiedProxyUrl,
       metadataRelayUrl: metadataRelayUrl,
       tmdbMirrorUrl: tmdbMirrorUrl,
       autoCheckUpdates: m['autoCheckUpdates'] as bool? ?? true,

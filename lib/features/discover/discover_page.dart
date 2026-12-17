@@ -476,12 +476,12 @@ class _AnimeDiscoverViewState extends ConsumerState<_AnimeDiscoverView> {
 
   @override
   Widget build(BuildContext context) {
-    ref.listen<String>(
+    ref.listen<(bool, String)>(
       playerPrefsProvider.select(
-        (PlayerAndNetworkPrefs p) => p.effectiveBangumiMirrorUrl,
+        (PlayerAndNetworkPrefs p) => (p.proxySplitEnabled, p.metadataProxyUrl),
       ),
-      (String? previousMirror, String nextMirror) {
-        if (previousMirror != null && previousMirror != nextMirror) {
+      ((bool, String)? previous, (bool, String) next) {
+        if (previous != null && previous != next) {
           setState(_resetCatalog);
         }
       },
@@ -807,12 +807,12 @@ class _TmdbCatalogState extends ConsumerState<_TmdbCatalog> {
 
   @override
   Widget build(BuildContext context) {
-    ref.listen<String>(
+    ref.listen<(bool, String)>(
       playerPrefsProvider.select(
-        (PlayerAndNetworkPrefs p) => p.effectiveTmdbMirrorUrl,
+        (PlayerAndNetworkPrefs p) => (p.proxySplitEnabled, p.metadataProxyUrl),
       ),
-      (String? previousMirror, String nextMirror) {
-        if (previousMirror != null && previousMirror != nextMirror) {
+      ((bool, String)? previous, (bool, String) next) {
+        if (previous != null && previous != next) {
           setState(reset);
         }
       },
@@ -1227,17 +1227,21 @@ class _DoubanCatalogState extends ConsumerState<_DoubanCatalog> {
 
   @override
   Widget build(BuildContext context) {
-    final String doubanMirror = ref.watch(
+    final ({bool enabled, String url}) relayState = ref.watch(
       playerPrefsProvider.select(
-        (PlayerAndNetworkPrefs p) => p.effectiveDoubanMirrorUrl,
+        (PlayerAndNetworkPrefs p) => (
+          enabled: p.proxySplitEnabled,
+          url: p.metadataProxyUrl.trim(),
+        ),
       ),
     );
-    ref.listen<String>(
+    final bool useDoubanRelay = relayState.enabled && relayState.url.isNotEmpty;
+    ref.listen<(bool, String)>(
       playerPrefsProvider.select(
-        (PlayerAndNetworkPrefs p) => p.effectiveDoubanMirrorUrl,
+        (PlayerAndNetworkPrefs p) => (p.proxySplitEnabled, p.metadataProxyUrl),
       ),
-      (String? previousMirror, String nextMirror) {
-        if (previousMirror != null && previousMirror != nextMirror) {
+      ((bool, String)? previous, (bool, String) next) {
+        if (previous != null && previous != next) {
           setState(_reset);
         }
       },
@@ -1415,10 +1419,12 @@ class _DoubanCatalogState extends ConsumerState<_DoubanCatalog> {
                   return MediaPosterCard(
                     title: item.title,
                     coverUrl: item.coverUrl,
-                    dio: ref.watch(directHttpDioProvider),
-                    proxyKey: doubanMirror.isEmpty
-                        ? 'douban-direct'
-                        : 'douban-relay-$doubanMirror',
+                    dio: useDoubanRelay
+                        ? ref.watch(metadataDioProvider)
+                        : ref.watch(directHttpDioProvider),
+                    proxyKey: useDoubanRelay
+                        ? 'douban-relay-${relayState.url}'
+                        : 'douban-direct',
                     headers: DoubanClient.imageHeaders,
                     subtitle: item.episodesInfo.isNotEmpty
                         ? item.episodesInfo

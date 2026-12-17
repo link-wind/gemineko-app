@@ -51,7 +51,11 @@ class AppUpdateController extends Notifier<AppUpdateState> {
 
   @override
   AppUpdateState build() {
-    ref.watch(playerPrefsProvider.select((p) => p.updateMirrorBaseUrl));
+    ref.watch(
+      playerPrefsProvider.select(
+        (p) => (p.proxySplitEnabled, p.metadataProxyUrl),
+      ),
+    );
     ref.onDispose(() {
       _token?.cancel();
       _ready = null;
@@ -59,10 +63,7 @@ class AppUpdateController extends Notifier<AppUpdateState> {
     return const AppUpdateState(AppUpdatePhase.idle);
   }
 
-  AppUpdater _client() => AppUpdater(
-    ref.read(metadataDioProvider),
-    mirrorBaseUrl: ref.read(playerPrefsProvider).updateMirrorBaseUrl,
-  );
+  AppUpdater _client() => AppUpdater(ref.read(metadataDioProvider));
 
   Future<void> check({bool silent = false}) async {
     if (state.busy || (silent && state.phase != AppUpdatePhase.idle)) return;

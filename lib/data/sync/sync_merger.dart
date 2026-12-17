@@ -1,6 +1,7 @@
 import 'dart:convert';
 import 'dart:math';
 
+import '../../core/network/dio_factory.dart';
 import '../../protocols/maccms/subscription_parser.dart';
 import '../../protocols/repository/rule_repository.dart';
 import '../backup/local_backup.dart';
@@ -65,10 +66,15 @@ class SyncSnapshot {
     }
   }
 
+  static String _syncableProxyUrl(String url) =>
+      DioFactory.isSyncableRelayUrl(url) ? url : '';
+
   String encode() => jsonEncode({
     ...LocalBackupCodec.toMap(data),
     'player': LocalBackupCodec.playerJson(
-      data.prefs.copyWith(metadataProxyUrl: ''),
+      data.prefs.copyWith(
+        metadataProxyUrl: _syncableProxyUrl(data.prefs.metadataProxyUrl),
+      ),
     ),
     'themeUpdatedAt': themeUpdatedAt,
     'playerUpdatedAt': playerUpdatedAt,
@@ -441,22 +447,36 @@ abstract final class SyncMerger {
         )
         ? b.theme
         : a.theme;
-    final prefs =
-        wins(
-          remote.playerUpdatedAt,
-          local.playerUpdatedAt,
-          LocalBackupCodec.playerJson(b.prefs.copyWith(metadataProxyUrl: '')),
-          LocalBackupCodec.playerJson(a.prefs.copyWith(metadataProxyUrl: '')),
-        )
-        ? b.prefs
-        : a.prefs;
+    final bool remotePlayerWins = wins(
+      remote.playerUpdatedAt,
+      local.playerUpdatedAt,
+      LocalBackupCodec.playerJson(
+        b.prefs.copyWith(
+          metadataProxyUrl: SyncSnapshot._syncableProxyUrl(
+            b.prefs.metadataProxyUrl,
+          ),
+        ),
+      ),
+      LocalBackupCodec.playerJson(
+        a.prefs.copyWith(
+          metadataProxyUrl: SyncSnapshot._syncableProxyUrl(
+            a.prefs.metadataProxyUrl,
+          ),
+        ),
+      ),
+    );
+    final prefs = remotePlayerWins ? b.prefs : a.prefs;
+    final String mergedProxyUrl =
+        DioFactory.isSyncableRelayUrl(prefs.metadataProxyUrl)
+        ? prefs.metadataProxyUrl
+        : a.prefs.metadataProxyUrl;
 
     return SyncSnapshot(
       LocalBackup(
         theme: preserveLocalSurfaceMode
             ? theme.copyWith(surfaceMode: a.theme.surfaceMode)
             : theme,
-        prefs: prefs.copyWith(metadataProxyUrl: a.prefs.metadataProxyUrl),
+        prefs: prefs.copyWith(metadataProxyUrl: mergedProxyUrl),
         sources: sorted,
         favorites: favorites,
         history: history,

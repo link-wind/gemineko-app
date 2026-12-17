@@ -251,25 +251,7 @@ void main() {
     expect(find.text('当前版本 v$kAppVersion'), findsOneWidget);
     await tap(tester, '启动时静默检查更新');
     expect(container.read(playerPrefsProvider).autoCheckUpdates, isFalse);
-    await tap(tester, '更新镜像反代地址（可选）');
-    await tester.enterText(
-      find.byType(TextFormField),
-      'https://bad@mirror.example',
-    );
-    await tap(tester, '保存');
-    expect(find.textContaining('请输入有效的 HTTP'), findsOneWidget);
-    await tester.enterText(
-      find.byType(TextFormField),
-      'https://mirror.example/',
-    );
-    await tap(tester, '保存');
-    expect(
-      container.read(playerPrefsProvider).updateMirrorBaseUrl,
-      'https://mirror.example',
-    );
-    await tap(tester, '更新镜像反代地址（可选）');
-    await tap(tester, '恢复默认');
-    expect(container.read(playerPrefsProvider).updateMirrorBaseUrl, isEmpty);
+    expect(find.text('更新镜像反代地址（可选）'), findsNothing);
     await tap(tester, '检查更新');
     expect(find.textContaining('503'), findsOneWidget);
     await tap(tester, '重试');

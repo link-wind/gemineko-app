@@ -7,6 +7,7 @@ import 'update_panel.dart';
 import '../player/player_effects_sheet.dart';
 import '../../core/manga_reading_mode.dart';
 import '../../core/network/bounded_http.dart';
+import '../../core/network/dio_factory.dart';
 import '../../data/sync/webdav_sync.dart';
 import '../../protocols/metadata/tmdb_client.dart';
 import '../../protocols/repository/rule_repository.dart';
@@ -225,27 +226,12 @@ class SettingsPage extends ConsumerWidget {
           ),
           GemiSwitchTile(
             icon: FLucideIcons.split,
-            title: '元数据 / 视频流代理分流',
-            subtitle: '仅应用更新、元数据、勾选代理的漫画源与规则仓库使用下方代理，代理失效自动直连重试，视频流始终直连。',
+            title: '智能中转分流',
+            subtitle: 'TMDB / Bangumi / 豆瓣、需代理片源与应用更新走下方统一中转，国内影视与视频流始终直连。',
             value: prefs.proxySplitEnabled,
             onChanged: ref.read(playerPrefsProvider.notifier).toggleProxySplit,
           ),
-          GemiSettingsTile(
-            icon: FLucideIcons.globe,
-            title: '元数据代理地址',
-            subtitle: prefs.metadataProxyUrl.isEmpty
-                ? '留空直连'
-                : prefs.metadataProxyUrl,
-            trailing: Icon(
-              FLucideIcons.pencil,
-              size: 15,
-              color: context.gemiColors.mutedText,
-            ),
-            onTap: () => showDialog<void>(
-              context: context,
-              builder: (_) => _ProxyDialog(prefs.metadataProxyUrl),
-            ),
-          ),
+          const _UnifiedRelayTile(),
         ],
       ),
     ];
@@ -272,15 +258,8 @@ class SettingsPage extends ConsumerWidget {
       ),
       GemiSectionHeader('元数据增强'),
       GemiSectionCard(
-        showDividers: true,
-        dividerIndent: 40,
         padding: EdgeInsets.symmetric(horizontal: 16, vertical: 4),
-        children: [
-          _TmdbTile(),
-          _MetadataRelayTile(),
-          _TmdbMirrorTile(),
-          _BangumiMirrorTile(),
-        ],
+        children: [_TmdbTile()],
       ),
       GemiSectionHeader('数据备份与同步'),
       GemiSectionCard(
@@ -1221,48 +1200,235 @@ class _AllSourcesSheetState extends ConsumerState<_AllSourcesSheet> {
   }
 }
 
-class _ProxyDialog extends ConsumerStatefulWidget {
-  const _ProxyDialog(this.initial);
-  final String initial;
+class _UnifiedRelayTile extends ConsumerWidget {
+  const _UnifiedRelayTile();
+
   @override
-  ConsumerState<_ProxyDialog> createState() => _ProxyDialogState();
+  Widget build(BuildContext context, WidgetRef ref) {
+    final String url = ref.watch(
+      playerPrefsProvider.select(
+        (PlayerAndNetworkPrefs p) => p.metadataProxyUrl,
+      ),
+    );
+    final bool hasToken = ref.watch(
+      secretsProvider.select((s) => (s.value?.relayToken ?? '').isNotEmpty),
+    );
+    String subtitle;
+    if (url.isEmpty) {
+      subtitle = '留空直连（填 https:// 自建中转网关，或填本地 Clash 地址）';
+    } else {
+      try {
+        final ParsedNetworkRelay parsed = DioFactory.parseRelayUrl(url);
+        subtitle = switch (parsed.mode) {
+          NetworkRelayMode.httpsGateway =>
+            '$url · 统一中转网关${hasToken ? '（已配密钥）' : ''}',
+          NetworkRelayMode.httpProxy => '$url · 标准 HTTP 代理（Clash 兼容）',
+          NetworkRelayMode.direct => '留空直连',
+        };
+      } on FormatException {
+        subtitle = url;
+      }
+    }
+    return GemiSettingsTile(
+      icon: FLucideIcons.server,
+      title: '统一中转 / 代理地址',
+      subtitle: subtitle,
+      trailing: Icon(
+        FLucideIcons.pencil,
+        size: 15,
+        color: context.gemiColors.mutedText,
+      ),
+      onTap: () => showDialog<void>(
+        context: context,
+        builder: (_) => _UnifiedRelayDialog(
+          initialUrl: url,
+          hasExistingToken: hasToken,
+        ),
+      ),
+    );
+  }
 }
 
-class _ProxyDialogState extends ConsumerState<_ProxyDialog> {
-  late String value = widget.initial;
-  String? error;
+class _UnifiedRelayDialog extends ConsumerStatefulWidget {
+  const _UnifiedRelayDialog({
+    required this.initialUrl,
+    required this.hasExistingToken,
+  });
+
+  final String initialUrl;
+  final bool hasExistingToken;
+
   @override
-  Widget build(BuildContext context) => AlertDialog(
-    scrollable: true,
-    title: const Text('元数据代理地址'),
-    content: TextFormField(
-      initialValue: value,
-      onChanged: (v) => value = v,
-      decoration: InputDecoration(
-        hintText: 'http://127.0.0.1:7890',
-        helperText: '留空直连',
-        errorText: error,
-        errorMaxLines: 3,
+  ConsumerState<_UnifiedRelayDialog> createState() =>
+      _UnifiedRelayDialogState();
+}
+
+class _UnifiedRelayDialogState extends ConsumerState<_UnifiedRelayDialog> {
+  late String _url = widget.initialUrl;
+  String _tokenInput = '';
+  bool _testing = false;
+  bool _saving = false;
+  String? _error;
+  String? _probeSuccess;
+
+  Future<void> _testConnection() async {
+    setState(() {
+      _error = null;
+      _probeSuccess = null;
+      _testing = true;
+    });
+    try {
+      final String existingToken =
+          ref.read(secretsProvider).value?.relayToken ?? '';
+      final String effectiveToken = _tokenInput.trim().isNotEmpty
+          ? _tokenInput.trim()
+          : existingToken;
+      final String result = await ref.read(relayConnectionTesterProvider)(
+        relayUrl: _url,
+        relayToken: effectiveToken,
+      );
+      if (!mounted) return;
+      setState(() => _probeSuccess = result);
+    } on FormatException catch (e) {
+      if (!mounted) return;
+      setState(() => _error = e.message);
+    } catch (e) {
+      if (!mounted) return;
+      setState(() => _error = '连接测试失败：$e');
+    } finally {
+      if (mounted) setState(() => _testing = false);
+    }
+  }
+
+  Future<void> _save({bool clearAll = false}) async {
+    if (_saving) return;
+    setState(() {
+      _error = null;
+      _probeSuccess = null;
+    });
+    final String nextUrl = clearAll ? '' : _url;
+    final String nextTokenInput = clearAll ? '' : _tokenInput;
+    try {
+      DioFactory.parseRelayUrl(nextUrl);
+      final String cleanToken = DioFactory.normalizeRelayToken(nextTokenInput);
+      setState(() => _saving = true);
+      final bool shouldUpdateToken = clearAll || cleanToken.isNotEmpty;
+      if (shouldUpdateToken) {
+        final db = ref.read(appDatabaseProvider);
+        await db.enqueue(() => LocalSecrets.update(db, relayToken: cleanToken));
+        if (mounted) ref.invalidate(secretsProvider);
+      }
+      if (!mounted) return;
+      ref.read(playerPrefsProvider.notifier).setMetadataProxyUrl(nextUrl);
+      Navigator.pop(context);
+    } on FormatException catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _saving = false;
+        _error = e.message;
+      });
+    } catch (_) {
+      if (!mounted) return;
+      setState(() {
+        _saving = false;
+        _error = '保存中转配置失败，请重试';
+      });
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final bool busy = _testing || _saving;
+    return AlertDialog(
+      scrollable: true,
+      title: const Text('统一中转 / 代理地址'),
+      content: SizedBox(
+        width: 400,
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            TextFormField(
+              initialValue: _url,
+              autocorrect: false,
+              enableSuggestions: false,
+              keyboardType: TextInputType.url,
+              enabled: !busy,
+              onChanged: (String v) {
+                _url = v;
+                if (_error != null || _probeSuccess != null) {
+                  setState(() {
+                    _error = null;
+                    _probeSuccess = null;
+                  });
+                }
+              },
+              decoration: InputDecoration(
+                labelText: '中转网关或代理地址',
+                hintText: 'https://relay.example.com 或 http://127.0.0.1:7890',
+                helperText: '填 https:// 走自建统一中转网关；填 http://host:port 兼容本机 Clash；留空直连',
+                helperMaxLines: 3,
+                errorText: _error,
+                errorMaxLines: 3,
+              ),
+            ),
+            const SizedBox(height: 12),
+            TextField(
+              obscureText: true,
+              autocorrect: false,
+              enableSuggestions: false,
+              enabled: !busy,
+              onChanged: (String v) {
+                _tokenInput = v;
+                if (_error != null || _probeSuccess != null) {
+                  setState(() {
+                    _error = null;
+                    _probeSuccess = null;
+                  });
+                }
+              },
+              decoration: InputDecoration(
+                labelText: '中转访问密钥（可选）',
+                helperText: widget.hasExistingToken
+                    ? '已保存在本机，留空保持不变；点「清空」可移除'
+                    : '仅自建中转网关需要，仅存本机不随明文备份导出',
+                helperMaxLines: 2,
+              ),
+            ),
+            if (_probeSuccess != null) ...[
+              const SizedBox(height: 10),
+              Text(
+                _probeSuccess!,
+                style: TextStyle(
+                  fontSize: 13,
+                  color: Theme.of(context).colorScheme.primary,
+                ),
+              ),
+            ],
+          ],
+        ),
       ),
-    ),
-    actions: [
-      TextButton(
-        onPressed: () => Navigator.pop(context),
-        child: const Text('取消'),
-      ),
-      FilledButton(
-        onPressed: () {
-          try {
-            ref.read(playerPrefsProvider.notifier).setMetadataProxyUrl(value);
-            Navigator.pop(context);
-          } on FormatException catch (e) {
-            setState(() => error = e.message);
-          }
-        },
-        child: const Text('保存'),
-      ),
-    ],
-  );
+      actions: [
+        TextButton(
+          onPressed: busy ? null : _testConnection,
+          child: Text(_testing ? '测试中…' : '测试连接'),
+        ),
+        if (widget.initialUrl.isNotEmpty || widget.hasExistingToken)
+          TextButton(
+            onPressed: busy ? null : () => _save(clearAll: true),
+            child: const Text('清空'),
+          ),
+        TextButton(
+          onPressed: busy ? null : () => Navigator.pop(context),
+          child: const Text('取消'),
+        ),
+        FilledButton(
+          onPressed: busy ? null : () => _save(),
+          child: const Text('保存'),
+        ),
+      ],
+    );
+  }
 }
 
 class _TmdbTile extends ConsumerWidget {
@@ -1356,130 +1522,6 @@ class _TmdbTile extends ConsumerWidget {
   }
 }
 
-class _MetadataRelayTile extends ConsumerWidget {
-  const _MetadataRelayTile();
-
-  @override
-  Widget build(BuildContext context, WidgetRef ref) {
-    final String relay = ref.watch(
-      playerPrefsProvider.select(
-        (PlayerAndNetworkPrefs p) => p.metadataRelayUrl,
-      ),
-    );
-    return GemiSettingsTile(
-      icon: FLucideIcons.server,
-      title: '统一元数据中转服务器（可选）',
-      subtitle: relay.isEmpty
-          ? '留空按各服务默认策略；填写后统一中转 TMDB / Bangumi / 豆瓣'
-          : '$relay · 统一中转 TMDB / Bangumi / 豆瓣接口与封面',
-      trailing: Icon(
-        FLucideIcons.pencil,
-        size: 15,
-        color: context.gemiColors.mutedText,
-      ),
-      onTap: () => showDialog<void>(
-        context: context,
-        builder: (_) => _MirrorBaseUrlDialog(
-          title: '统一元数据中转服务器',
-          initial: relay,
-          hintText: 'https://meta.example.com',
-          helperText:
-              '填写单个自建反代根地址即可统一中转全部元数据与封面（按路径分流：/3、/t/p → TMDB；/calendar、/v0、/pic、/r、/img → Bangumi；/j/search_subjects、/douban-img/<host> → 豆瓣）。留空恢复默认。',
-          onSave: (String v) =>
-              ref.read(playerPrefsProvider.notifier).setMetadataRelayUrl(v),
-        ),
-      ),
-    );
-  }
-}
-
-class _TmdbMirrorTile extends ConsumerWidget {
-  const _TmdbMirrorTile();
-
-  @override
-  Widget build(BuildContext context, WidgetRef ref) {
-    final String mirror = ref.watch(
-      playerPrefsProvider.select((PlayerAndNetworkPrefs p) => p.tmdbMirrorUrl),
-    );
-    final String relay = ref.watch(
-      playerPrefsProvider.select(
-        (PlayerAndNetworkPrefs p) => p.metadataRelayUrl,
-      ),
-    );
-    final String subtitle = mirror.isNotEmpty
-        ? '$mirror · 接口与海报直连免梯子'
-        : relay.isNotEmpty
-        ? '已继承统一中转（$relay），点击可单独覆写'
-        : '默认官方地址（走元数据代理，失败自动直连）';
-    return GemiSettingsTile(
-      icon: FLucideIcons.route,
-      title: 'TMDB 镜像反代地址（可选）',
-      subtitle: subtitle,
-      trailing: Icon(
-        FLucideIcons.pencil,
-        size: 15,
-        color: context.gemiColors.mutedText,
-      ),
-      onTap: () => showDialog<void>(
-        context: context,
-        builder: (_) => _MirrorBaseUrlDialog(
-          title: 'TMDB 镜像反代地址',
-          initial: mirror,
-          hintText: 'https://tmdb.example.com',
-          helperText: '填入自建反代根地址（勿加 /3 或 /t/p 后缀），留空恢复继承统一中转或官方地址。',
-          onSave: (String v) =>
-              ref.read(playerPrefsProvider.notifier).setTmdbMirrorUrl(v),
-        ),
-      ),
-    );
-  }
-}
-
-class _BangumiMirrorTile extends ConsumerWidget {
-  const _BangumiMirrorTile();
-
-  @override
-  Widget build(BuildContext context, WidgetRef ref) {
-    final String mirror = ref.watch(
-      playerPrefsProvider.select(
-        (PlayerAndNetworkPrefs p) => p.bangumiMirrorUrl,
-      ),
-    );
-    final String relay = ref.watch(
-      playerPrefsProvider.select(
-        (PlayerAndNetworkPrefs p) => p.metadataRelayUrl,
-      ),
-    );
-    final String subtitle = mirror.isNotEmpty
-        ? '$mirror · 时刻表、片库与封面直连免梯子'
-        : relay.isNotEmpty
-        ? '已继承统一中转（$relay），点击可单独覆写'
-        : '默认官方地址（走元数据代理，失败自动直连）';
-    return GemiSettingsTile(
-      icon: FLucideIcons.sparkles,
-      title: 'Bangumi 镜像反代地址（可选）',
-      subtitle: subtitle,
-      trailing: Icon(
-        FLucideIcons.pencil,
-        size: 15,
-        color: context.gemiColors.mutedText,
-      ),
-      onTap: () => showDialog<void>(
-        context: context,
-        builder: (_) => _MirrorBaseUrlDialog(
-          title: 'Bangumi 镜像反代地址',
-          initial: mirror,
-          hintText: 'https://bgm.example.com',
-          helperText:
-              '填入自建反代根地址（勿加 /calendar 或 /v0 后缀），留空恢复继承统一中转或官方地址。',
-          onSave: (String v) =>
-              ref.read(playerPrefsProvider.notifier).setBangumiMirrorUrl(v),
-        ),
-      ),
-    );
-  }
-}
-
 class _UpdatePreferences extends ConsumerWidget {
   const _UpdatePreferences();
 
@@ -1487,112 +1529,14 @@ class _UpdatePreferences extends ConsumerWidget {
   Widget build(BuildContext context, WidgetRef ref) {
     final prefs = ref.watch(playerPrefsProvider);
     final controller = ref.read(playerPrefsProvider.notifier);
-    final busy = ref.watch(appUpdateProvider.select((s) => s.busy));
-    return Column(
-      children: [
-        GemiSwitchTile(
-          icon: FLucideIcons.refreshCw,
-          title: '启动时静默检查更新',
-          subtitle: '每 24 小时最多检查一次，下载前会征求确认',
-          value: prefs.autoCheckUpdates,
-          onChanged: controller.setAutoCheckUpdates,
-        ),
-        GemiSettingsTile(
-          icon: FLucideIcons.globe,
-          title: '更新镜像反代地址（可选）',
-          subtitle: prefs.updateMirrorBaseUrl.isEmpty
-              ? '默认使用 GitHub'
-              : prefs.updateMirrorBaseUrl,
-          enabled: !busy,
-          onTap: () => showDialog<void>(
-            context: context,
-            builder: (_) => _MirrorBaseUrlDialog(
-              title: '更新镜像反代地址',
-              initial: prefs.updateMirrorBaseUrl,
-              hintText: '留空恢复 GitHub',
-              helperText: '镜像按原路径提供发布信息、安装包和校验清单。请仅使用可信的 HTTPS 镜像。',
-              onSave: controller.setUpdateMirrorBaseUrl,
-            ),
-          ),
-        ),
-      ],
+    return GemiSwitchTile(
+      icon: FLucideIcons.refreshCw,
+      title: '启动时静默检查更新',
+      subtitle: '每 24 小时最多检查一次；已配统一中转时自动通过中转检查与下载',
+      value: prefs.autoCheckUpdates,
+      onChanged: controller.setAutoCheckUpdates,
     );
   }
-}
-
-class _MirrorBaseUrlDialog extends StatefulWidget {
-  const _MirrorBaseUrlDialog({
-    required this.title,
-    required this.initial,
-    required this.hintText,
-    required this.helperText,
-    required this.onSave,
-  });
-
-  final String title;
-  final String initial;
-  final String hintText;
-  final String helperText;
-  final void Function(String value) onSave;
-
-  @override
-  State<_MirrorBaseUrlDialog> createState() => _MirrorBaseUrlDialogState();
-}
-
-class _MirrorBaseUrlDialogState extends State<_MirrorBaseUrlDialog> {
-  late String value = widget.initial;
-  String? error;
-
-  @override
-  Widget build(BuildContext context) => AlertDialog(
-    scrollable: true,
-    title: Text(widget.title),
-    content: SizedBox(
-      width: 400,
-      child: TextFormField(
-        initialValue: value,
-        autocorrect: false,
-        enableSuggestions: false,
-        keyboardType: TextInputType.url,
-        onChanged: (String v) {
-          value = v;
-          if (error != null) setState(() => error = null);
-        },
-        decoration: InputDecoration(
-          hintText: widget.hintText,
-          helperText: widget.helperText,
-          helperMaxLines: 3,
-          errorText: error,
-          errorMaxLines: 3,
-        ),
-      ),
-    ),
-    actions: [
-      if (widget.initial.isNotEmpty)
-        TextButton(
-          onPressed: () {
-            widget.onSave('');
-            Navigator.pop(context);
-          },
-          child: const Text('恢复默认'),
-        ),
-      TextButton(
-        onPressed: () => Navigator.pop(context),
-        child: const Text('取消'),
-      ),
-      FilledButton(
-        onPressed: () {
-          try {
-            widget.onSave(value);
-            Navigator.pop(context);
-          } on FormatException catch (e) {
-            setState(() => error = e.message);
-          }
-        },
-        child: const Text('保存'),
-      ),
-    ],
-  );
 }
 
 class _WebDavTile extends ConsumerWidget {
