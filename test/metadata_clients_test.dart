@@ -7,6 +7,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:gemineko_app/app/app_state.dart';
 import 'package:gemineko_app/app/theme.dart';
+import 'package:gemineko_app/core/app_version.dart';
 import 'package:gemineko_app/core/network/bounded_http.dart';
 import 'package:gemineko_app/core/network/dio_factory.dart';
 import 'package:gemineko_app/data/backup/local_backup.dart';
@@ -135,10 +136,7 @@ void main() {
     );
     final calendar = BangumiClient.parse(await client.fetchCalendar());
     expect(request.uri.path, '/calendar');
-    expect(
-      request.headers['User-Agent'],
-      'GemiNeko/0.1.6 (https://github.com/link-wind/gemineko-app)',
-    );
+    expect(request.headers['User-Agent'], kAppUserAgent);
     expect(calendar.length, 7);
     expect(calendar[1]!.single.title, '原名');
     expect(calendar[1]!.single.posterUrl, isEmpty);
