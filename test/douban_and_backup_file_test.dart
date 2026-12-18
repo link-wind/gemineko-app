@@ -2,6 +2,7 @@ import 'dart:convert';
 import 'dart:typed_data';
 
 import 'package:dio/dio.dart';
+import 'package:flutter/gestures.dart' show PointerDeviceKind;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:gemineko_app/app/app_state.dart';
@@ -358,12 +359,12 @@ void main() {
       expect(committed, closeTo(0.5, 0.05));
     });
 
-    testWidgets('播放器所有悬浮 HUD GlassPanel 禁用液态光学折射（refractionStrength == 0）', (
+    testWidgets('播放器采用纯沉浸样式（零液态玻璃），手机端触摸呼出控制栏不会秒消失', (
       WidgetTester tester,
     ) async {
       final AppDatabase db = AppDatabase.memory();
       addTearDown(db.close);
-      tester.view.physicalSize = const Size(1280, 800);
+      tester.view.physicalSize = const Size(390, 844);
       tester.view.devicePixelRatio = 1.0;
       addTearDown(tester.view.reset);
 
@@ -383,13 +384,50 @@ void main() {
       await tester.tap(find.text('体验播放器交互'));
       await tester.pumpAndSettle();
 
-      final List<GlassPanel> panels = tester
-          .widgetList<GlassPanel>(find.byType(GlassPanel))
-          .toList();
-      expect(panels, isNotEmpty);
-      for (final GlassPanel panel in panels) {
-        expect(panel.refractionStrength, 0);
+      // 1. 播放器纯沉浸：零 GlassPanel、零 BackdropFilter
+      expect(
+        find.descendant(
+          of: find.byKey(const Key('player-screen')),
+          matching: find.byType(GlassPanel),
+        ),
+        findsNothing,
+      );
+      expect(find.byType(GlassPanel), findsNothing);
+      expect(find.byKey(const ValueKey<String>('player-top-hud')), findsOneWidget);
+      expect(
+        find.byKey(const ValueKey<String>('player-bottom-hud')),
+        findsOneWidget,
+      );
+
+      // 2. 播放中自动隐藏需要满 5 秒后才收起
+      if (find.byTooltip('播放').evaluate().isNotEmpty) {
+        await tester.tap(find.byTooltip('播放'));
+        await tester.pump();
       }
+      await tester.pump(const Duration(milliseconds: 5200));
+      await tester.pumpAndSettle();
+      expect(find.byKey(const ValueKey<String>('player-top-hud')), findsNothing);
+
+      // 3. 模拟手机端触摸时先派发 touch hover 再点击，控制栏必须稳定呼出且至少保持 4 秒不消失
+      final Offset center = tester.getCenter(find.byKey(const Key('player-screen')));
+      final TestGesture touchHover = await tester.createGesture(
+        kind: PointerDeviceKind.touch,
+      );
+      await touchHover.moveTo(center);
+      await tester.pump();
+      await tester.tapAt(center);
+      await tester.pump(const Duration(milliseconds: 400));
+      await tester.pumpAndSettle();
+      expect(find.byKey(const ValueKey<String>('player-top-hud')), findsOneWidget);
+
+      await tester.pump(const Duration(milliseconds: 3500));
+      await tester.pumpAndSettle();
+      expect(find.byKey(const ValueKey<String>('player-top-hud')), findsOneWidget);
+
+      // 超过 5 秒后自动收起
+      await tester.pump(const Duration(milliseconds: 2000));
+      await tester.pumpAndSettle();
+      expect(find.byKey(const ValueKey<String>('player-top-hud')), findsNothing);
     });
 
     test('v1 备份与 WebDAV 同步兼容 tmdbMirrorUrl 与 bangumiMirrorUrl（缺省兼容旧备份，跨端同步镜像但保持代理本地）', () {

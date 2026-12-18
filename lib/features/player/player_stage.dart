@@ -41,16 +41,26 @@ class _PlayerStageState extends State<_PlayerStage> {
   int _seconds = 0;
   int? _episode;
 
+  static const Duration _autoHideDelay = Duration(milliseconds: 5000);
+  static const Duration _tapAutoWakeGuard = Duration(milliseconds: 500);
+
+  DateTime? _lastAutoWakeAt;
+
   void confirmPlayback() {
     if (!wasPlaying && _activelyPlaying) {
       wasPlaying = true;
+      _lastPlayingState = p.playing;
+      if (!visible) _lastAutoWakeAt = DateTime.now();
       setState(() => visible = true);
       scheduleHide();
     }
   }
 
   void wake() {
-    if (!visible) setState(() => visible = true);
+    if (!visible) {
+      _lastAutoWakeAt = DateTime.now();
+      setState(() => visible = true);
+    }
     scheduleHide();
   }
 
@@ -87,6 +97,7 @@ class _PlayerStageState extends State<_PlayerStage> {
   (int generation, int episode)? _dragContext;
   (int generation, int episode)? _barDragContext;
   bool wasPlaying = false;
+  bool _lastPlayingState = false;
   int generation = -1;
   Offset? _lastDoubleTapPos;
 
@@ -101,6 +112,16 @@ class _PlayerStageState extends State<_PlayerStage> {
       (p.args == null || p.session?.confirmed == true);
 
   @override
+  void initState() {
+    super.initState();
+    generation = p.generation;
+    _episode = p.episode;
+    _lastPlayingState = p.playing;
+    wasPlaying = _activelyPlaying;
+    scheduleHide();
+  }
+
+  @override
   void didUpdateWidget(_PlayerStage oldWidget) {
     super.didUpdateWidget(oldWidget);
     final changed = generation != p.generation || _episode != p.episode;
@@ -111,13 +132,20 @@ class _PlayerStageState extends State<_PlayerStage> {
       _barDragContext = null;
       generation = p.generation;
     }
-    if (changed || _activelyPlaying != wasPlaying) {
+    final bool playingToggled = p.playing != _lastPlayingState;
+    if (changed || playingToggled) {
+      _lastPlayingState = p.playing;
       wasPlaying = _activelyPlaying;
+      if (!visible) _lastAutoWakeAt = DateTime.now();
       visible = true;
       _seekPreview.value = null;
       if (changed || _gestureFeedback.value?.forward == null) {
         _gestureFeedback.value = null;
       }
+      scheduleHide();
+    } else if (_activelyPlaying != wasPlaying) {
+      // 仅缓冲状态瞬态抖动时不强行改写显隐状态，只刷新自动隐藏倒计时，避免与用户点击呼出竞态。
+      wasPlaying = _activelyPlaying;
       scheduleHide();
     }
   }
@@ -129,7 +157,7 @@ class _PlayerStageState extends State<_PlayerStage> {
         _activelyPlaying &&
         _seekPreview.value == null &&
         !p.holding) {
-      hide = Timer(const Duration(milliseconds: 3500), () {
+      hide = Timer(_autoHideDelay, () {
         if (mounted) setState(() => visible = false);
       });
     }
@@ -164,53 +192,59 @@ class _PlayerStageState extends State<_PlayerStage> {
     scheduleHide();
   }
 
-  Widget capsule(String label, {IconData? icon, double? progress}) =>
-      GlassPanel(
-        forceDark: true,
-        refractionStrength: 0,
-        radius: 14,
-        rimStrength: 0.78,
-        child: Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Row(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  if (icon != null) ...[
-                    Icon(icon, size: 18, color: Colors.white),
-                    const SizedBox(width: 8),
-                  ],
-                  Text(
-                    label,
-                    style: const TextStyle(
-                      color: Colors.white,
-                      fontWeight: FontWeight.w600,
-                      fontFeatures: <FontFeature>[FontFeature.tabularFigures()],
-                    ),
-                  ),
+  Widget capsule(String label, {IconData? icon, double? progress}) {
+    final bool isOled = context.gemiColors.isOled;
+    return DecoratedBox(
+      decoration: BoxDecoration(
+        color: isOled ? const Color(0xFF000000) : const Color(0xBD09090B),
+        borderRadius: BorderRadius.circular(progress == null ? 999 : 12),
+        border: Border.all(
+          color: Colors.white.withValues(alpha: 0.14),
+          width: 0.6,
+        ),
+      ),
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                if (icon != null) ...[
+                  Icon(icon, size: 18, color: Colors.white),
+                  const SizedBox(width: 8),
                 ],
-              ),
-              if (progress != null) ...[
-                const SizedBox(height: 8),
-                SizedBox(
-                  width: 112,
-                  child: ClipRRect(
-                    borderRadius: BorderRadius.circular(4),
-                    child: LinearProgressIndicator(
-                      value: progress.clamp(0.0, 1.0),
-                      minHeight: 3.5,
-                      backgroundColor: Colors.white24,
-                      color: Colors.white,
-                    ),
+                Text(
+                  label,
+                  style: const TextStyle(
+                    color: Colors.white,
+                    fontWeight: FontWeight.w600,
+                    fontFeatures: <FontFeature>[FontFeature.tabularFigures()],
                   ),
                 ),
               ],
+            ),
+            if (progress != null) ...[
+              const SizedBox(height: 8),
+              SizedBox(
+                width: 112,
+                child: ClipRRect(
+                  borderRadius: BorderRadius.circular(4),
+                  child: LinearProgressIndicator(
+                    value: progress.clamp(0.0, 1.0),
+                    minHeight: 3.5,
+                    backgroundColor: Colors.white24,
+                    color: Colors.white,
+                  ),
+                ),
+              ),
             ],
-          ),
+          ],
         ),
-      );
+      ),
+    );
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -260,6 +294,17 @@ class _PlayerStageState extends State<_PlayerStage> {
                 onTap: !interactive
                     ? null
                     : () {
+                        final DateTime? autoWake = _lastAutoWakeAt;
+                        if (visible &&
+                            autoWake != null &&
+                            DateTime.now().difference(autoWake) <
+                                _tapAutoWakeGuard) {
+                          // 刚由自动唤醒显示控制栏时，紧随其后的单击只续期而不立刻反向收起。
+                          _lastAutoWakeAt = null;
+                          scheduleHide();
+                          return;
+                        }
+                        _lastAutoWakeAt = null;
                         setState(() => visible = !visible);
                         scheduleHide();
                       },
@@ -401,12 +446,14 @@ class _PlayerStageState extends State<_PlayerStage> {
                         gradient: LinearGradient(
                           begin: Alignment.topCenter,
                           end: Alignment.bottomCenter,
-                          stops: [0, .28, .65, 1],
+                          stops: [0.0, 0.24, 0.42, 0.62, 0.80, 1.0],
                           colors: [
-                            Colors.black87,
+                            Color(0xD6000000),
+                            Color(0x52000000),
                             Colors.transparent,
                             Colors.transparent,
-                            Colors.black87,
+                            Color(0x5C000000),
+                            Color(0xE0000000),
                           ],
                         ),
                       ),
@@ -500,10 +547,17 @@ class _PlayerStageState extends State<_PlayerStage> {
                         (showMacOsLights
                             ? kMacOsOverlayHudTopInset
                             : safePad.top),
-                    child: GlassPanel(
-                      forceDark: true,
-                      refractionStrength: 0,
-                      radius: 14,
+                    child: DecoratedBox(
+                      decoration: BoxDecoration(
+                        shape: BoxShape.circle,
+                        color: context.gemiColors.isOled
+                            ? const Color(0xFF000000)
+                            : const Color(0xA609090B),
+                        border: Border.all(
+                          color: Colors.white.withValues(alpha: 0.16),
+                          width: 0.6,
+                        ),
+                      ),
                       child: IconButton(
                         tooltip: '解锁',
                         onPressed: () {
@@ -638,7 +692,12 @@ class _PlayerStageState extends State<_PlayerStage> {
       cursor: !hud && _activelyPlaying && interactive && !p.drawerOpen
           ? SystemMouseCursors.none
           : MouseCursor.defer,
-      onHover: (_) {
+      onHover: (PointerHoverEvent event) {
+        // 仅响应桌面鼠标/触控板悬停，屏蔽移动端触摸事件误触发 hover 导致点击呼出后立即反关。
+        if (event.kind != PointerDeviceKind.mouse &&
+            event.kind != PointerDeviceKind.trackpad) {
+          return;
+        }
         if (interactive &&
             !p.drawerOpen &&
             ModalRoute.of(context)?.isCurrent != false) {
@@ -653,110 +712,126 @@ class _PlayerStageState extends State<_PlayerStage> {
     final VisualDensity density = compact
         ? VisualDensity.compact
         : VisualDensity.standard;
-    return GlassPanel(
-      forceDark: true,
-      refractionStrength: 0,
-      radius: compact ? 14 : 16,
-      rimStrength: 0.82,
-      child: Row(
-        children: [
-          IconButton(
-            visualDensity: density,
-            tooltip: '返回',
-            onPressed: p.exit,
-            icon: const Icon(
-              FLucideIcons.arrowLeft,
-              size: 19,
-              color: Colors.white,
-            ),
-          ),
-          Expanded(
-            child: Text(
-              p.args == null
-                  ? '交互预览 · 第 ${p.episode} 集'
-                  : '${p.args!.detail.title} · ${p.current!.title}',
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              style: TextStyle(
-                color: Colors.white,
-                fontSize: compact ? 13 : 14,
-                fontWeight: FontWeight.w600,
-              ),
-            ),
-          ),
-          if (widget.overlayPanel && !p.locked)
+    final bool isOled = context.gemiColors.isOled;
+    return DecoratedBox(
+      decoration: BoxDecoration(
+        color: isOled ? const Color(0xFF000000) : Colors.transparent,
+        borderRadius: isOled ? BorderRadius.circular(10) : BorderRadius.zero,
+      ),
+      child: Padding(
+        padding: EdgeInsets.symmetric(
+          horizontal: compact ? 2 : 4,
+          vertical: compact ? 1 : 2,
+        ),
+        child: Row(
+          children: [
             IconButton(
               visualDensity: density,
-              tooltip: '选集与换源',
-              onPressed: () {
-                if (!p.locked && widget.overlayPanel) {
-                  Scaffold.of(context).openEndDrawer();
-                }
-              },
+              tooltip: '返回',
+              onPressed: p.exit,
               icon: const Icon(
-                FLucideIcons.listVideo,
-                size: 18,
+                FLucideIcons.arrowLeft,
+                size: 19,
                 color: Colors.white,
               ),
             ),
-          if (!p.failed) ...[
-            IconButton(
-              visualDensity: density,
-              tooltip: widget.config.enabled ? '关闭弹幕' : '弹幕',
-              onPressed: p.toggleDanmaku,
-              icon: Icon(
-                widget.config.enabled
-                    ? FLucideIcons.captions
-                    : FLucideIcons.captionsOff,
-                size: 18,
-                color: Colors.white,
+            Expanded(
+              child: Text(
+                p.args == null
+                    ? '交互预览 · 第 ${p.episode} 集'
+                    : '${p.args!.detail.title} · ${p.current!.title}',
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                  color: Colors.white,
+                  fontSize: compact ? 13 : 14,
+                  fontWeight: FontWeight.w600,
+                  shadows: isOled
+                      ? null
+                      : const <Shadow>[
+                          Shadow(
+                            color: Color(0xA6000000),
+                            blurRadius: 8,
+                            offset: Offset(0, 1),
+                          ),
+                        ],
+                ),
               ),
             ),
-            IconButton(
-              visualDensity: density,
-              tooltip: '弹幕设置',
-              onPressed: p.editDanmaku,
-              icon: const Icon(
-                FLucideIcons.slidersHorizontal,
-                size: 17,
-                color: Colors.white,
+            if (widget.overlayPanel && !p.locked)
+              IconButton(
+                visualDensity: density,
+                tooltip: '选集与换源',
+                onPressed: () {
+                  if (!p.locked && widget.overlayPanel) {
+                    Scaffold.of(context).openEndDrawer();
+                  }
+                },
+                icon: const Icon(
+                  FLucideIcons.listVideo,
+                  size: 18,
+                  color: Colors.white,
+                ),
               ),
-            ),
+            if (!p.failed) ...[
+              IconButton(
+                visualDensity: density,
+                tooltip: widget.config.enabled ? '关闭弹幕' : '弹幕',
+                onPressed: p.toggleDanmaku,
+                icon: Icon(
+                  widget.config.enabled
+                      ? FLucideIcons.captions
+                      : FLucideIcons.captionsOff,
+                  size: 18,
+                  color: Colors.white,
+                ),
+              ),
+              IconButton(
+                visualDensity: density,
+                tooltip: '弹幕设置',
+                onPressed: p.editDanmaku,
+                icon: const Icon(
+                  FLucideIcons.slidersHorizontal,
+                  size: 17,
+                  color: Colors.white,
+                ),
+              ),
+            ],
+            if (!p.failed)
+              IconButton(
+                visualDensity: density,
+                tooltip: '锁屏',
+                onPressed: p.toggleLock,
+                icon: const Icon(
+                  FLucideIcons.lockOpen,
+                  size: 17,
+                  color: Colors.white,
+                ),
+              ),
+            if (p.failed && widget.wide && widget.theater && !p.fullscreen)
+              IconButton(
+                visualDensity: density,
+                tooltip: '退出剧场模式',
+                onPressed: p.toggleTheater,
+                icon: const Icon(
+                  FLucideIcons.panelRightOpen,
+                  size: 17,
+                  color: Colors.white,
+                ),
+              ),
+            if (p.failed && p.fullscreen)
+              IconButton(
+                visualDensity: density,
+                tooltip: '退出全屏',
+                onPressed: p.toggleFullscreen,
+                icon: const Icon(
+                  FLucideIcons.minimize2,
+                  size: 17,
+                  color: Colors.white,
+                ),
+              ),
           ],
-          if (!p.failed)
-            IconButton(
-              visualDensity: density,
-              tooltip: '锁屏',
-              onPressed: p.toggleLock,
-              icon: const Icon(
-                FLucideIcons.lockOpen,
-                size: 17,
-                color: Colors.white,
-              ),
-            ),
-          if (p.failed && widget.wide && widget.theater && !p.fullscreen)
-            IconButton(
-              visualDensity: density,
-              tooltip: '退出剧场模式',
-              onPressed: p.toggleTheater,
-              icon: const Icon(
-                FLucideIcons.panelRightOpen,
-                size: 17,
-                color: Colors.white,
-              ),
-            ),
-          if (p.failed && p.fullscreen)
-            IconButton(
-              visualDensity: density,
-              tooltip: '退出全屏',
-              onPressed: p.toggleFullscreen,
-              icon: const Icon(
-                FLucideIcons.minimize2,
-                size: 17,
-                color: Colors.white,
-              ),
-            ),
-        ],
+        ),
       ),
     );
   }
@@ -765,12 +840,18 @@ class _PlayerStageState extends State<_PlayerStage> {
     final VisualDensity density = compact
         ? VisualDensity.compact
         : VisualDensity.standard;
-    return GlassPanel(
-      forceDark: true,
-      refractionStrength: 0,
-      radius: compact ? 14 : 16,
-      rimStrength: 0.82,
-      child: ValueListenableBuilder<Duration?>(
+    final bool isOled = context.gemiColors.isOled;
+    return DecoratedBox(
+      decoration: BoxDecoration(
+        color: isOled ? const Color(0xFF000000) : Colors.transparent,
+        borderRadius: isOled ? BorderRadius.circular(10) : BorderRadius.zero,
+      ),
+      child: Padding(
+        padding: EdgeInsets.symmetric(
+          horizontal: compact ? 2 : 4,
+          vertical: compact ? 1 : 2,
+        ),
+        child: ValueListenableBuilder<Duration?>(
         valueListenable: _seekPreview,
         builder: (_, Duration? preview, _) => ValueListenableBuilder(
           valueListenable: p.clock,
@@ -953,6 +1034,7 @@ class _PlayerStageState extends State<_PlayerStage> {
             );
           },
         ),
+      ),
       ),
     );
   }

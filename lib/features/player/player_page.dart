@@ -4,6 +4,7 @@ import 'dart:math' as math;
 import 'package:dio/dio.dart' show CancelToken;
 import 'package:flutter/foundation.dart'
     show TargetPlatform, defaultTargetPlatform, kIsWeb;
+import 'package:flutter/gestures.dart' show PointerDeviceKind, PointerHoverEvent;
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:forui/forui.dart';
@@ -20,7 +21,6 @@ import '../../protocols/maccms/maccms_client.dart';
 import '../../shared/widgets/ad_shield_switch.dart';
 import '../../shared/widgets/detail_components.dart';
 import '../../shared/widgets/gemi_surfaces.dart';
-import '../../shared/widgets/floating_glass_dock.dart';
 import '../../shared/widgets/macos_window_chrome.dart';
 import '../../shared/widgets/moon_scene.dart';
 import '../../shared/widgets/source_import_sheet.dart';
@@ -1173,21 +1173,35 @@ class _PlayerPageState extends ConsumerState<PlayerPage>
                               data: drawerMat,
                               child: FTheme(
                                 data: drawerForui,
-                                child: GlassPanel(
-                                  forceDark: true,
-                                  refractionStrength: 0,
-                                  radius: 16,
-                                  rimStrength: 0.85,
-                                  child: Material(
-                                    color: Colors.transparent,
-                                    child: Builder(
-                                      builder: (ctx) => panel(
-                                        ctx,
-                                        enabled,
-                                        source,
-                                        clean,
-                                        wide: wide,
-                                        overlayPanel: overlayPanel,
+                                child: DecoratedBox(
+                                  key: const ValueKey<String>(
+                                    'player-immersive-drawer',
+                                  ),
+                                  decoration: BoxDecoration(
+                                    color: gemi.isOled
+                                        ? const Color(0xFF000000)
+                                        : const Color(0xEB0B0B0F),
+                                    borderRadius: BorderRadius.circular(14),
+                                    border: Border.all(
+                                      color: Colors.white.withValues(
+                                        alpha: 0.10,
+                                      ),
+                                      width: 0.6,
+                                    ),
+                                  ),
+                                  child: ClipRRect(
+                                    borderRadius: BorderRadius.circular(14),
+                                    child: Material(
+                                      color: Colors.transparent,
+                                      child: Builder(
+                                        builder: (ctx) => panel(
+                                          ctx,
+                                          enabled,
+                                          source,
+                                          clean,
+                                          wide: wide,
+                                          overlayPanel: overlayPanel,
+                                        ),
                                       ),
                                     ),
                                   ),

@@ -309,7 +309,8 @@ class DetailBackdropSliverAppBar extends ConsumerWidget {
         floating: false,
         elevation: 0,
         scrolledUnderElevation: 0,
-        backgroundColor: gemi.canvas,
+        backgroundColor: Colors.transparent,
+        surfaceTintColor: Colors.transparent,
         leadingWidth: leadingLeftInset + 56,
         leading: backButton,
         flexibleSpace: const MacOsWindowDragRegion(child: SizedBox.expand()),
@@ -328,81 +329,15 @@ class DetailBackdropSliverAppBar extends ConsumerWidget {
         surfaceTintColor: Colors.transparent,
         leadingWidth: leadingLeftInset + 56,
         leading: backButton,
-        flexibleSpace: LayoutBuilder(
-          builder: (BuildContext context, BoxConstraints constraints) {
-            final FlexibleSpaceBarSettings? settings = context
-                .dependOnInheritedWidgetOfExactType<FlexibleSpaceBarSettings>();
-            final double minExtent = settings?.minExtent ?? kToolbarHeight;
-            final double maxExtent = settings?.maxExtent ?? expandedHeight;
-            final double current = settings?.currentExtent ?? maxExtent;
-            final double collapseT = maxExtent > minExtent
-                ? (1.0 - (current - minExtent) / (maxExtent - minExtent)).clamp(
-                    0.0,
-                    1.0,
-                  )
-                : 1.0;
-            final double collapsedVeil = ((collapseT - 0.25) / 0.40).clamp(
-              0.0,
-              1.0,
-            );
-            final double titleOpacity = ((collapseT - 0.65) / 0.35).clamp(
-              0.0,
-              1.0,
-            );
-
-            return Stack(
-              fit: StackFit.expand,
-              children: [
-                if (collapsedVeil > 0.01)
-                  Positioned.fill(
-                    child: DecoratedBox(
-                      decoration: BoxDecoration(
-                        color: gemi.canvas.withValues(
-                          alpha: gemi.isOled
-                              ? collapsedVeil
-                              : collapsedVeil * 0.94,
-                        ),
-                        border: Border(
-                          bottom: BorderSide(
-                            color: gemi.glassBorder.withValues(
-                              alpha: collapsedVeil * 0.85,
-                            ),
-                            width: 0.55,
-                          ),
-                        ),
-                      ),
-                    ),
-                  ),
-                if (title.isNotEmpty && titleOpacity > 0.02)
-                  Positioned(
-                    left: leadingLeftInset + 56,
-                    right: 18,
-                    bottom: 14,
-                    child: IgnorePointer(
-                      child: Opacity(
-                        opacity: titleOpacity,
-                        child: Text(
-                          title,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: Theme.of(context).textTheme.titleMedium
-                              ?.copyWith(fontWeight: FontWeight.w600),
-                        ),
-                      ),
-                    ),
-                  ),
-                if (trafficLights)
-                  const Positioned(
-                    top: 0,
-                    left: 0,
-                    right: 0,
-                    height: kToolbarHeight,
-                    child: MacOsWindowDragRegion(child: SizedBox.expand()),
-                  ),
-              ],
-            );
-          },
-        ),
+        flexibleSpace: trafficLights
+            ? const Align(
+                alignment: Alignment.topCenter,
+                child: SizedBox(
+                  height: kToolbarHeight,
+                  child: MacOsWindowDragRegion(child: SizedBox.expand()),
+                ),
+              )
+            : null,
       );
     }
 

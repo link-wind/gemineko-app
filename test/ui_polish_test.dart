@@ -498,7 +498,7 @@ void main() {
       final mouse = await tester.createGesture(kind: PointerDeviceKind.mouse);
       await mouse.addPointer(location: Offset.zero);
       addTearDown(mouse.removePointer);
-      await tester.pump(const Duration(milliseconds: 3600));
+      await tester.pump(const Duration(milliseconds: 5100));
       await tester.pump(const Duration(milliseconds: 300));
       expect(find.byTooltip('下一集'), findsNothing);
       expect(
@@ -2775,7 +2775,7 @@ void main() {
         expect(tester.takeException(), isNull);
         await tap(tester, find.text('完成'));
 
-        // 向下滚动验证折叠纯黑遮罩 + 实际渲染高度 2.5px 且按比例绘制的进度丝线
+        // 向下滚动验证顶栏保持纯透明（无黑框遮罩） + 实际渲染高度 2.5px 且按比例绘制的进度丝线
         await tester.drag(
           find.descendant(
             of: find.byType(DetailPage),
@@ -2784,6 +2784,20 @@ void main() {
           const Offset(0, -360),
         );
         await tester.pumpAndSettle();
+        final SliverAppBar detailAppBar = tester.widget<SliverAppBar>(
+          find.descendant(
+            of: find.byType(DetailBackdropSliverAppBar),
+            matching: find.byType(SliverAppBar),
+          ),
+        );
+        expect(detailAppBar.backgroundColor, Colors.transparent);
+        expect(
+          find.descendant(
+            of: find.byType(DetailBackdropSliverAppBar),
+            matching: find.byType(DecoratedBox),
+          ),
+          findsNothing,
+        );
         final Finder epHairline = find.byKey(
           const ValueKey<String>('episode-progress-hairline'),
         );
@@ -3300,12 +3314,23 @@ void main() {
           ),
           findsNothing,
         );
-        // GlassPanel(forceDark: true) 在 OLED 下使用严格纯黑 #000000 而非 #1A1C24
+        // 纯沉浸播放器不使用 GlassPanel，OLED 下顶栏使用严格纯黑 #000000 而非 #1A1C24
         expect(
           find.descendant(
-            of: find.byType(GlassPanel).first,
+            of: find.byType(PlayerPage),
+            matching: find.byType(GlassPanel),
+          ),
+          findsNothing,
+        );
+        expect(
+          find.descendant(
+            of: find.byKey(const ValueKey<String>('player-top-hud')),
             matching: find.byWidgetPredicate(
-              (Widget w) => w is ColoredBox && w.color == const Color(0xFF000000),
+              (Widget w) =>
+                  w is DecoratedBox &&
+                  w.decoration is BoxDecoration &&
+                  (w.decoration as BoxDecoration).color ==
+                      const Color(0xFF000000),
             ),
           ),
           findsOneWidget,

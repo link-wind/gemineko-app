@@ -2397,7 +2397,12 @@ void main() {
     await tap(tester, find.text('星河'));
     await tap(tester, find.text('第2集'));
     expect(find.byTooltip('MP4 直连'), findsOneWidget);
-    expect(find.byType(GlassPanel), findsAtLeastNWidgets(2));
+    expect(find.byKey(const ValueKey<String>('player-top-hud')), findsOneWidget);
+    expect(
+      find.byKey(const ValueKey<String>('player-bottom-hud')),
+      findsOneWidget,
+    );
+    expect(find.byType(GlassPanel), findsNothing);
     await tap(tester, find.byType(WavyProgressBar));
     final db = container.read(appDatabaseProvider);
     final h = (await db.loadWatchHistory()).single;
